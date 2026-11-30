@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ApproverLookup } from "./identity";
+import { LEGACY_ROLE, roleConfig, type RoleConfig, type RoleId } from "./roles";
 import {
   DURATION_OPTIONS,
   MAX_DURATION_SECONDS,
@@ -45,8 +46,16 @@ export type Decision = "approved" | "denied";
 export type RequestRecord = {
   id: string;
   state: RequestState;
+  /** Absent on records written before roles existed, which were `aws:admin`. */
+  role?: RoleId;
   requesterSlackId: string;
-  requesterIdentityStoreId: string;
+  /** The requester's Identity Store user id. AWS roles only. */
+  requesterIdentityStoreId?: string;
+  /**
+   * The requester's principal in the target system, for roles other than
+   * `aws:admin`: `users/<userName>` for Databricks.
+   */
+  requesterPrincipal?: string;
   /** The Slack profile email the Identity Store user was resolved from. */
   requesterEmail: string;
   reason: string;
@@ -72,18 +81,26 @@ export type RequestRecord = {
 export type GrantRecord = {
   requestId: string;
   state: GrantState;
+  role?: RoleId;
   requesterSlackId: string;
-  requesterIdentityStoreId: string;
+  requesterIdentityStoreId?: string;
+  requesterPrincipal?: string;
   requesterEmail: string;
   approverSlackId: string;
-  /** The `Admins` group id. One membership grants admin in all three accounts. */
+  /**
+   * What the grant lands on: the `Admins` group id for AWS (one membership
+   * grants admin in all three accounts), the role group's name for Databricks.
+   */
   groupId: string;
   reason: string;
   ticket: string;
   durationSeconds: number;
   grantedAt: string;
   expiresAt: string;
-  /** Set once the membership exists; absent while the record is `granting`. */
+  /**
+   * Set once the access exists; absent while the record is `granting`. For
+   * Databricks it is the principal on the assumer rule.
+   */
   membershipId?: string;
   /**
    * The EventBridge Scheduler one-shot that revokes this grant at `expiresAt`
@@ -117,8 +134,23 @@ export const ratePk = (slackUserId: string, date: string) =>
   `${RATE_PK_PREFIX}${slackUserId}#${date}`;
 export const grantSk = (requestId: string) =>
   `${GRANT_SK_PREFIX}${requestId}`;
-export const activePk = (identityStoreUserId: string) =>
-  `${ACTIVE_PK_PREFIX}${identityStoreUserId}`;
+/**
+ * The lock is per person and role. `aws:admin` keeps the key it had before
+ * roles existed, so a lock taken by the previous code is still honoured.
+ */
+export const activePk = (principal: string, role: RoleId = LEGACY_ROLE) =>
+  role === LEGACY_ROLE
+    ? `${ACTIVE_PK_PREFIX}${principal}`
+    : `${ACTIVE_PK_PREFIX}${role}#${principal}`;
+
+/** Who a request or grant lands on in the target system. */
+export const principalOf = (
+  record: Pick<RequestRecord, "requesterPrincipal" | "requesterIdentityStoreId">,
+): string => {
+  const principal = record.requesterPrincipal ?? record.requesterIdentityStoreId;
+  if (!principal) throw new Error("Record has no requester principal");
+  return principal;
+};
 
 export const newRequestId = () => randomUUID();
 
@@ -153,7 +185,21 @@ export type ApproverFailure =
 export const approverErrorMessage = (
   failure: ApproverFailure,
   email?: string,
+  role?: RoleConfig,
 ): string => {
+  if (role?.system === "databricks") {
+    const group = role.approverGroup ?? "the approvers";
+    switch (failure) {
+      case "identity-store-error":
+        return `Databricks could not confirm your ${group} group membership, so this decision was refused and no access was granted. Try again once Databricks is reachable.`;
+      case "no-slack-email":
+        return `Slack did not return an email address for your account, so your ${group} group membership could not be checked. This decision was refused and no access was granted.`;
+      case "no-identity-user":
+        return `No Databricks user matches ${email ?? "your Slack email"}. Your ${group} group membership could not be checked, so this decision was refused and no access was granted.`;
+      case "not-approver":
+        return `Your Databricks account (${email ?? "your email"}) is not a direct member of ${group}, which is required to approve ${role.label} requests.`;
+    }
+  }
   switch (failure) {
     case "identity-store-error":
       return "AWS Identity Center could not confirm your Approvers group membership, so this decision was refused and no access was granted. Try again once Identity Store is reachable.";
@@ -335,7 +381,19 @@ export type EligibilityFailure =
 export const eligibilityErrorMessage = (
   failure: EligibilityFailure,
   email?: string,
+  role?: RoleConfig,
 ): string => {
+  if (role?.system === "databricks") {
+    const groups = (role.requesterGroups ?? []).join(" or ");
+    switch (failure) {
+      case "no-slack-email":
+        return "Slack did not return an email address for your account. Add an email to your Slack profile, then try again.";
+      case "no-identity-user":
+        return `No Databricks user matches ${email ?? "your Slack email"}. Ask a data engineer to check your Databricks account.`;
+      case "not-engineer":
+        return `Your Databricks account (${email ?? "your email"}) is not a direct member of ${groups}, which is required to request ${role.label}.`;
+    }
+  }
   switch (failure) {
     case "no-slack-email":
       return "Slack did not return an email address for your account. Add an email to your Slack profile (and ask an engineer to confirm the app's users:read.email scope), then try again.";
@@ -424,25 +482,25 @@ export const reconcileSweep = (args: {
       // it. A record that is genuinely stuck ages past this and is reconciled
       // on a later sweep.
       if (args.now - Date.parse(grant.grantedAt) < args.grantingGraceMs) {
-        activeUsers.add(grant.requesterIdentityStoreId);
+        activeUsers.add(principalOf(grant));
         continue;
       }
-      const membershipId = byUser.get(grant.requesterIdentityStoreId);
+      const membershipId = byUser.get(principalOf(grant));
       if (!membershipId) {
         // The grant path stopped before the membership existed. No access, no
         // alarm.
         plan.failed.push(grant);
         continue;
       }
-      activeUsers.add(grant.requesterIdentityStoreId);
+      activeUsers.add(principalOf(grant));
       plan.granted.push({ grant, membershipId });
       if (Date.parse(grant.expiresAt) <= args.now) {
         plan.revoke.push({ grant, membershipId });
       }
     } else if (grant.state === "granted") {
-      activeUsers.add(grant.requesterIdentityStoreId);
+      activeUsers.add(principalOf(grant));
       const membershipId =
-        grant.membershipId ?? byUser.get(grant.requesterIdentityStoreId);
+        grant.membershipId ?? byUser.get(principalOf(grant));
       if (membershipId && Date.parse(grant.expiresAt) <= args.now) {
         plan.revoke.push({ grant, membershipId });
       }
@@ -451,9 +509,9 @@ export const reconcileSweep = (args: {
       // membership write succeeded but the record could not resolve it (for
       // example, both the member-scoped and group listings lagged the write).
       // Revoke it; a failed revoke is an orphan and alarms.
-      const membershipId = byUser.get(grant.requesterIdentityStoreId);
+      const membershipId = byUser.get(principalOf(grant));
       if (membershipId) {
-        activeUsers.add(grant.requesterIdentityStoreId);
+        activeUsers.add(principalOf(grant));
         plan.revoke.push({ grant, membershipId });
       }
     }
@@ -488,3 +546,7 @@ export const activeGrantDecision = (args: {
   }
   return "proceed";
 };
+
+/** The role chosen in the modal, or null for a missing or unknown value. */
+export const parseRole = (value: string | undefined): RoleConfig | null =>
+  roleConfig(value);

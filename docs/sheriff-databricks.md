@@ -1,0 +1,219 @@
+# Break glass for Databricks roles
+
+> **Status: built, not yet live.** The code is in `deploy-infrastructure/sheriff/`.
+> It goes live once the manual setup below is done. Until then the Databricks
+> roles show in the modal and refuse requests with a "not set up yet" error.
+
+This extends [`sheriff.md`](./sheriff.md), the `/breakglass` tool that is the
+only way to get AWS admin, so it can also grant three Databricks Unity Catalog
+roles for 1 to 4 hours: `pii_viewer`, `transformer` and `admin`. The design is
+in the data governance implementation notes ("Elevation"). This document is the
+part that lives in this repo: what changed, the setup, and how to check it.
+
+## Using it
+
+1. Run `/breakglass` in Slack. Pick a **role**, a duration (1 to 4 hours), give
+   a reason and paste a ticket link. Every role is listed. If you are not
+   eligible for the one you pick, the modal tells you why when you submit.
+2. The request posts to `#sensitive-access-requests` with the role on it. Anyone
+   in the role's approver group except you approves or denies it there.
+3. Once approved, pick the role in the workspace role switcher, or run
+   `databricks auth login --profile <role>` and choose the role. Keep that
+   profile off your default, so an agent started without a profile stays
+   `analyst`.
+4. When the window closes, sheriff removes your Assume grant. A token minted
+   before then keeps the role until it expires, up to one hour more.
+
+## Who can request and approve
+
+| Role | Can request (direct members of) | Can approve |
+|---|---|---|
+| `aws:admin` | `Engineers` (Identity Center) | `Approvers` (Identity Center) |
+| `databricks:pii_viewer` | `data-engineers`, `dbt-users` | `data-engineers` |
+| `databricks:transformer` | `data-engineers` | `data-engineers` |
+| `databricks:admin` | `data-engineers` | `data-engineers` |
+
+The groups are Databricks account groups, read live from workspace SCIM on every
+submit and every click. Only direct membership counts: someone who is in
+`data-engineers` through a nested group is not eligible. The gates are in
+`deploy-infrastructure/sheriff/roles.ts`.
+
+The approver group is `data-engineers` for now. The governance notes ask for a
+dedicated two-person approvers group and a `pii_eligible` requester group; when
+those exist, it is a change to `roles.ts`.
+
+## What changed
+
+- **A role field.** The modal has a required role select with no default, so
+  nobody asks for AWS admin by accident. Request and grant records carry `role`.
+  A record written before this change has none and reads as `aws:admin`.
+- **Grant is Assume, not membership.** For a Databricks role, sheriff adds
+  `users/<email>` to the `roles/group.assumer` rule of the role group's account
+  rule set, and removes it at expiry. Membership would give standing privileges
+  mixed with the person's own, and only an assumed role shows up as `run_as` in
+  `system.access.audit`.
+- **Rule sets are read, modified and written.** The API replaces a rule set
+  whole, so every write reads it first and sends back its etag. Rules sheriff
+  did not write, such as the managers, are kept. A stale etag is retried from a
+  fresh read, up to three times.
+- **The lock is per person and role.** Someone can hold `aws:admin` and
+  `pii_viewer` at once, but not two `pii_viewer` grants. The `aws:admin` lock
+  keeps its old key, so a lock taken before the change still counts.
+- **The sweeper sweeps each role on its own.** `Admins` is reconciled against
+  the `aws:admin` records, as before. Each role group's assumers are reconciled
+  against that role's records. A failing Databricks role does not stop the
+  others, and the sweep still reports the failure. An assumer sheriff did not
+  grant, such as a group, is logged as `membership.unmanaged` and left alone,
+  the same as an AWS member with no grant record.
+- **One adapter shape.** `access.ts` gives AWS and Databricks the same four
+  operations (grant, revoke, find, list), so the approve, revoke and sweep
+  paths are written once.
+
+The Lambda's IAM is unchanged. Databricks is reached over HTTPS with the service
+principal's own OAuth credentials, which live in the existing `sheriff` secret.
+
+## The credential
+
+`sheriff-databricks` is an account-level service principal, created by
+`gp-terraform-dataplatform` (`service_principals.tf`). It holds:
+
+- `roles/group.manager` on exactly the three role groups. That is what lets it
+  rewrite their rule sets. It is granted by hand, below, because group rule sets
+  stay out of Terraform, or every apply would revert a live grant.
+- `USER` on the workspace, for SCIM reads. It holds no data privileges and is
+  not in `analyst` or `token-users`.
+
+Sheriff reads three keys from the `sheriff` secret: `DATABRICKS_ACCOUNT_ID`,
+`DATABRICKS_CLIENT_ID` (the application id) and `DATABRICKS_CLIENT_SECRET`. The
+account id is not a credential, but the data platform Terraform treats it as
+sensitive, so it is not committed here.
+
+## Setup
+
+Each step needs the person named. Do them in order.
+
+1. **Apply the Terraform** (data platform). Merge the `gp-terraform-dataplatform`
+   PR that adds `sheriff-databricks` and run its Deploy. Read the application id
+   from the `sheriff_databricks_application_id` output, or from the account
+   console under User management, Service principals.
+
+2. **Check the role name** (a Databricks account admin). The code assumes the
+   Assume role is `roles/group.assumer`. Confirm it on one role group:
+
+   ```sh
+   ACCOUNT_ID=...   # the Databricks account id
+   GROUP_ID=$(databricks account groups list --filter 'displayName eq "pii_viewer"' -o json | jq -r '.[0].id')
+   databricks account access-control get-assignable-roles-for-resource \
+     "accounts/$ACCOUNT_ID/groups/$GROUP_ID"
+   ```
+
+   If the list names the role differently, change `ASSUMER_ROLE` in
+   `deploy-infrastructure/sheriff/databricks.ts` before going live.
+
+3. **Create the OAuth secret** (a Databricks account admin). In the account
+   console, open the `sheriff-databricks` service principal, then Secrets, then
+   Generate secret. Or from the CLI, with the principal's numeric id (not its
+   application id):
+
+   ```sh
+   SP_ID=$(databricks account service-principals list \
+     --filter 'displayName eq "sheriff-databricks"' -o json | jq -r '.[0].id')
+   databricks account service-principal-secrets create "$SP_ID" -o json
+   ```
+
+   The secret is shown once. Keep it for step 5 and nowhere else.
+
+4. **Make it a manager of the three role groups** (a Databricks account admin).
+   Read each rule set, add one manager rule and write it back with the etag you
+   read, so the rules already there are kept:
+
+   ```sh
+   APP_ID=...   # sheriff-databricks application id
+   for ROLE in pii_viewer transformer admin; do
+     GROUP_ID=$(databricks account groups list --filter "displayName eq \"$ROLE\"" -o json | jq -r '.[0].id')
+     NAME="accounts/$ACCOUNT_ID/groups/$GROUP_ID/ruleSets/default"
+     databricks account access-control get-rule-set "$NAME" "" -o json \
+       | jq --arg p "servicePrincipals/$APP_ID" --arg n "$NAME" '{
+           name: $n,
+           rule_set: {
+             name: $n,
+             etag: .etag,
+             grant_rules: ((.grant_rules // []) + [{role: "roles/group.manager", principals: [$p]}])
+           }
+         }' > "/tmp/ruleset-$ROLE.json"
+     databricks account access-control update-rule-set --json "@/tmp/ruleset-$ROLE.json"
+     rm "/tmp/ruleset-$ROLE.json"
+   done
+   ```
+
+   If a group already has a `roles/group.manager` rule, add the principal to
+   that rule instead of adding a second one.
+
+5. **Add the keys to the `sheriff` secret** (an engineer with AWS admin, which
+   means running `/breakglass` for `aws:admin` first). Merge them into the
+   existing JSON so the Slack keys stay:
+
+   ```sh
+   export AWS_PROFILE=...   # an AdministratorAccess profile for the infrastructure account (394495727159)
+   CURRENT=$(aws secretsmanager get-secret-value --secret-id sheriff --query SecretString --output text)
+   echo "$CURRENT" | jq \
+     --arg a "$ACCOUNT_ID" --arg i "$APP_ID" --arg s "$CLIENT_SECRET" \
+     '. + {DATABRICKS_ACCOUNT_ID: $a, DATABRICKS_CLIENT_ID: $i, DATABRICKS_CLIENT_SECRET: $s}' \
+     > /tmp/sheriff.json
+   aws secretsmanager put-secret-value --secret-id sheriff --secret-string file:///tmp/sheriff.json
+   rm /tmp/sheriff.json
+   ```
+
+   The Lambda caches the secret per container, so a request in the next few
+   minutes can still see the old value. Updating the function's configuration,
+   or waiting, picks up the new one.
+
+6. **Smoke test** (any data engineer, plus a second one to approve). Request
+   `pii_viewer` for one hour and approve it. Check that the role switcher shows
+   `pii_viewer`, and that the role group's rule set lists you under
+   `roles/group.assumer`. After an hour, check that you are gone from it.
+
+7. **Remove standing Assume** (a Databricks account admin). Until now, people
+   have been able to switch to `pii_viewer` directly. Once the smoke test
+   passes, remove those standing grants from the `pii_viewer`, `transformer`
+   and `admin` rule sets, the same read-modify-write as step 4, keeping the
+   manager rules. Until you do, the sweeper logs them as `membership.unmanaged`
+   on every pass and the time limit means little.
+
+## Checking the audit log
+
+Every step writes a structured line to the `/aws/lambda/sheriff` log group in
+the infrastructure account, and every line carries `role`:
+
+| Event | When |
+|---|---|
+| `request.created` | A request is submitted |
+| `request.approved`, `request.denied` | Someone decides |
+| `grant.created` | The Assume grant is in place |
+| `grant.failed` | The grant did not land; no access |
+| `grant.revoked` | The grant ended at expiry (`source` is `schedule` or `sweep`) |
+| `membership.orphaned` | A revoke failed; this pages |
+| `membership.unmanaged` | Someone holds the access with no grant record |
+| `sweep.failed` | One role could not be swept |
+
+A CloudWatch Logs Insights query for one request:
+
+```
+fields @timestamp, audit, role, requesterEmail, approver, source
+| filter requestId = "<request id>"
+| sort @timestamp asc
+```
+
+On the Databricks side, the rule-set changes show up in `system.access.audit`
+as the account's `updateRuleSet` events, and what the person ran while elevated
+shows up with `run_as` set to the role.
+
+## Known gaps
+
+- `system.access.audit` is not yet readable by the approvers. The governance
+  notes ask for that, and for a weekly report of every statement run under a
+  role. Both are data platform work, not sheriff's.
+- Nested group membership is not followed for either gate.
+- `membership.unmanaged` is informational, not an alarm, the same as on AWS.
+  Promoting it is the open follow-up in `sheriff.md`, and it should wait until
+  step 7 has cleared the standing grants.

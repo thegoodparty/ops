@@ -19,10 +19,12 @@
  *
  *   POST /breakglass     the slash command; opens the modal.
  *   POST /interactivity  `view_submission`: resolve the requester, gate on
- *                        `Engineers`, write the request, then async-post the
- *                        approval message and return `clear`.
+ *                        the chosen role's requester group (`Engineers` for
+ *                        AWS, see `roles.ts` for Databricks), write the
+ *                        request, then async-post the approval message and
+ *                        return `clear`.
  *                        `block_actions`: resolve the clicker against the
- *                        `Approvers` group, then async-decide.
+ *                        role's approver group, then async-decide.
  *
  * The async events are:
  *
@@ -42,6 +44,16 @@ import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 
 import { getSecrets } from "./secrets";
+import {
+  awsAccessAdapter,
+  databricksAccessAdapter,
+  loadDatabricksClient,
+  lookupDatabricksApprover,
+  lookupDatabricksRequester,
+  type AccessAdapter,
+} from "./access";
+import type { DatabricksClient } from "./databricks";
+import { ROLES, roleConfigOf, roleOf, type RoleConfig } from "./roles";
 import { verifySlackWebhook } from "./verify";
 import {
   APPROVE_ACTION_ID,
@@ -64,7 +76,6 @@ import {
 import {
   REGION,
   assumeGrantRole,
-  createAdminsMembership,
   deleteAdminsMembership,
   isEngineersMember,
   listAdminsMemberships,
@@ -91,6 +102,8 @@ import {
   grantExpiresAt,
   isHttpUrl,
   newRequestId,
+  parseRole,
+  principalOf,
   rateLimitExceeded,
   reconcileSweep,
   utcDate,
@@ -219,6 +232,7 @@ export const readSubmittedValues = (
   payload: Record<string, unknown>,
 ): {
   values?: {
+    role: RoleConfig;
     durationValue: string | undefined;
     reason: string | undefined;
     ticket: string | undefined;
@@ -228,6 +242,12 @@ export const readSubmittedValues = (
   const view = asRecord(payload.view);
   const values = asRecord(asRecord(view.state).values);
 
+  const role = parseRole(
+    stringField(
+      asRecord(asRecord(asRecord(values.role_block).role).selected_option),
+      "value",
+    ),
+  );
   const durationElement = asRecord(
     asRecord(values.duration_block).duration,
   );
@@ -245,6 +265,7 @@ export const readSubmittedValues = (
   )?.trim();
 
   const errors: Record<string, string> = {};
+  if (!role) errors.role_block = "Choose a role.";
   if (!durationValue || durationSecondsFor(durationValue) === null) {
     errors.duration_block = "Choose a duration between 1 and 4 hours.";
   }
@@ -254,7 +275,7 @@ export const readSubmittedValues = (
   }
   if (Object.keys(errors).length > 0) return { errors };
 
-  return { values: { durationValue, reason, ticket } };
+  return { values: { role: role!, durationValue, reason, ticket } };
 };
 
 const handleSlashCommand = async (
@@ -290,6 +311,113 @@ const postApprovalMessage = async (
   if (post.ts) await setRequestMessageRef(request.id, channel, post.ts);
 };
 
+type RequesterResolution =
+  | { ok: true; email: string; principal: string }
+  | { ok: false; message: string };
+
+/**
+ * Step 4's request-time gate for `aws:admin`: the requester's Slack email
+ * resolves to an Identity Store user, and that user must be in `Engineers`.
+ * Each miss gets its own actionable message, and the engineer wants this
+ * feedback inline, so it stays on the synchronous path even though it is the
+ * slow part. The Identity Store calls go through the `sheriff-grant` role; the
+ * Lambda's own role holds no `identitystore` action.
+ */
+const resolveAwsRequester = async (
+  slackEmail: string | undefined,
+): Promise<RequesterResolution> => {
+  let identityStoreUserId: string | undefined;
+  let engineersMember: boolean | undefined;
+  if (slackEmail) {
+    const client = await assumeGrantRole();
+    identityStoreUserId =
+      (await lookupIdentityStoreUserId(client, slackEmail)) ?? undefined;
+    if (identityStoreUserId) {
+      engineersMember = await isEngineersMember(client, identityStoreUserId);
+    }
+  }
+  const eligibility = evaluateEligibility({
+    slackEmail,
+    identityStoreUserId,
+    isEngineersMember: engineersMember,
+  });
+  return eligibility.ok
+    ? {
+        ok: true,
+        email: eligibility.email,
+        principal: eligibility.identityStoreUserId,
+      }
+    : {
+        ok: false,
+        message: eligibilityErrorMessage(eligibility.failure, eligibility.email),
+      };
+};
+
+/**
+ * The same gate for a Databricks role: the Slack email resolves to a
+ * Databricks user through workspace SCIM, who must be a direct member of one
+ * of the role's requester groups.
+ */
+const resolveDatabricksRequester = async (
+  role: RoleConfig,
+  slackEmail: string | undefined,
+): Promise<RequesterResolution> => {
+  let principal: string | undefined;
+  let eligible: boolean | undefined;
+  if (slackEmail) {
+    const client = await loadDatabricksClient();
+    if (!client) {
+      return {
+        ok: false,
+        message:
+          "Databricks roles are not set up yet: the sheriff-databricks credentials are missing from the sheriff secret.",
+      };
+    }
+    const lookup = await lookupDatabricksRequester(client, role, slackEmail);
+    if (lookup.status !== "no-user") {
+      principal = lookup.principal;
+      eligible = lookup.status === "eligible";
+    }
+  }
+  const eligibility = evaluateEligibility({
+    slackEmail,
+    identityStoreUserId: principal,
+    isEngineersMember: eligible,
+  });
+  return eligibility.ok
+    ? {
+        ok: true,
+        email: eligibility.email,
+        principal: eligibility.identityStoreUserId,
+      }
+    : {
+        ok: false,
+        message: eligibilityErrorMessage(
+          eligibility.failure,
+          eligibility.email,
+          role,
+        ),
+      };
+};
+
+/**
+ * The access adapter for a role. AWS assumes `sheriff-grant` for each use;
+ * Databricks needs the service principal's credentials, and a role whose
+ * credentials are missing has no adapter.
+ */
+export const accessAdapterFor = async (
+  role: RoleConfig,
+): Promise<AccessAdapter> => {
+  if (role.system === "aws") return awsAccessAdapter(await assumeGrantRole());
+  const client = await loadDatabricksClient();
+  if (!client) {
+    throw new Error(
+      `No Databricks credentials in the sheriff secret, so ${role.id} cannot be granted or revoked`,
+    );
+  }
+  return databricksAccessAdapter(client, role);
+};
+
 const handleViewSubmission = async (
   payload: Record<string, unknown>,
   slack: WebClient,
@@ -304,7 +432,7 @@ const handleViewSubmission = async (
   if (parsed.errors) {
     return json({ response_action: "errors", errors: parsed.errors });
   }
-  const { durationValue, reason, ticket } = parsed.values!;
+  const { role, durationValue, reason, ticket } = parsed.values!;
   const durationSeconds = durationSecondsFor(durationValue);
   if (durationSeconds === null) {
     return json({
@@ -313,12 +441,6 @@ const handleViewSubmission = async (
     });
   }
 
-  // Step 4's request-time gate: the requester's Slack email resolves to an
-  // Identity Store user, and that user must be in `Engineers`. Each miss gets
-  // its own actionable message, and the engineer wants this feedback inline,
-  // so it stays on the synchronous path even though it is the slow part. The
-  // Identity Store calls go through the `sheriff-grant` role; the Lambda's own
-  // role holds no `identitystore` action.
   let slackEmail: string | undefined;
   try {
     const info = await slack.users.info({ user: requesterSlackId });
@@ -327,27 +449,12 @@ const handleViewSubmission = async (
     console.error("users.info failed", err);
   }
 
-  let identityStoreUserId: string | undefined;
-  let engineersMember: boolean | undefined;
-  if (slackEmail) {
-    const client = await assumeGrantRole();
-    identityStoreUserId =
-      (await lookupIdentityStoreUserId(client, slackEmail)) ?? undefined;
-    if (identityStoreUserId) {
-      engineersMember = await isEngineersMember(client, identityStoreUserId);
-    }
-  }
-
-  const eligibility = evaluateEligibility({
-    slackEmail,
-    identityStoreUserId,
-    isEngineersMember: engineersMember,
-  });
-  if (!eligibility.ok) {
-    return submissionError(
-      eligibilityErrorMessage(eligibility.failure, eligibility.email),
-    );
-  }
+  const resolved =
+    role.system === "databricks"
+      ? await resolveDatabricksRequester(role, slackEmail)
+      : await resolveAwsRequester(slackEmail);
+  if (!resolved.ok) return submissionError(resolved.message);
+  const eligibility = resolved;
 
   const today = utcDate();
   const count = await incrementRateCount(
@@ -364,8 +471,11 @@ const handleViewSubmission = async (
   const request: RequestRecord = {
     id: newRequestId(),
     state: "requested",
+    role: role.id,
     requesterSlackId,
-    requesterIdentityStoreId: eligibility.identityStoreUserId,
+    ...(role.system === "aws"
+      ? { requesterIdentityStoreId: eligibility.principal }
+      : { requesterPrincipal: eligibility.principal }),
     requesterEmail: eligibility.email,
     reason: reason!,
     ticket: ticket!,
@@ -398,9 +508,10 @@ const handleViewSubmission = async (
 
   audit("request.created", {
     requestId: request.id,
+    role: role.id,
     requester: requesterSlackId,
     requesterEmail: request.requesterEmail,
-    identityStoreUserId: request.requesterIdentityStoreId,
+    principal: eligibility.principal,
     durationSeconds,
     reason: request.reason,
     ticket: request.ticket,
@@ -501,24 +612,23 @@ const handleApprove = async (
 
   // Race-safe at-most-one-active-grant guard. A read-then-write would let two
   // concurrent approvals both pass; this is a conditional write, so it cannot.
-  const active = await getActiveGrant(request.requesterIdentityStoreId);
+  const role = roleConfigOf(request);
+  const principal = principalOf(request);
+  const active = await getActiveGrant(principal, role.id);
   const lock = activeGrantDecision({ active, requestId });
   if (lock === "own-retry") return OK;
   if (lock === "other-active") {
     await ephemeral(
-      "A grant for this user is already active. Revoke it or wait for it to expire before approving another request.",
+      "A grant for this user and role is already active. Revoke it or wait for it to expire before approving another request.",
     );
     return OK;
   }
-  const claimed = await beginActiveGrant(
-    request.requesterIdentityStoreId,
-    requestId,
-  );
+  const claimed = await beginActiveGrant(principal, requestId, role.id);
   if (!claimed) {
-    const after = await getActiveGrant(request.requesterIdentityStoreId);
+    const after = await getActiveGrant(principal, role.id);
     if (after?.requestId === requestId) return OK;
     await ephemeral(
-      "A grant for this user is already active. Revoke it or wait for it to expire before approving another request.",
+      "A grant for this user and role is already active. Revoke it or wait for it to expire before approving another request.",
     );
     return OK;
   }
@@ -535,21 +645,23 @@ const handleApprove = async (
   } catch (err) {
     // The lock was claimed but the request write did not land: release it, or
     // the requester is blocked by a grant that never started.
-    await releaseActiveGrant(request.requesterIdentityStoreId);
+    await releaseActiveGrant(principal, role.id);
     throw err;
   }
   if (!decided) {
-    await releaseActiveGrant(request.requesterIdentityStoreId);
+    await releaseActiveGrant(principal, role.id);
     await ephemeral("That request was already decided.");
     return OK;
   }
 
+  const groupId = role.system === "aws" ? ADMINS_GROUP_ID : role.group;
   audit("request.approved", {
     requestId,
+    role: role.id,
     requester: request.requesterSlackId,
     requesterEmail: request.requesterEmail,
     approver: approverSlackId,
-    group: ADMINS_GROUP_ID,
+    group: groupId,
     reason: request.reason,
     ticket: request.ticket,
     durationSeconds: request.durationSeconds,
@@ -560,11 +672,17 @@ const handleApprove = async (
   const grant: GrantRecord = {
     requestId,
     state: "granting",
+    role: role.id,
     requesterSlackId: request.requesterSlackId,
-    requesterIdentityStoreId: request.requesterIdentityStoreId,
+    ...(request.requesterIdentityStoreId
+      ? { requesterIdentityStoreId: request.requesterIdentityStoreId }
+      : {}),
+    ...(request.requesterPrincipal
+      ? { requesterPrincipal: request.requesterPrincipal }
+      : {}),
     requesterEmail: request.requesterEmail,
     approverSlackId,
-    groupId: ADMINS_GROUP_ID,
+    groupId,
     reason: request.reason,
     ticket: request.ticket,
     durationSeconds: request.durationSeconds,
@@ -587,7 +705,7 @@ const handleApprove = async (
       try {
         await setRequestState(requestId, "requested", "granting");
       } finally {
-        await releaseActiveGrant(request.requesterIdentityStoreId);
+        await releaseActiveGrant(principal, role.id);
       }
       throw err;
     }
@@ -595,11 +713,8 @@ const handleApprove = async (
 
   let membershipId: string;
   try {
-    const client = await assumeGrantRole();
-    membershipId = await createAdminsMembership(
-      client,
-      request.requesterIdentityStoreId,
-    );
+    const adapter = await accessAdapterFor(role);
+    membershipId = await adapter.grant(principal);
   } catch (err) {
     console.error("break-glass grant failed", err);
     const failedGrant: GrantRecord = { ...grant, state: "failed" };
@@ -613,7 +728,7 @@ const handleApprove = async (
       });
       await setRequestState(requestId, "failed", "granting");
     } finally {
-      await releaseActiveGrant(request.requesterIdentityStoreId);
+      await releaseActiveGrant(principal, role.id);
     }
     await updateDecidedMessage(slack, {
       channel,
@@ -635,10 +750,11 @@ const handleApprove = async (
     });
     audit("grant.failed", {
       requestId,
+      role: role.id,
       requester: request.requesterSlackId,
       requesterEmail: request.requesterEmail,
       approver: approverSlackId,
-      group: ADMINS_GROUP_ID,
+      group: groupId,
       reason: request.reason,
       ticket: request.ticket,
       grantedAt,
@@ -682,10 +798,11 @@ const handleApprove = async (
   // is on `membership.orphaned`.
   audit("grant.created", {
     requestId,
+    role: role.id,
     requester: request.requesterSlackId,
     requesterEmail: request.requesterEmail,
     approver: approverSlackId,
-    group: ADMINS_GROUP_ID,
+    group: groupId,
     membershipId,
     reason: request.reason,
     ticket: request.ticket,
@@ -743,11 +860,19 @@ const handleBlockActions = async (
     console.error("users.info failed for the approver", err);
   }
 
+  const role = roleConfigOf(request);
   let lookup: ApproverLookup | null = null;
   if (slackEmail) {
     try {
-      const client = await assumeGrantRole();
-      lookup = await lookupApprover(client, slackEmail);
+      if (role.system === "databricks") {
+        const client = await loadDatabricksClient();
+        lookup = client
+          ? await lookupDatabricksApprover(client, role, slackEmail)
+          : { status: "error" };
+      } else {
+        const client = await assumeGrantRole();
+        lookup = await lookupApprover(client, slackEmail);
+      }
     } catch (err) {
       // AssumeRole failed, so Identity Store was never consulted. `lookup`
       // stays null and the gate below refuses the decision.
@@ -758,7 +883,7 @@ const handleBlockActions = async (
   const approver = evaluateApproverLookup({ slackEmail, lookup });
   if (!approver.ok) {
     await ephemeral(
-      approverErrorMessage(approver.failure, approver.email),
+      approverErrorMessage(approver.failure, approver.email, role),
     );
     return OK;
   }
@@ -862,6 +987,7 @@ const handleDecide = async (
 
   audit("request.denied", {
     requestId,
+    role: roleOf(request),
     requester: request.requesterSlackId,
     requesterEmail: request.requesterEmail,
     approver: approverSlackId,
@@ -891,47 +1017,21 @@ const handleInteractivity = async (
 };
 
 /**
- * The reconciliation sweeper, invoked by the EventBridge rule with
- * `{ action: "sweep" }`.
- *
- * Step 5's one-shot scheduler is the normal revoke path; this periodic sweep
- * is the backstop for a failed schedule or a grant path that stopped partway.
- * Every expired grant is revoked here on the next pass. It scans `Admins` and
- * the tool's grant records, and:
- *
- * - a `granting` record younger than the grace window is left alone, because
- *   the async approve path may still be running;
- * - a `granting` record past the grace window with no member is `failed`, no
- *   alarm;
- * - a `granting` record with a member gets its `membershipId` backfilled and is
- *   flipped to `granted` (and revoked if already expired);
- * - an expired `granted` record is revoked and marked `revoked`;
- * - a member with no active grant record is left alone and logged
- *   `membership.unmanaged` informationally, because that is the only shape a
- *   pre-existing standing member can take;
- * - only a revoke that fails for an expired grant is `membership.orphaned` and
- *   pages.
- *
- * Every state transition is conditional on the state the plan saw, so a record
- * the approve path moved mid-sweep is not clobbered.
- */
-/**
  * The idempotent revoke core shared by the sweeper and the scheduler's revoke
  * action.
  *
- * `DeleteGroupMembership` is the same call the sweeper already makes, and
- * `identity.ts` already treats `ResourceNotFoundException` as success. This
- * function deletes the membership, conditionally flips the grant and its
- * request to `revoked`, releases the at-most-one lock and deletes the expiry
- * schedule. It returns whether this call applied the terminal transition;
- * callers audit only when it did, so two revokers cannot both emit
- * `grant.revoked`.
+ * It removes the access (`DeleteGroupMembership` for AWS, the assumer rule for
+ * Databricks; both treat "already gone" as success), conditionally flips the
+ * grant and its request to `revoked`, releases the at-most-one lock and
+ * deletes the expiry schedule. It returns whether this call applied the
+ * terminal transition; callers audit only when it did, so two revokers cannot
+ * both emit `grant.revoked`.
  *
- * The membership delete is outside the `try`: if it fails, nothing is released
+ * The access removal is outside the `try`: if it fails, nothing is released
  * and the schedule stays, so the scheduler can retry and the sweeper can
- * alarm. Once the membership is gone, the `finally` releases the lock and
- * removes the schedule even if a state write fails, because a terminal grant
- * must not leave either stuck.
+ * alarm. Once the access is gone, the `finally` releases the lock and removes
+ * the schedule even if a state write fails, because a terminal grant must not
+ * leave either stuck.
  */
 export type RevokeGrantDeps = {
   store: typeof defaultStore;
@@ -940,7 +1040,10 @@ export type RevokeGrantDeps = {
 };
 
 export const revokeGrant = async (args: {
-  client: IdentitystoreClient;
+  /** The Identity Store client, for an AWS grant revoked without an adapter. */
+  client?: IdentitystoreClient;
+  /** The adapter that removes the access. Takes precedence over `client`. */
+  adapter?: AccessAdapter;
   grant: GrantRecord;
   membershipId: string;
   deps?: Partial<RevokeGrantDeps>;
@@ -951,7 +1054,12 @@ export const revokeGrant = async (args: {
   const removeSchedule =
     args.deps?.deleteExpirySchedule ?? deleteExpirySchedule;
 
-  await deleteMembership(args.client, args.membershipId);
+  if (args.adapter) {
+    await args.adapter.revoke(args.membershipId);
+  } else {
+    if (!args.client) throw new Error("revokeGrant needs a client or adapter");
+    await deleteMembership(args.client, args.membershipId);
+  }
 
   let applied = false;
   try {
@@ -969,16 +1077,34 @@ export const revokeGrant = async (args: {
       );
     }
   } finally {
-    await revokeStore.releaseActiveGrant(args.grant.requesterIdentityStoreId);
+    await revokeStore.releaseActiveGrant(
+      principalOf(args.grant),
+      roleOf(args.grant),
+    );
     await removeSchedule(args.grant);
   }
   return applied;
 };
 
+/** The fields every grant audit line carries. */
+const grantAuditFields = (grant: GrantRecord) => ({
+  requestId: grant.requestId,
+  role: roleOf(grant),
+  requester: grant.requesterSlackId,
+  requesterEmail: grant.requesterEmail,
+  approver: grant.approverSlackId,
+  group: grant.groupId,
+  reason: grant.reason,
+  ticket: grant.ticket,
+  grantedAt: grant.grantedAt,
+  expiresAt: grant.expiresAt,
+});
+
 /**
  * The sweeper's collaborators, injectable so the imperative paths (the
- * `finally` lock release, the revoke-failure alarm) are testable without AWS.
- * Production calls `handleSweep()` and gets the real store and role.
+ * `finally` lock release, the revoke-failure alarm) are testable without AWS
+ * or Databricks. Production calls `handleSweep()` and gets the real store,
+ * role and service principal.
  */
 export type SweepDeps = {
   store: typeof defaultStore;
@@ -987,8 +1113,71 @@ export type SweepDeps = {
   deleteAdminsMembership: typeof deleteAdminsMembership;
   createExpirySchedule: typeof createExpirySchedule;
   deleteExpirySchedule: typeof deleteExpirySchedule;
+  /** The Databricks role adapters to sweep. Empty when none are configured. */
+  databricksAdapters: (grants: GrantRecord[]) => Promise<AccessAdapter[]>;
 };
 
+/** A grant that may still hold access, so the sweeper has work for it. */
+const isLive = (grant: GrantRecord) =>
+  grant.state === "granting" ||
+  grant.state === "granted" ||
+  grant.state === "failed";
+
+/**
+ * One adapter per Databricks role, from the sheriff secret. With no
+ * credentials there is nothing to sweep against; that is fine until a
+ * Databricks grant exists, and an error once one does.
+ */
+const defaultDatabricksAdapters = async (
+  grants: GrantRecord[],
+): Promise<AccessAdapter[]> => {
+  const client: DatabricksClient | null = await loadDatabricksClient();
+  if (!client) {
+    const stranded = grants.filter(
+      (grant) => roleConfigOf(grant).system === "databricks" && isLive(grant),
+    );
+    if (stranded.length > 0) {
+      throw new Error(
+        `${stranded.length} Databricks grant(s) need sweeping but the sheriff secret has no Databricks credentials`,
+      );
+    }
+    return [];
+  }
+  return ROLES.filter((role) => role.system === "databricks").map((role) =>
+    databricksAccessAdapter(client, role),
+  );
+};
+
+/**
+ * The reconciliation sweeper, invoked by the EventBridge rule with
+ * `{ action: "sweep" }`.
+ *
+ * Step 5's one-shot scheduler is the normal revoke path; this periodic sweep
+ * is the backstop for a failed schedule or a grant path that stopped partway.
+ * Every expired grant is revoked here on the next pass. It sweeps each role on
+ * its own: `Admins` against the `aws:admin` grant records, and each Databricks
+ * role group's assumers against that role's records. For each role:
+ *
+ * - a `granting` record younger than the grace window is left alone, because
+ *   the async approve path may still be running;
+ * - a `granting` record past the grace window with no access is `failed`, no
+ *   alarm;
+ * - a `granting` record with access gets its `membershipId` backfilled and is
+ *   flipped to `granted` (and revoked if already expired);
+ * - an expired `granted` record is revoked and marked `revoked`;
+ * - a holder with no active grant record is left alone and logged
+ *   `membership.unmanaged` informationally, because that is the only shape a
+ *   pre-existing standing grant can take;
+ * - only a revoke that fails for an expired grant is `membership.orphaned` and
+ *   pages.
+ *
+ * AWS is swept first and its errors propagate as before. A Databricks role
+ * that fails does not stop the others; the first failure is rethrown at the
+ * end so the invocation still reports it.
+ *
+ * Every state transition is conditional on the state the plan saw, so a record
+ * the approve path moved mid-sweep is not clobbered.
+ */
 export const handleSweep = async (
   deps?: Partial<SweepDeps>,
 ): Promise<LambdaResponse> => {
@@ -999,14 +1188,57 @@ export const handleSweep = async (
     deps?.deleteAdminsMembership ?? deleteAdminsMembership;
   const createSchedule = deps?.createExpirySchedule ?? createExpirySchedule;
   const removeSchedule = deps?.deleteExpirySchedule ?? deleteExpirySchedule;
+  const loadDatabricks = deps?.databricksAdapters ?? defaultDatabricksAdapters;
 
   const client = await assume();
-  const [memberships, grants] = await Promise.all([
-    listMemberships(client),
-    sweepStore.listGrants(),
-  ]);
+  const grants = await sweepStore.listGrants();
+  const ctx = { sweepStore, createSchedule, removeSchedule, now: Date.now() };
 
-  const now = Date.now();
+  await sweepRole(
+    awsAccessAdapter(client, {
+      listAdminsMemberships: listMemberships,
+      deleteAdminsMembership: deleteMembership,
+    }),
+    grants,
+    ctx,
+  );
+
+  let firstError: unknown;
+  try {
+    for (const adapter of await loadDatabricks(grants)) {
+      try {
+        await sweepRole(adapter, grants, ctx);
+      } catch (err) {
+        console.error(`sweep failed for ${adapter.role.id}`, err);
+        audit("sweep.failed", { role: adapter.role.id, source: "sweep" });
+        firstError ??= err;
+      }
+    }
+  } catch (err) {
+    console.error("could not load the Databricks adapters", err);
+    audit("sweep.failed", { role: "databricks", source: "sweep" });
+    firstError ??= err;
+  }
+  if (firstError) throw firstError;
+
+  return OK;
+};
+
+const sweepRole = async (
+  adapter: AccessAdapter,
+  allGrants: GrantRecord[],
+  ctx: {
+    sweepStore: typeof defaultStore;
+    createSchedule: typeof createExpirySchedule;
+    removeSchedule: typeof deleteExpirySchedule;
+    now: number;
+  },
+): Promise<void> => {
+  const { sweepStore, createSchedule, removeSchedule, now } = ctx;
+  const role = adapter.role;
+  const grants = allGrants.filter((grant) => roleOf(grant) === role.id);
+  const memberships = await adapter.list();
+
   const plan = reconcileSweep({
     now,
     grants,
@@ -1026,7 +1258,7 @@ export const handleSweep = async (
     try {
       await sweepStore.setRequestState(grant.requestId, "failed", "granting");
     } finally {
-      await sweepStore.releaseActiveGrant(grant.requesterIdentityStoreId);
+      await sweepStore.releaseActiveGrant(principalOf(grant), role.id);
     }
     // A `granting` record normally never has a schedule (it is created only
     // after the `granted` flip), but delete one if a future ordering change
@@ -1040,18 +1272,7 @@ export const handleSweep = async (
         err,
       );
     }
-    audit("grant.failed", {
-      requestId: grant.requestId,
-      requester: grant.requesterSlackId,
-      requesterEmail: grant.requesterEmail,
-      approver: grant.approverSlackId,
-      group: grant.groupId,
-      reason: grant.reason,
-      ticket: grant.ticket,
-      grantedAt: grant.grantedAt,
-      expiresAt: grant.expiresAt,
-      source: "sweep",
-    });
+    audit("grant.failed", { ...grantAuditFields(grant), source: "sweep" });
   }
 
   for (const { grant, membershipId } of plan.granted) {
@@ -1079,16 +1300,8 @@ export const handleSweep = async (
       }
     }
     audit("grant.created", {
-      requestId: grant.requestId,
-      requester: grant.requesterSlackId,
-      requesterEmail: grant.requesterEmail,
-      approver: grant.approverSlackId,
-      group: grant.groupId,
+      ...grantAuditFields(grant),
       membershipId,
-      reason: grant.reason,
-      ticket: grant.ticket,
-      grantedAt: grant.grantedAt,
-      expiresAt: grant.expiresAt,
       recovered: true,
       source: "sweep",
     });
@@ -1097,85 +1310,64 @@ export const handleSweep = async (
   for (const { grant, membershipId } of plan.revoke) {
     try {
       const applied = await revokeGrant({
-        client,
+        adapter,
         grant,
         membershipId,
-        deps: {
-          store: sweepStore,
-          deleteAdminsMembership: deleteMembership,
-          deleteExpirySchedule: removeSchedule,
-        },
+        deps: { store: sweepStore, deleteExpirySchedule: removeSchedule },
       });
       // Only when the transition actually applied: a concurrent revoker that
       // already moved the record must not emit a second `grant.revoked`.
       if (applied) {
         audit("grant.revoked", {
-          requestId: grant.requestId,
-          requester: grant.requesterSlackId,
-          requesterEmail: grant.requesterEmail,
-          approver: grant.approverSlackId,
-          group: grant.groupId,
+          ...grantAuditFields(grant),
           membershipId,
-          reason: grant.reason,
-          ticket: grant.ticket,
-          grantedAt: grant.grantedAt,
-          expiresAt: grant.expiresAt,
           source: "sweep",
         });
       }
     } catch (err) {
       // The revoke failed or the state is stuck: this is the orphan the alarm
       // exists for. A normal sweep-and-revoke never reaches here. The lock
-      // stays claimed on purpose: the membership still exists, so a second
-      // grant for this requester must stay blocked.
+      // stays claimed on purpose: the access still exists, so a second grant
+      // for this requester must stay blocked.
       console.error("break-glass revoke failed", err);
       audit("membership.orphaned", {
-        requestId: grant.requestId,
-        requester: grant.requesterSlackId,
-        requesterEmail: grant.requesterEmail,
-        approver: grant.approverSlackId,
-        group: grant.groupId,
+        ...grantAuditFields(grant),
         membershipId,
-        reason: grant.reason,
-        ticket: grant.ticket,
-        grantedAt: grant.grantedAt,
-        expiresAt: grant.expiresAt,
         source: "sweep",
       });
     }
   }
 
   for (const member of plan.unmanaged) {
-    // Informational only: a pre-existing `Admins` member has no grant record,
-    // and the sweeper never removes a membership it did not grant.
+    // Informational only: a pre-existing holder has no grant record, and the
+    // sweeper never removes access it did not grant.
     audit("membership.unmanaged", {
+      role: role.id,
       userId: member.userId,
       membershipId: member.membershipId,
-      group: ADMINS_GROUP_ID,
+      group: role.system === "aws" ? ADMINS_GROUP_ID : role.group,
       source: "sweep",
     });
   }
-
-  return OK;
 };
 
 /**
  * The scheduler's revoke action, invoked by the one-shot expiry schedule with
  * `{ action: "revoke", requestId }`.
  *
- * It reuses the sweeper's idempotent path: `DeleteGroupMembership` by the
- * stored `MembershipId`, `ResourceNotFoundException` treated as success, and
- * `ListGroupMembershipsForMember` to resolve the membership of a `granting`
- * record the approve path never finished. On success it flips the grant to
- * `revoked`, deletes the schedule and posts the outcome to the approval
- * channel. On a failure other than "already gone" it audits the orphan and
- * rethrows, so the schedule's retry policy and DLQ apply; the sweeper is the
- * backstop and will alarm too.
+ * It reuses the sweeper's idempotent path through the grant's role adapter:
+ * the access is removed by the stored `membershipId`, "already gone" is
+ * success, and a `granting` record the approve path never finished is
+ * resolved with `find` first. On success it flips the grant to `revoked`,
+ * deletes the schedule and posts the outcome to the approval channel. On a
+ * failure other than "already gone" it audits the orphan and rethrows, so the
+ * schedule's retry policy and DLQ apply; the sweeper is the backstop and will
+ * alarm too.
  *
- * Idempotent: a double revoke (scheduler and sweeper) deletes the membership
- * once and the losing state transition is a no-op, and the revoke post is
- * claimed with a conditional write, so exactly one revoker posts. A retry after
- * a failed post finds the grant already `revoked` and posts without revoking
+ * Idempotent: a double revoke (scheduler and sweeper) removes the access once
+ * and the losing state transition is a no-op, and the revoke post is claimed
+ * with a conditional write, so exactly one revoker posts. A retry after a
+ * failed post finds the grant already `revoked` and posts without revoking
  * again.
  */
 export type RevokeDeps = {
@@ -1184,6 +1376,8 @@ export type RevokeDeps = {
   resolveAdminsMembershipId: typeof resolveAdminsMembershipId;
   deleteAdminsMembership: typeof deleteAdminsMembership;
   deleteExpirySchedule: typeof deleteExpirySchedule;
+  /** The adapter for a Databricks role. */
+  databricksAdapterFor: (role: RoleConfig) => Promise<AccessAdapter>;
 };
 
 const postRevokeOutcome = async (
@@ -1216,6 +1410,8 @@ export const handleRevoke = async (
   const deleteMembership =
     deps?.deleteAdminsMembership ?? deleteAdminsMembership;
   const removeSchedule = deps?.deleteExpirySchedule ?? deleteExpirySchedule;
+  const databricksAdapterFor =
+    deps?.databricksAdapterFor ?? accessAdapterFor;
 
   const requestId = event.requestId;
   if (!requestId) return OK;
@@ -1242,10 +1438,10 @@ export const handleRevoke = async (
 
   if (grant.state === "revoked") {
     // The sweeper won the transition, or this is the retry after the post
-    // failed. The membership is already gone; make sure no schedule is left
-    // (a sweeper that won the transition may have failed to delete it) and
-    // post if this grant has not been posted. A schedule-delete failure must
-    // not block the post, and the one-shot's own DELETE cleans it up anyway.
+    // failed. The access is already gone; make sure no schedule is left (a
+    // sweeper that won the transition may have failed to delete it) and post
+    // if this grant has not been posted. A schedule-delete failure must not
+    // block the post, and the one-shot's own DELETE cleans it up anyway.
     try {
       await removeSchedule(grant);
     } catch (err) {
@@ -1258,14 +1454,19 @@ export const handleRevoke = async (
     return OK;
   }
 
-  const client = await assume();
+  const role = roleConfigOf(grant);
+  const adapter =
+    role.system === "aws"
+      ? awsAccessAdapter(await assume(), {
+          resolveAdminsMembershipId: resolveMembership,
+          deleteAdminsMembership: deleteMembership,
+        })
+      : await databricksAdapterFor(role);
   const membershipId =
-    grant.membershipId ??
-    (await resolveMembership(client, grant.requesterIdentityStoreId)) ??
-    undefined;
+    grant.membershipId ?? (await adapter.find(principalOf(grant))) ?? undefined;
 
   if (!membershipId) {
-    // The grant never completed: no membership exists, so there is nothing to
+    // The grant never completed: no access exists, so there is nothing to
     // revoke. Fail it closed, the same way the sweeper's `granting`-with-no-
     // member case does, and drop the schedule.
     const applied = await revokeStore.setGrantState({
@@ -1277,21 +1478,10 @@ export const handleRevoke = async (
       try {
         await revokeStore.setRequestState(requestId, "failed", "granting");
       } finally {
-        await revokeStore.releaseActiveGrant(grant.requesterIdentityStoreId);
+        await revokeStore.releaseActiveGrant(principalOf(grant), role.id);
       }
       await removeSchedule(grant);
-      audit("grant.failed", {
-        requestId,
-        requester: grant.requesterSlackId,
-        requesterEmail: grant.requesterEmail,
-        approver: grant.approverSlackId,
-        group: grant.groupId,
-        reason: grant.reason,
-        ticket: grant.ticket,
-        grantedAt: grant.grantedAt,
-        expiresAt: grant.expiresAt,
-        source: "schedule",
-      });
+      audit("grant.failed", { ...grantAuditFields(grant), source: "schedule" });
     }
     return OK;
   }
@@ -1299,14 +1489,10 @@ export const handleRevoke = async (
   let applied: boolean;
   try {
     applied = await revokeGrant({
-      client,
+      adapter,
       grant,
       membershipId,
-      deps: {
-        store: revokeStore,
-        deleteAdminsMembership: deleteMembership,
-        deleteExpirySchedule: removeSchedule,
-      },
+      deps: { store: revokeStore, deleteExpirySchedule: removeSchedule },
     });
   } catch (err) {
     // A revoke that fails for a reason other than "already gone" is the
@@ -1314,16 +1500,8 @@ export const handleRevoke = async (
     // its attempts, dead-letters; the sweeper will alarm as well.
     console.error("break-glass scheduled revoke failed", err);
     audit("membership.orphaned", {
-      requestId,
-      requester: grant.requesterSlackId,
-      requesterEmail: grant.requesterEmail,
-      approver: grant.approverSlackId,
-      group: grant.groupId,
+      ...grantAuditFields(grant),
       membershipId,
-      reason: grant.reason,
-      ticket: grant.ticket,
-      grantedAt: grant.grantedAt,
-      expiresAt: grant.expiresAt,
       source: "schedule",
     });
     throw err;
@@ -1331,22 +1509,15 @@ export const handleRevoke = async (
 
   if (applied) {
     audit("grant.revoked", {
-      requestId,
-      requester: grant.requesterSlackId,
-      requesterEmail: grant.requesterEmail,
-      approver: grant.approverSlackId,
-      group: grant.groupId,
+      ...grantAuditFields(grant),
       membershipId,
-      reason: grant.reason,
-      ticket: grant.ticket,
-      grantedAt: grant.grantedAt,
-      expiresAt: grant.expiresAt,
       source: "schedule",
     });
   }
   await notify();
   return OK;
 };
+
 
 export const handler = async (
   event: SheriffEvent,
