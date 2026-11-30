@@ -786,7 +786,7 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments; cannot create role assignments; cannot touch other resource groups |
-| Deploy SP (if Policy assignments are in the stack) | `Resource Policy Contributor` | subscription | Assigns policy. It can also *undo* the policy it applies — see the residual below |
+| Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
 | Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments, the budget and the two app registrations. Nothing standing. The budget needs `Microsoft.Consumption/budgets/write`, which `Owner` holds and no role in this table does — see step 6 |
 
@@ -1116,7 +1116,7 @@ new one:
 | `AZURE_CLIENT_ID` | same | same |
 | `AZURE_CLIENT_SECRET` | same | same |
 
-**Four places change, and the fourth is the one that is easy to miss — so easy
+**Five places change, and the fifth is the one that is easy to miss — so easy
 that this plan missed it in its first draft.** `HUMAN_KEYS` is only the
 *allow-list* for `--env-file` parsing
 ([`fill-secrets.sh:287-290`](../deploy-workbench/bifrost/fill-secrets.sh)). What
@@ -1126,7 +1126,7 @@ Extending only `HUMAN_KEYS` leaves the tests green — `config.test.ts` reads th
 array and `ecs.test.ts` checks its own pinned literal — while the script never
 writes the keys, the preflight check then fails the step 5 deploy
 (`missingSecretKeys`, `preflight-secrets.ts:565-598`), and the failure arrives
-as a red apply rather than as a red suite. So the four places are:
+as a red apply rather than as a red suite. So the five places are:
 
 1. `GATEWAY_SECRET_KEYS` gains the three names (`ecs.ts:369-375`). ECS then
    resolves them from `bifrost/gateway` into the container's environment.
@@ -1138,6 +1138,11 @@ as a red apply rather than as a red suite. So the four places are:
    secret rather than only `npm test`.
 4. `ecs.test.ts:585-591`'s literal gains the three, or the suite fails on the
    pinned list.
+5. `REQUIRED_KEYS` (`:68-77`) gains the three if they must be present for a
+   *write* — the list is what decides whether an existing secret is missing a
+   key (`:407-420`), and the sentinel exists precisely so a placeholder can be
+   written and then replaced. Leaving them out means a secret that holds a
+   sentinel and is otherwise complete is reported as missing nothing.
 
 `config.test.ts:326-345` then needs nothing: it requires every `env.NAME` in
 `config.json` to be one `fill-secrets.sh` declares or one the task definition
@@ -1444,7 +1449,7 @@ workflows" — and the consumer lands once it is applied.
    created nothing. A second run succeeds and is a no-op. Deliberately breaking
    the subject (one character) produces a token-exchange failure, which proves
    the credential is real rather than tolerated.
-   **Checklist items 5–7 must be live before this merges**: the app
+   **§7.1 items 5–7 must be live before this merges**: the app
    registration, the federated credential and the `foundry-deploy` environment.
    **Rollback:** delete the workflow and the federated credential. No Azure
    resource exists.
@@ -1455,7 +1460,7 @@ workflows" — and the consumer lands once it is applied.
    entry (the `covered` class that is most certainly deployable — `gpt-6.2-sol`),
    the account component with `disableLocalAuth: true`, `customSubDomainName`,
    `networkAcls` restricted to the NAT EIP with `defaultAction: Deny`. **The
-   Policy assignments are not in this stack** — they are checklist item 4, the
+   Policy assignments are not in this stack** — they are §7.1 item 4, the
    human bootstrap identity's, and this step *verifies* them rather than owning
    them. Three reasons, and the first is the one that would have failed the
    apply: the deploy SP holds `Cognitive Services Contributor` on the resource
@@ -1475,7 +1480,7 @@ workflows" — and the consumer lands once it is applied.
    **What is deliberately not asserted here: that a call succeeds.** After this
    step the only identity in the subscription is the deploy SP, holding a
    control-plane role that cannot make an inference call, and the runtime SP and
-   its `Cognitive Services OpenAI User` grant are checklist item 14 — step 7.
+   its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 7.
    A positive-path check would need a data-plane identity that does not exist
    yet, so the **positive half moves to step 7**, where a real credential and a
    hand-minted key exist. That leaves this step proving the two denials (no local
@@ -1507,7 +1512,7 @@ the one that makes Azure reachable.
    `config.json` carrying a **visibly fake, non-empty** credential — the
    deployment names from the module, the `azure_key_config` classification,
    `GATEWAY_SECRET_KEYS`/`HUMAN_KEYS`/`collect_human`/`REQUIRED_KEYS`/the pinned
-   literal (§7.2's four places), `UNMANAGED_PROVIDERS` plus the **override
+   literal (§7.2's five places), `UNMANAGED_PROVIDERS` plus the **override
    validator refusal** from §2, the two test rewrites, and the **CODEOWNERS
    re-own** from §7.1.
 
@@ -1525,6 +1530,14 @@ the one that makes Azure reachable.
    `UNMANAGED_PROVIDERS` itself lives in `governance-desired-state.ts`, a
    production module both the validator and the tests import — not in a test.
 
+   Step 5 also writes the **`docs/runbooks.md` Foundry section**: the sentinel
+   swap, the `--force-new-deployment` rotation, the EIP re-pin, and the
+   hand-minted key. Steps 7 and 8 both say step 5 writes it, so it is named here
+   as a deliverable and in the acceptance list — a `Step: 5` PR that shipped
+   without it would leave step 7 closing on a runbook nobody wrote, which is the
+   circularity this ordering exists to avoid. A `docs/` edit cannot be
+   bot-approved, which is what makes it visible in review.
+
    **The placeholder is a sentinel, not an empty value, and that is a correction.**
    `fill-secrets.sh` cannot write an empty value: `ask()` returns on empty input
    without supplying the key (`:250-257`), `read_env_file` drops `KEY=` lines as
@@ -1536,6 +1549,10 @@ the one that makes Azure reachable.
    sentinel — `PLACEHOLDER-not-a-credential` for all three, written through
    `fill-secrets.sh --env-file` — is non-empty, passes preflight, and is
    obviously not a secret in a diff or a dashboard.
+
+   **The sentinel is written from the PR branch, before the merge.** `--env-file`
+   only accepts keys this PR adds to `HUMAN_KEYS`, and `missingSecretKeys` fails
+   the deploy that follows, so the order is: branch, run the script, then merge.
 
    **What "cannot serve an Azure request" then rests on** is two mechanisms, and
    neither is an assumption about credential parsing: the permit gate refuses the
@@ -1551,6 +1568,8 @@ the one that makes Azure reachable.
    - `npm test` green, including the classification drift test, both rewritten
      parity tests, and the new override refusal (an override naming `azure` is
      rejected, with a test that a legitimate override still passes).
+   - `docs/runbooks.md` carries the Foundry section, and a reader who has never
+     seen this plan could follow the sentinel swap from it.
    - `pulumi preview` shows a **task-definition replacement** — the digest moved,
      which is the proof the classification is on the boot side. This is the one
      assertion that cannot be made later.
@@ -1564,12 +1583,15 @@ the one that makes Azure reachable.
      entry and no `changed`, and a key with an Azure override is now **refused by
      validation** rather than composed.
    - **The `collect_human` check, which no test in the suite covers.** Run
-     `fill-secrets.sh` **against a scratch secret name** (not `bifrost/gateway`)
-     in interactive mode and confirm it prompts for and writes the three
-     `AZURE_*` keys. This is the one place §7.2 says nothing guards: the
-     `--env-file` path exercises `HUMAN_KEYS` and `read_env_file`, while the
-     interactive path is the hard-coded `collect_human` argument list at `:535`.
-     A green suite does not prove it, and the failure mode is a red apply.
+     `fill-secrets.sh --dry-run` in interactive mode and confirm the two
+     `collect_human` passes name the three `AZURE_*` keys. `--dry-run` prints the
+     keys it *would* write and writes nothing (`:363-367`), which is the only
+     safe way to exercise the hard-coded argument list at `:535`: the script
+     hard-codes both secret names (`:46-47`), refuses to run outside the workbench
+     account (`:134-139`), and always runs both passes, so there is no
+     scratch-secret invocation and inventing one would test a modified script.
+     The `--env-file` path exercises `HUMAN_KEYS` and `read_env_file` only, so a
+     green suite does not prove this, and the failure mode is a red apply.
 
 6. **The Azure budget, before the credential.** An Azure budget with actual and
    forecast alerts, sized to the fallback's expected ceiling, and its alert
@@ -1580,14 +1602,23 @@ the one that makes Azure reachable.
    resource group, and `Microsoft.Consumption/budgets` is a subscription-scope
    resource needing `Cost Management Contributor` (or `Reader` plus budget
    writes) that nothing in §7.1's RBAC table grants. So it is a **portal act by
-   the human bootstrap identity**, recorded in the runbook beside the EIP re-pin,
-   and the Pulumi alternative is offered in the step's PR for the engineer to
-   choose with the extra grant priced in.
+   the human bootstrap identity**, recorded in the runbook beside the EIP re-pin.
 
-   **Acceptance:** the budget exists at the right amount, both alerts are
-   subscribed to an address a human reads, and a deliberately low threshold
-   fires. Captured in the PR, because the whole point is that this is proven
-   before there is anything to spend.
+   **This step's artifact is a `docs/runbooks.md` edit, and that is how it gets a
+   PR and a status.** The portal act itself leaves no git trace, so the step
+   lands as the runbook entry that records what was created, at what amount, with
+   which alert address and subscriber — a `docs/` PR, which cannot be
+   bot-approved. Without that the step would be tracked only in ClickUp alongside
+   step 7, and "the budget exists before the credential" would be uncheckable,
+   which is the one ordering this step exists to enforce. The Pulumi alternative
+   is offered in that PR for the engineer to choose, with the extra grant priced
+   in.
+
+   **Acceptance:** the runbook entry names the budget, both thresholds, the
+   alert address and the subscriber; the budget exists at that amount; and a
+   deliberately low threshold fired once. That last part is captured in the PR,
+   because the whole point is that it is proven before there is anything to
+   spend.
 
    **Rollback:** delete the budget. It holds no state.
 
@@ -1666,22 +1697,43 @@ restarting.
 
 **Phase 5 — deferrable, and deliberately last.**
 
-9. **PR previews for the Azure stack, and the remaining model deployments.** The
-   preview app registration and federated credential (`:pull_request` subject),
-   the `pulumi-preview.yml` matrix entry, and the rest of §5.2's list one
-   deployment at a time as quota allows.
+9. **PR previews for the Azure stack.** The preview app registration and
+   federated credential (`:pull_request` subject) and the `pulumi-preview.yml`
+   matrix entry.
    **Acceptance:** a PR touching `deploy-foundry/**` gets a preview comment and
    no credentials it should not have; the fork skip in `pulumi-preview.yml`
    covers the new project.
    **Deferrable because** it is review ergonomics, not a control, and because
    the `pull_request` subject is the one AWS refuses.
 
+**The remaining deployments are not in phase 5, and that is a correction.** An
+earlier draft put them here as "deferrable", which contradicts §8.1 in the same
+document: *"a fallback with one model is not a fallback"*, and four of the nine
+served classes can never be covered. A phase that closes on `gpt-6.2-sol` alone
+would ship an Azure entry whose only useful property is that it exists. So the
+rest of §5.2's mapped list is a **phase 3 obligation, promoted one class at a
+time from `FOUNDRY_PENDING`**, with a gate:
+
+> **Step 8 does not close until `FOUNDRY_PENDING` is empty**, or every class
+> still in it is moved to `FOUNDRY_GAPS` with a reason the engineer has accepted
+> — the honest statements being "quota refused" or "the model is not generally
+> available on the decided SKU". An empty `FOUNDRY_PENDING` and a populated
+> `FOUNDRY_GAPS` are both closed states; a pending entry nobody looks at is the
+> state this gate exists to prevent.
+
+Each promotion is its own PR — module entry moves from `FOUNDRY_PENDING` to
+`FOUNDRY_DEPLOYMENTS`, the stack creates the deployment, `config.json` gains the
+name — and each one **rolls the gateway task**, because the deployment name is a
+boot-only leaf (§9 step 5). That cost is why they are separate PRs rather than
+one, and it is why the count below is a base plus one per class rather than a
+single figure.
+
 **Effort, stated plainly.** Phase 0 is a day. Phase 1 is a day plus whatever the
 Azure subscription takes. Phase 2 is a day of Pulumi plus a quota wait that is not
 in our control. Phase 3 is three to four days across its three steps, most of it
 the negative test, the override refusal and the classification. Phase 4 is a day,
 and it is the one that decides whether this was worth doing. Phase 5 is a day.
-**Eight PRs and multi-week elapsed time**,
+**Eight PRs plus one per promoted model class, and multi-week elapsed time**,
 with the calendar dominated by the subscription, the quota and the review rounds
 rather than by code — which is the honest shape of "managed as IaC" for a cloud
 this repo has never deployed to.
@@ -1729,7 +1781,7 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 14 | Private connectivity to Azure | No, and see the correction in §11: it is a different project, not a deferred one |
 | 15 | Partner/Marketplace models | No — deferred by §5 |
 | 16 | Data Zone Standard | No — it is the exit path, not the plan |
-| 17 | The remaining model deployments, one at a time | No |
+| 17 | ~~The remaining model deployments~~ | **Moved into phase 3** — step 8 gates on `FOUNDRY_PENDING` being empty, because a one-model fallback contradicts §8.1 |
 
 ## 11. Risks, and the costs we are accepting
 
@@ -1867,11 +1919,15 @@ phase without an answer.
 3. **Which subscription, and who owns it?** §3.2 recommends a dedicated one; that
    is a billing and ownership decision, not an engineering one.
    **Blocks step 2.**
-4. **Is the residual in §3.3 acceptable** — that the identity applying the Policy
-   can also remove it — or do the Policy assignments stay a human act, applied
-   once and never by the pipeline? The first is IaC and trusts review; the second
-   is a stronger control and a weaker story about reproducibility.
-   **Blocks step 4.**
+4. **Do the Policy assignments stay a human act forever?** Step 4 decides the
+   *mechanics* — they are created by the human bootstrap identity and the stack
+   only verifies them — because the deploy SP cannot create them without a
+   subscription-scope role it should not hold. What is still open is whether that
+   is permanent: moving them into the pipeline later means granting
+   `Resource Policy Contributor` and accepting the residual recorded in §7.1,
+   that the identity applying a policy can remove it. Nothing blocks on the
+   answer today; it is recorded so the choice is not made by accident in a later
+   PR. **Not blocking.**
 5. **Given §5, is a fallback that cannot serve the two classes the fleet uses
    most worth building at all?** Concretely: no Claude class, and the fleet's
    default model is unverified on Azure. The plan's answer is "yes, because it
