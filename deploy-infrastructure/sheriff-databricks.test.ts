@@ -536,6 +536,23 @@ describe("handleSweep with Databricks roles", () => {
     assert.equal(revoked?.role, "databricks:pii_viewer");
   });
 
+  it("still sweeps Databricks when AWS fails, then reports the failure", async () => {
+    const calls: string[] = [];
+    await assert.rejects(
+      () =>
+        handleSweep({
+          ...awsDeps,
+          assumeGrantRole: (async () => {
+            throw new Error("sts down");
+          }) as never,
+          store: fakeStore([dbGrant()], calls),
+          databricksAdapters: async () => [fakeAdapter(PII_VIEWER, [PRINCIPAL], calls)],
+        }),
+      /sts down/,
+    );
+    assert.ok(calls.includes(`revoke:pii_viewer:${PRINCIPAL}`));
+  });
+
   it("sweeps the other roles when one fails, then reports the failure", async () => {
     const calls: string[] = [];
     const broken: AccessAdapter = {

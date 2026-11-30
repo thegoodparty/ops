@@ -62,7 +62,8 @@ those exist, it is a change to `roles.ts`.
 - **The sweeper sweeps each role on its own.** `Admins` is reconciled against
   the `aws:admin` records, as before. Each role group's assumers are reconciled
   against that role's records. A failing Databricks role does not stop the
-  others, and the sweep still reports the failure. An assumer sheriff did not
+  others, an AWS failure does not stop Databricks, and the sweep still reports
+  the failure. An assumer sheriff did not
   grant, such as a group, is logged as `membership.unmanaged` and left alone,
   the same as an AWS member with no grant record.
 - **One adapter shape.** `access.ts` gives AWS and Databricks the same four

@@ -1171,9 +1171,8 @@ const defaultDatabricksAdapters = async (
  * - only a revoke that fails for an expired grant is `membership.orphaned` and
  *   pages.
  *
- * AWS is swept first and its errors propagate as before. A Databricks role
- * that fails does not stop the others; the first failure is rethrown at the
- * end so the invocation still reports it.
+ * A role that fails, AWS included, does not stop the others; the first
+ * failure is rethrown at the end so the invocation still reports it.
  *
  * Every state transition is conditional on the state the plan saw, so a record
  * the approve path moved mid-sweep is not clobbered.
@@ -1190,20 +1189,28 @@ export const handleSweep = async (
   const removeSchedule = deps?.deleteExpirySchedule ?? deleteExpirySchedule;
   const loadDatabricks = deps?.databricksAdapters ?? defaultDatabricksAdapters;
 
-  const client = await assume();
   const grants = await sweepStore.listGrants();
   const ctx = { sweepStore, createSchedule, removeSchedule, now: Date.now() };
 
-  await sweepRole(
-    awsAccessAdapter(client, {
-      listAdminsMemberships: listMemberships,
-      deleteAdminsMembership: deleteMembership,
-    }),
-    grants,
-    ctx,
-  );
-
+  // Databricks revocation needs nothing from AWS, so an AWS failure is held
+  // until every role has been swept rather than stopping the sweep.
   let firstError: unknown;
+  try {
+    const client = await assume();
+    await sweepRole(
+      awsAccessAdapter(client, {
+        listAdminsMemberships: listMemberships,
+        deleteAdminsMembership: deleteMembership,
+      }),
+      grants,
+      ctx,
+    );
+  } catch (err) {
+    console.error("sweep failed for aws:admin", err);
+    audit("sweep.failed", { role: "aws:admin", source: "sweep" });
+    firstError = err;
+  }
+
   try {
     for (const adapter of await loadDatabricks(grants)) {
       try {
