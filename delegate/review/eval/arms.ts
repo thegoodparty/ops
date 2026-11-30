@@ -74,7 +74,6 @@ const main = async () => {
   if (arms.length === 0) throw new Error("--arms name=path[,name=path...] is required");
   const base = flags.base ? arms.find((a) => a.name === flags.base) : undefined;
   if (flags.base && !base) throw new Error(`--base ${flags.base} is not one of the arms`);
-  const targets = flags.targets ? flags.targets.split(",") : [];
 
   const cases = selectCases(readManifest(manifestPath), { case: flags.case, split: "tune" });
   if (cases.length === 0) throw new Error("no tune case matches");
@@ -89,7 +88,7 @@ const main = async () => {
     }
     for (const [repo, shas] of byRepo) ensureInMirror(mirrorDir, repo, shas);
 
-    const runArm = (arm: (typeof arms)[number], only = flags.case, fromRun = 1) =>
+    const runArm = (arm: (typeof arms)[number], only = flags.case) =>
       new Promise<void>((done) => {
         const args = [
           "tsx", "delegate/review/eval/expect.ts",
@@ -98,7 +97,6 @@ const main = async () => {
           "--split", "tune",
           "--runs", String(runs),
           "--concurrency", String(concurrency),
-          "--from-run", String(fromRun),
           "--out", arm.dir,
           "--work-dir", join(workDir, arm.sha),
           "--mirror-dir", mirrorDir,
@@ -123,26 +121,15 @@ const main = async () => {
         while (next < unique.length) await runArm(unique[next++]);
       }),
     );
-
-    // A case the base held that an arm dropped below every run gets `runs`
-    // more runs, and then has to pass 2*runs-1 of 2*runs, so one unlucky run
-    // is not a regression.
-    if (base) {
-      const baseline = { variant: base.name, runs, reports: await scoreDir(cases, base.dir) };
-      for (const arm of unique.filter((a) => a.sha !== base.sha)) {
-        const { rerun } = computeGate(await scoreDir(cases, arm.dir), baseline, targets, false, [], runs);
-        if (rerun.length > 0) await runArm(arm, rerun.join(","), runs + 1);
-      }
-    }
   }
 
   const reports: { arm: string; reports: CaseReport[] }[] = [];
-  for (const a of arms) reports.push({ arm: a.name, reports: await scoreDir(cases, a.dir) });
+  for (const a of arms) reports.push({ arm: a.name, reports: await scoreDir(cases, a.dir, undefined, runs) });
   const gates: { arm: string; gate: Gate }[] = [];
   if (base) {
-    const baseline = { variant: base.name, runs, reports: await scoreDir(cases, base.dir) };
+    const baseline = { variant: base.name, runs, reports: reports.find((r) => r.arm === base.name)!.reports };
     for (const a of arms.filter((a) => a.sha !== base.sha)) {
-      gates.push({ arm: a.name, gate: computeGate(await scoreDir(cases, a.dir), baseline, targets, true, [], runs) });
+      gates.push({ arm: a.name, gate: computeGate(reports.find((r) => r.arm === a.name)!.reports, baseline) });
     }
   }
   const costOf = (dir: string) => {
@@ -190,7 +177,7 @@ const main = async () => {
       const parts = [
         gate.pass ? "pass" : "FAIL",
         gate.regressions.length ? `regressed: ${gate.regressions.join(", ")}` : "",
-        gate.targetsMissed.length ? `targets missed: ${gate.targetsMissed.join(", ")}` : "",
+        gate.failing.length ? `already failing on the base: ${gate.failing.join(", ")}` : "",
         gate.costRatio === null ? "" : `cost ${gate.costRatio.toFixed(2)}x${gate.costOver ? " (over)" : ""}`,
       ].filter(Boolean);
       lines.push(`- **${arm}**: ${parts.join("; ")}`);
