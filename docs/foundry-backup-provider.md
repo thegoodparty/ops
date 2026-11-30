@@ -510,7 +510,8 @@ version column is the catalogue's, not an inference.
 | glm-5.3 | — | **gap** | There is no Z.ai/GLM collection on the sold-by-Azure catalogue. It may exist as a partner model; that is §6's decision to make, not this one |
 
 **Headline: 3 covered, 1 narrowed, 1 unverified, 4 gaps, of nine served
-classes.** The gaps are not evenly distributed: they are all three Anthropic
+classes — five mapped deployments in total, which is the figure §8's byte
+arithmetic uses.** The gaps are not evenly distributed: they are all three Anthropic
 classes, and Anthropic is what the delegate reviewer runs. The
 unverified one is the fleet's default model. So the honest one-line summary is
 that **an Azure fallback built to this decision can substitute the OpenAI, xAI
@@ -542,18 +543,25 @@ or it is not honest.
 A class with no Azure destination does not fall back. It fails, and the failover
 degrades rather than substitutes:
 
-- **Sonnet / Opus / Haiku**: the delegate reviewer stops reviewing rather than
-  reviewing worse. That is the correct failure for a review gate — a cheaper
-  model silently taking over review would be worse than no review, and the
-  `pr-reviewer` status would be green on a weaker check. So the operational
-  answer is "the reviewer is unavailable", not "the reviewer falls back".
+- **Sonnet / Opus / Haiku**: nothing on *this* gateway. The delegate reviewer
+  is the workload that runs them, and it does not go through Bifrost — it calls
+  Bedrock directly with its own task role (`delegate/` carries no gateway base
+  URL, and `docs/bifrost-gateway.md` lists only coding harnesses as clients).
+  So the "gap" is a gap in the gateway's coverage, not an outage: a gateway
+  incident that made somebody reach for Azure would not have carried reviewer
+  traffic in the first place. This is a correction to an earlier draft, which
+  claimed the reviewer would stop reviewing.
 - **glm-5.3**: nothing selects it as a default; the loss is one long-tail
   option.
-- **DeepSeek V4.1 Flash**: if Azure cannot serve it, the fallback does not cover
-  the fleet default either, and the plan's own headline rationale weakens to
-  "the OpenAI and xAI classes have a backup". That is a reason to settle the
-  **unverified** row before building the rest, and it is why step 4 in §9 ships
-  one deployment rather than six.
+- **DeepSeek V4.1 Flash**: this is the one that matters, because it *is* the
+  fleet's default and it *does* run through the gateway
+  (`worker-default`/`coordinator-default`). If Azure cannot serve it, the
+  fallback misses the class the fleet uses most, and the rationale narrows to
+  "the OpenAI and xAI classes have a backup". That is why the **unverified** row
+  is the first thing step 4 should settle rather than the last — and it is why
+  step 4 ships `gpt-6.2-sol` (certain) and not `DeepSeek-V4.1-Flash`
+  (unconfirmed): a deployment that cannot be created is not a way to answer the
+  question.
 
 ### 5.5 Where the list lives, and why it is a module
 
@@ -1227,8 +1235,8 @@ counted bytes):
 |---|---|---|
 | Today | 3,604 | 492 |
 | + Azure block, Entra triplet, **one** deployment | 4,061 | **35** |
-| + the same with **three** deployments | 4,118 | **−22** |
-| + the same with **six** deployments (§5.2's list) | 4,204 | **−108** |
+| + the same with **three** deployments | 4,114 | **−18** |
+| + the same with **five** deployments (§5.2's mapped list) | 4,178 | **−82** |
 | + Azure block with an API key instead of the triplet, one deployment | 3,933 | 163 |
 
 So "fit by a hair" is available only for a *single* deployment. The model set
@@ -1377,8 +1385,8 @@ injection path (contract). The reason the same split does not help A is that A h
 no second mechanism to expand into.
 
 **The ordering consequence, which is the point of doing this first.** With 8 KiB
-available, the Azure provider block has no byte budget worth a decision: 4,204
-estimated against 8,192. So **two of the research's landmines collapse into one**:
+available, the Azure provider block has no byte budget worth a decision: 4,178
+measured against 8,192. So **two of the research's landmines collapse into one**:
 the 4 KiB ceiling stops being a design constraint, and the boot/live
 classification becomes the only thing in `config.json` that can bite. §9's step 5
 therefore carries one genuinely dangerous change (classification) instead of two.
@@ -1635,6 +1643,20 @@ the one that makes Azure reachable.
    point is that writing the secret rolls no task and the running task keeps the
    old value until something restarts it.
 
+   **`--force` is broader than it sounds, and the step says what else moves.**
+   It regenerates every generated key whose `ensure_generated` third argument is
+   1: `BIFROST_ADMIN_PASSWORD` (`:503`), `BIFROST_SETUP_TOKEN` (`:532`, the
+   OSS setup lock's proof of operator control) and
+   `OAUTH2_PROXY_COOKIE_SECRET` (`:553`, which signs everyone out of the admin
+   surface once). None of the three breaks inference — the setup token is not a
+   bearer token for it, and the gateway re-reads all three at task start anyway,
+   which the forced redeploy provides — but the runbook must say so, and the
+   admin surface's sign-out is the visible half. If that is unwanted, the
+   narrower route is a hand `put-secret-value` for only the three `AZURE_*`
+   keys; the plan recommends `--force` because it is the repo's mechanism and
+   because the other three are then deliberately rolled rather than quietly
+   stale.
+
    **This step has no PR, and that needs saying because §9's status rule assumes
    one.** Decision 11 of [`plan-gated-merges.md`](./plan-gated-merges.md) derives a
    step from the PRs that name it, and names the exception: an operational step
@@ -1730,10 +1752,11 @@ time from `FOUNDRY_PENDING`**, with a gate:
 
 Each promotion is its own PR — module entry moves from `FOUNDRY_PENDING` to
 `FOUNDRY_DEPLOYMENTS`, the stack creates the deployment, `config.json` gains the
-name — and each one **rolls the gateway task**, because the deployment name is a
-boot-only leaf (§9 step 5). That cost is why they are separate PRs rather than
-one, and it is why the count below is a base plus one per class rather than a
-single figure.
+name. A promotion does **not** roll the task: `providers.*.keys[].models` is on
+the live list (`ecs.ts:853`) and the reconciler converges it
+(`config-convergence-core.ts:261`, compared at `:432`), which is exactly what
+that split is for. So promotions are cheap to apply and cheap to review, and
+the count below is a base plus one per class rather than a single figure.
 
 **Effort, stated plainly.** Phase 0 is a day. Phase 1 is a day plus whatever the
 Azure subscription takes. Phase 2 is a day of Pulumi plus a quota wait that is not
@@ -1837,11 +1860,15 @@ spend".** Three separate gaps:
 2. A Marketplace purchase would not appear in the Foundry cost views an engineer
    would open (§6.3) — moot today, and the reason the deferral in §5 is a real
    decision rather than a formality.
-3. Bifrost prices from its own catalogue, and an unpriced deployment name exports
-   `cost = 0` into the usage export
-   ([`usage-export-contract.ts:293-302`](../deploy-workbench/bifrost/usage-export-contract.ts)).
-   So the gateway's own per-key numbers — the ones the Bedrock cap is enforced
-   against — would report an Azure request as free.
+3. Bifrost prices from its own catalogue, and a deployment name it cannot price
+   produces no cost to record: `calculateBaseCost` returns `nil` when
+   `resolvePricing` finds nothing (`framework/modelcatalog/datasheet/cost.go:686-703`
+   at the pinned tag), which surfaces as a zero in the export's `cost` column
+   ([`usage-export-contract.ts:293-302`](../deploy-workbench/bifrost/usage-export-contract.ts)
+   is the column's *schema*, not the pricing path — corrected here, since an
+   earlier draft cited it for the claim). So the gateway's own per-key numbers —
+   the ones the Bedrock cap is enforced against — would report an Azure request
+   as free.
 
 **Therefore an Azure budget with alerts is a prerequisite for the credential
 going live, not a nicety** — which is why it sits in step 6, ahead of the real
@@ -1861,10 +1888,15 @@ Listed together because they are the same question asked of three documents:
   adds the refusal.
 - *`allow_all_providers`.* Not reconciled, so a human toggling it in the
   dashboard persists and would grant every managed key every configured provider
-  — including Azure. Accepted, with a hardening worth adding in step 5 (not
-  built here): have the janitor *observe* the field and report drift on it, so a
-  dashboard toggle shows up in a run log rather than in an invoice. It is cheap
-  because the observed-state module already reads the key.
+  — including Azure. Accepted, with a hardening proposed in step 5 (not built
+  here): have the janitor *observe* the field and report drift on it. That is
+  **not** free, and an earlier draft called it cheap — nothing in the repo reads
+  this column today (`vk-governance-observed.ts` has no field for it, and
+  `RECONCILED_FIELDS` deliberately excludes it), so the work is a new observed
+  field, a new comparison, and a way to report a drift the janitor must not
+  correct — it cannot unset the column without re-minting every key's governance
+  in one tick. Small, but a change with a design question in it, which is why it
+  is proposed rather than assumed.
 
 **The EIP pin is a fragility, not a control.** Stated above; it is listed again
 because it is the kind of thing that gets described as a security boundary and is
@@ -1876,7 +1908,7 @@ handful of them are marked **portal** precisely because the documentation does
 not settle them: whether `DeepSeek-V4.1-Flash` can be deployed and where,
 `Kimi-K3.1-Pro`'s deployment type and regions, and the per-model quota. The
 first step that touches Azure is step 4, and it deliberately creates one
-deployment so that a wrong assumption costs one deployment rather than six.
+deployment so that a wrong assumption costs one deployment rather than five.
 
 **One correction to the earlier research, recorded rather than smoothed.** The
 design research described this as *the first long-lived third-party secret in a
