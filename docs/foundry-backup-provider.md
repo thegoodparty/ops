@@ -157,18 +157,44 @@ hole worth checking, since an operator never writes an inferred chain and so
 never sees it in a config review. Verified by reading the path, not by
 exercising it; §9 phase 3's negative test is the empirical confirmation.
 
-**And it is a converged invariant, not a one-time mint property.** The janitor
-runs every five minutes (`VK_JANITOR_INTERVAL_MINUTES = 5`,
+**And it is a converged invariant, not a one-time mint property** — with one
+exception that took a review round to find, and it is a real hole rather than a
+wording problem. The janitor runs every five minutes
+(`VK_JANITOR_INTERVAL_MINUTES = 5`,
 [`vk-janitor-contract.ts:83`](../deploy-workbench/bifrost/vk-janitor-contract.ts)),
 recomputes each managed key's complete desired governance from template plus
 per-person override, and sends `provider_configs` in full. On Bifrost's wire that
 field is a **replacement set** — a supplied entry is created or updated and an
 entry the request omits is deleted
 ([`bifrost-reconciler.md`](./bifrost-reconciler.md), "A full copy of the
-composition, never a patch"). So a key that somehow acquired an Azure entry —
-by an override, by a dashboard edit, by a bad merge — loses it within one tick.
+composition, never a patch"). So a key that acquired an Azure entry by a
+dashboard edit, by a bad merge or by a stale mint body loses it within one tick.
 "Every managed key lacks Azure" is a property that holds continuously, not a
 property that held once at mint time.
+
+**The exception is a per-person override, and `provider_configs` is a
+replacement set in the other direction too.** `composeGovernanceDesiredState`
+keeps the template's list only when the override leaves the field out or sets it
+to `"inherit"`; when the override *names* a list, that list becomes the
+composition wholesale
+([`governance-desired-state.ts:823-841`](../deploy-workbench/bifrost/governance-desired-state.ts)).
+Nothing in the validator rejects a provider name: `checkProviderConfig` checks
+that `provider` is a non-empty string and moves on
+([`:409-433`](../deploy-workbench/bifrost/governance-desired-state.ts)). So one
+line in `governance-overrides.json` — `"provider_configs": [{ "provider":
+"azure", … }]` — would not merely *survive* a tick. The janitor would send it
+back in full on every tick, actively maintaining it.
+
+That is the one way the central constraint can be defeated by a reviewed file,
+and it is not covered by the template-level test §2 proposes: the template can
+omit Azure and the override can add it. The plan therefore adds a **real guard
+that is not an enforcement layer**, because the enforcement is still Bifrost's:
+**override validation refuses any provider in `UNMANAGED_PROVIDERS`**, with a
+test, beside the existing `checkProviderConfig` refusals. Without it the
+invariant is "no managed key has Azure, unless somebody writes an override",
+which is not the invariant this plan claims. It goes in step 4, not later,
+because until it exists a single override line defeats the thing the whole
+document is about.
 
 ### The correction worth carrying
 
@@ -225,6 +251,17 @@ Concretely, in the PR that adds the provider (§9 phase 3):
   citing this document. It is not a general escape hatch: adding a second name
   is a diff a reviewer sees beside the template, which is where the decision
   belongs.
+
+Plus the one guard that is not a parity test: **the override validator refuses
+any provider in `UNMANAGED_PROVIDERS`.** `checkProviderConfig`
+([`governance-desired-state.ts:409-433`](../deploy-workbench/bifrost/governance-desired-state.ts))
+currently accepts any non-empty provider string, and `provider_configs` in an
+override replaces the template's list wholesale (`:823-841`). So without this the
+contract above holds for the template and leaks through the overrides document,
+which is the argument §2 makes at length. The refusal is three lines and a test
+beside the existing ones, and it is the only place this plan asks for a new
+run-time check — because it is the only place the enforcement is *not* already
+Bifrost's.
 
 That is the whole contract change. It is smaller than the comment it needs.
 
@@ -525,7 +562,11 @@ One reviewed module, `utils/foundry-models.ts`, mirroring
 deployment descriptors, a function that returns the deployed names the gateway
 config must carry, and nothing else.
 
-Shape, not the file:
+Shape, not the file. Note the **two** lists: a gap has no deployment, so it
+cannot be an entry in a list whose entries require one — a first draft of this
+plan had a single array and a `gap` verdict in the type, which is unrepresentable
+and would have forced the coverage test to either fail on the four known gaps or
+silently drop the gap half of its job.
 
 ```ts
 export type FoundryDeployment = {
@@ -534,25 +575,36 @@ export type FoundryDeployment = {
   /** The catalogue model and its fixed version, for the human reading the list. */
   model: string;
   version: string;
-  /** Which served class this stands in for, or null for a specialised model. */
+  /** The served class this stands in for, or null for a specialised model. */
   covers: string | null;
-  /** covered | narrowed | unverified | gap, with the reason in a note. */
+  /** covered | narrowed | unverified, with the reason in a note. A gap is not here. */
   verdict: "covered" | "narrowed" | "unverified";
   note?: string;
 };
-export const FOUNDRY_DEPLOYMENTS: FoundryDeployment[] = [ /* §5.2 */ ];
+
+/** Served classes with no Azure-sold destination. Declared, not omitted. */
+export type FoundryGap = { covers: string; why: string };
+
+export const FOUNDRY_DEPLOYMENTS: FoundryDeployment[] = [ /* §5.2's non-gap rows */ ];
+export const FOUNDRY_GAPS: FoundryGap[] = [ /* §5.2's four gap rows */ ];
 export const foundryDeploymentNames = (): string[] => …;
 ```
 
-Three consumers, and that is the point of a module rather than a JSON file:
+Four consumers, and that is the point of a module rather than a JSON file:
 
-1. `deploy-foundry/` creates exactly these deployments — so a name in the list is
-   a deployment that exists.
-2. `config.json`'s Azure key carries exactly these names — enforced by a test
-   beside the existing class assertions.
-3. `config.test.ts`'s coverage assertion reads `covers` to check that every
-   *managed* class has either a claim or a recorded gap, so the table in §5.2
-   cannot go stale without a red suite.
+1. `deploy-foundry/` creates exactly `FOUNDRY_DEPLOYMENTS` — so a name in the
+   list is a deployment that exists.
+2. `config.json`'s Azure key carries exactly `foundryDeploymentNames()` —
+   enforced by a test beside the existing class assertions.
+3. `config.test.ts`'s coverage assertion requires every *managed* class to
+   appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers` (as a string) and
+   `FOUNDRY_GAPS[].covers`. Exactly one, in both directions: a class in both is
+   a contradiction, a class in neither is an unrecorded loss, and a gap that
+   gains a deployment must have its gap entry deleted in the same diff. That is
+   what makes the §5.2 table unable to go stale without a red suite.
+4. The gap list is also the **fallback runbook's** source (§9 phase 4): it is
+   the machine-readable answer to "which classes do not fail over", which is the
+   question somebody asks at 3am.
 
 `covers: null` is how a specialised model enters. **The illustration the
 engineer asked for is the Microsoft-Decision family**, and it is a good one
@@ -756,26 +808,62 @@ authority to remove them.
   and a Foundry change should not queue behind the delegate image build — the
   same argument `deploy-workbench.yml` makes for itself over `deploy.yml`.
 
-**The AWS side of the same workflow, which is easy to miss.** Pulumi state is
-`s3://goodparty-iac-state` with a passphrase read from SSM
-([`deploy-workbench/deploy.sh:95-129`](../deploy-workbench/deploy.sh)), so the
-Azure apply also needs an AWS identity — for state and the passphrase only. The
-repo's rule is one deploy role and one pull-request role, with no new roles
-([`deploy-role-trust.md`](./deploy-role-trust.md), "One deploy role, one
-pull-request role"), but every scoped role's trust pins its
-`job_workflow_ref`, so an existing role cannot be borrowed without a trust change
-either.
+**The AWS side of the same workflow, which is easy to miss and has three traps
+in it.** Pulumi state is `s3://goodparty-iac-state` with a passphrase read from
+SSM ([`deploy-workbench/deploy.sh:95-129`](../deploy-workbench/deploy.sh)), so
+the Azure apply also needs an AWS identity — for state and the passphrase only.
 
-> **Recommendation: add `deploy-foundry.yml` to
-> `githubActionsWorkbenchDeployTrust`'s workflow list**
-> ([`ci-roles/policies.ts:469-476`](../deploy/components/ci-roles/policies.ts)),
-> which is already trusted for this bucket and is already on the consolidation
-> list. It is a one-line trust edit, it is human-owned (`deploy/` is de-owned
-> except for named carve-outs, and
-> [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts) is one of
-> them), and it does not create a role. The alternative — adding the filename to
-> `github-actions-pulumi-deploy` — would give a read-state job an administrator
-> role, which is worse than a second consumer of a scoped one.
+**Trap one: the state paths are project-scoped, so an existing role is denied.**
+`pulumiBackendStatements(project)` grants object access on
+`.pulumi/{stacks,locks,backups,history}/<project>/*` and the single
+`meta.yaml`/passphrase pair
+([`ci-roles/policies.ts:609-648`](../deploy/components/ci-roles/policies.ts)).
+The workbench role holds `pulumiBackendStatements("workbench")` and nothing else
+([`:924`](../deploy/components/ci-roles/policies.ts)), so a stack at
+`organization/foundry/main` is outside every object statement it holds and
+`pulumi login` fails with S3 `AccessDenied`. Adding the filename to that trust is
+necessary and not sufficient.
+
+**Trap two: that role also reaches into the workbench account.**
+`githubActionsWorkbenchDeploy` carries `AssumeWorkbenchDeployRole`
+([`:918-923`](../deploy/components/ci-roles/policies.ts)), so a workflow
+borrowing it gets a path into the workbench account's `pulumi-deploy` role —
+considerably more than "state and the passphrase only".
+
+**Trap three, and it is not about permissions at all: the two subjects are
+incompatible.** Every scoped deploy role's trust pins
+`sub = repo:thegoodparty/ops:ref:refs/heads/main` (`OPS_MAIN_SUBJECT`,
+[`policies.ts:424`](../deploy/components/ci-roles/policies.ts),
+[`:436-463`](../deploy/components/ci-roles/policies.ts)). A job declaring
+`environment: foundry-deploy` presents
+`repo:thegoodparty/ops:environment:foundry-deploy` **instead of** the ref, so it
+cannot assume any of them as written. The Azure federated credential wants the
+environment subject because Entra has no `job_workflow_ref` pin; the AWS trust
+wants the ref subject because AWS does. One job cannot present both, and this is
+the finding that makes the earlier "one-line trust edit" recommendation wrong.
+
+> **Recommendation: give `deploy-foundry.yml` its own scoped AWS role, and say
+> plainly that this is the one new role the plan creates.** It contradicts "one
+> deploy role, one pull-request role"
+> ([`deploy-role-trust.md`](./deploy-role-trust.md), "One deploy role, one
+> pull-request role") — the rule this document quotes elsewhere — and the plan
+> records the exception rather than bending the rule to fit. The role is spelled
+> the way the existing scoped ones are: `opsWorkflowTrust("deploy-foundry.yml")`
+> for the trust, permissions a single `...pulumiBackendStatements("foundry")`
+> and nothing else. No cross-account assume, no workbench state paths, no
+> administrator policy. The trust also needs the environment subject beside the
+> ref subject, which `opsWorkflowTrust` does not currently express and which is a
+> small, reviewed extension of it.
+>
+> The alternative — drop the GitHub environment so the ref subject works — costs
+> the approval gate and the one protection standing in for Entra's missing
+> `job_workflow_ref` pin. That is trading a control for a convention, and if a
+> second role is genuinely unacceptable it is the trade to make explicitly.
+> §12 carries it as a question either way.
+>
+> The stack **must** be `organization/foundry/main` with `foundry` state paths
+> granted; reusing `workbench` paths is not an option, because two stacks
+> sharing one state path collide on the lock.
 
 **`package.json` gains `@pulumi/azure-native`.** Two consequences to state
 plainly rather than discover:
@@ -832,7 +920,12 @@ Every item names what it blocks. "Phase N" refers to §9.
    *Blocks*: phase 2 — a resource whose provider is unregistered fails the apply
    with a message about the namespace, not about the resource.
 3. **Resource group** `rg-foundry`, one US region (`westus3` unless the policy
-   list says otherwise). *Blocks*: phase 2.
+   list says otherwise), created **by the human bootstrap identity**, not by the
+   stack. *Why not in the stack*: the deploy SP holds `Cognitive Services
+   Contributor` at resource-group scope, which cannot create a resource group —
+   so a stack that tried would fail authorization, and the only way to make it
+   work would be to widen the SP to `Contributor` at subscription scope, which
+   §3.3 rejects. *Blocks*: phase 2.
 4. **Policy assignments**, in this order, before any account exists:
    (a) allowed locations, Deny, explicit US list; (b) permitted deployment SKUs,
    pinned to `GlobalStandard`; (c) optionally, the preview "approved Registry
@@ -858,13 +951,18 @@ Every item names what it blocks. "Phase N" refers to §9.
    subject is the one AWS deliberately refuses, so this is a real widening and it
    is why the preview SP holds `Reader` and nothing else. *Blocks*: phase 5, and
    phase 5 is deferrable.
-10. **`deploy-foundry.yml` + the trust edit** in item 11 of this list. *Blocks*:
+10. **`deploy-foundry.yml`** with the `foundry-deploy` environment. *Blocks*:
     phase 1.
-11. **`githubActionsWorkbenchDeployTrust` gains `deploy-foundry.yml`** in
-    [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts), merged
+11. **A new scoped AWS role for that workflow** — `opsWorkflowTrust` extended to
+    admit the environment subject beside `OPS_MAIN_SUBJECT`, and permissions a
+    single `...pulumiBackendStatements("foundry")` and nothing else, in
+    [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts). Merged
     and **applied** before the first workflow run — the grant/consumer ordering
     rule from [`workbench-account.md`](./workbench-account.md), "Apply ordering
-    between workflows". *Blocks*: phase 1's first run.
+    between workflows". Not the workbench role: its state paths are
+    `workbench`-scoped and it carries `AssumeWorkbenchDeployRole`
+    (§7.1). *Blocks*: phase 1's first run. *Needs a decision*: this is the one
+    new role, and §12.6 is where it is objected to if it is objected to.
 12. **`@pulumi/azure-native` in `package.json`**, with the technical-owner review
     its CODEOWNERS entry requires. *Blocks*: phase 1.
 13. **Quota**: request TPM for each chosen deployment, on Global Standard.
@@ -943,23 +1041,38 @@ new one:
 
 | Name | Written by | Pinned by |
 |---|---|---|
-| `AZURE_TENANT_ID` | `fill-secrets.sh` `HUMAN_KEYS` ([`:57-63`](../deploy-workbench/bifrost/fill-secrets.sh)) | `GATEWAY_SECRET_KEYS` ([`ecs.ts:369-375`](../deploy-workbench/ecs.ts)) and its literal ([`ecs.test.ts:585-591`](../deploy-workbench/ecs.test.ts)) |
+| `AZURE_TENANT_ID` | `fill-secrets.sh`: `HUMAN_KEYS` **and** the `collect_human` call | `GATEWAY_SECRET_KEYS` ([`ecs.ts:369-375`](../deploy-workbench/ecs.ts)) and its literal ([`ecs.test.ts:585-591`](../deploy-workbench/ecs.test.ts)) |
 | `AZURE_CLIENT_ID` | same | same |
 | `AZURE_CLIENT_SECRET` | same | same |
 
-Three files change, and one test, and they must change together or the suite
-fails in a straight line — which is the point of pinning them:
+**Four places change, and the fourth is the one that is easy to miss — so easy
+that this plan missed it in its first draft.** `HUMAN_KEYS` is only the
+*allow-list* for `--env-file` parsing
+([`fill-secrets.sh:287-290`](../deploy-workbench/bifrost/fill-secrets.sh)). What
+the script actually prompts for and writes is the hard-coded argument list at
+`collect_human` ([`:535`](../deploy-workbench/bifrost/fill-secrets.sh)).
+Extending only `HUMAN_KEYS` leaves the tests green — `config.test.ts` reads that
+array and `ecs.test.ts` checks its own pinned literal — while the script never
+writes the keys, the preflight check then fails the phase 3 deploy
+(`missingSecretKeys`, `preflight-secrets.ts:565-598`), and the failure arrives
+as a red apply rather than as a red suite. So the four places are:
 
 1. `GATEWAY_SECRET_KEYS` gains the three names (`ecs.ts:369-375`). ECS then
    resolves them from `bifrost/gateway` into the container's environment.
 2. `fill-secrets.sh`'s `HUMAN_KEYS` gains the three (they are human-supplied, and
    never taken from argv — the comment at `:55-56` says why).
-3. `ecs.test.ts:585-591`'s literal gains the three, or the suite fails on the
+3. `fill-secrets.sh`'s `collect_human` call at `:535` gains the three. **This is
+   the one no test covers**, which is why it is written down here and why phase
+   3's acceptance includes an actual `fill-secrets.sh` run against a scratch
+   secret rather than only `npm test`.
+4. `ecs.test.ts:585-591`'s literal gains the three, or the suite fails on the
    pinned list.
-4. Nothing else: `config.test.ts:326-345` requires every `env.NAME` in
-   `config.json` to be one `fill-secrets.sh` provides or one the task definition
-   supplies, and it reads `HUMAN_KEYS` from the script rather than carrying a
-   copy (`:229-235`). So step 2 is what makes step 4's reference legal.
+
+`config.test.ts:326-345` then needs nothing: it requires every `env.NAME` in
+`config.json` to be one `fill-secrets.sh` declares or one the task definition
+supplies, and it reads `HUMAN_KEYS` from the script rather than carrying a copy
+(`:229-235`). So step 2 is what makes the config reference legal, and step 3 is
+what makes it *exist*.
 
 `CLIENT_SECRET` is the one value that must not be in `config.json`: it is
 `env.AZURE_CLIENT_SECRET`, resolved by the task at start, exactly like
@@ -1168,8 +1281,9 @@ therefore carries one genuinely dangerous change (classification) instead of two
 
 ## 9. Implementation plan
 
-One step per pull request. A PR names this plan and its step in its body, each on
-its own line:
+One step per pull request, seven steps. Phase 3 is two of them (steps 4 and 5)
+rather than one, deliberately: see the staging argument there. A PR names this
+plan and its step in its body, each on its own line:
 
 ```
 Plan: docs/foundry-backup-provider.md
@@ -1202,9 +1316,8 @@ behaviour for a plan that changes what the plan says.
 2. **The credential path, proven before anything is created.** `deploy-foundry/`
    with `Pulumi.yaml`, `deploy.sh` copied from the workbench shape,
    `.github/workflows/deploy-foundry.yml` with the `foundry-deploy` environment,
-   the trust edit to `githubActionsWorkbenchDeployTrust`, and
-   `@pulumi/azure-native` added. The stack contains one output (the resolved
-   subscription id) and no resources.
+   the new scoped AWS role, and `@pulumi/azure-native` added. The stack contains
+   one output (the resolved subscription id) and no resources.
    **Acceptance:** the workflow runs on `main`, exchanges the GitHub token for an
    Entra token, logs in to Pulumi's S3 backend, and `pulumi up` succeeds having
    created nothing. A second run succeeds and is a no-op. Deliberately breaking
@@ -1225,79 +1338,106 @@ behaviour for a plan that changes what the plan says.
    in the subscription is **denied by policy** with a message naming the
    assignment; a request from the task's EIP succeeds and from anywhere else
    fails at the network layer; the deployment's SKU reads `GlobalStandard`.
-   **Rollback:** `pulumi destroy` in the new stack, which is why the resource
-   group is in the stack and not hand-made.
+   **Rollback:** `pulumi destroy` in the new stack. It removes the account, its
+   deployments and anything else in the stack — and **not** the resource group,
+   which is the human's (item 3). Deleting the resource group is a separate
+   `az group delete`, deliberate and by hand, and the runbook says so: a
+   destroy that silently left a billable account behind would be worse than one
+   that leaves an empty group.
 
-**Phase 3 — the provider in the gateway. This is the phase that changes the two
-parity tests.**
+**Phase 3 — the provider in the gateway, staged so the proof lands before the
+reachable state. This is the phase that changes the two parity tests.**
 
-4. **Config, credentials, classification, and the contract change.** The Azure
-   provider block in `config.json` with the deployment names from the module;
-   `azure_key_config` classified **boot-only** and added to the digest's
-   expectations; `AZURE_TENANT_ID` / `AZURE_CLIENT_ID` / `AZURE_CLIENT_SECRET`
-   added to `GATEWAY_SECRET_KEYS`, `HUMAN_KEYS` and the pinned literal;
-   `UNMANAGED_PROVIDERS` and the two test rewrites from §2; a test that the
-   template does **not** mention Azure.
+The staging matters more than the steps, and an earlier draft of this plan got
+it wrong: as a single PR it put a live Global Standard deployment, the real
+`AZURE_*` credential, and an unproven enforcement claim together, with no spend
+cap (the Azure budget was phase 4, and an unpriced deployment name exports
+`cost = 0`, §6.3). If the §2 trace is wrong — and §11 says it was read, not run —
+then every managed key reaches Azure with no cap the moment the task is
+replaced, and the only recovery is a revert that stops the one gateway task.
+Phase 3 is therefore **two PRs** (steps 4 and 5), and the second one is what makes Azure
+reachable.
 
-   The classification decision, stated because it is the trap: every leaf of
-   `providers.azure.keys[].azure_key_config.*` is claimed by **neither**
-   `BIFROST_BOOT_ONLY_PATHS` nor `BIFROST_LIVE_PATHS` today (verified: all four
-   leaves report "claimed by neither list" against a config with the block
-   added). Unclaimed is treated as *live* by the digest
-   (`ecs.ts:1029-1033`) and the reconciler **cannot create providers**
-   (`config-convergence-core.ts:160-172`) — so the wrong fix is a config change
-   that updates the parameter, never rolls the task, and leaves every check
-   green. It must be **boot-only**: `{ path: "providers.*.keys[].azure_key_config",
-   subtree: true }` in `BIFROST_BOOT_ONLY_PATHS`, beside `value`, and nothing in
-   the live list. `endpoint` is boot-only for the same reason `value` is: it is
-   read when the provider is constructed.
+4. **The provider exists and is unreachable.** The Azure provider block in
+   `config.json` carrying a **placeholder** credential name that resolves to an
+   empty value — the deployment names from the module, the `azure_key_config`
+   classification, `GATEWAY_SECRET_KEYS`/`HUMAN_KEYS`/`collect_human`/the pinned
+   literal (§7.2's four places), `UNMANAGED_PROVIDERS` plus the **override
+   validator refusal** from §2, and the two test rewrites.
 
-   **Acceptance:**
-   - `npm test` green, including the classification drift test and both rewritten
-     parity tests.
-   - `pulumi preview` shows a **task-definition replacement** (the digest moved),
-     which is the proof the classification is on the boot side.
-   - The running gateway lists the provider: `GET /api/providers` includes
-     `azure` with its key.
-   - **The negative test, which is the whole point:** a *minted* key — a real
-     one, from `gp-pi bifrost-key` — requests an Azure model and is refused with
-     `provider_blocked`, and the same key still serves Bedrock and Fireworks.
-     Capture the refusal body in the PR.
-   - **The convergence test:** after a janitor tick (≤5 minutes), the same key's
-     `provider_configs` from `GET /api/virtual-keys/<id>` is byte-identical to
-     before, and the run log shows no Azure entry and no `changed`.
-   - The gateway still starts if the Azure **deployment** is gone. Two different
-     failure modes, and only one of them is reachable: a missing *secret key*
-     cannot be tested, because the preflight check fails the deploy before the
-     task is replaced (`missingSecretKeys`, `preflight-secrets.ts:565-598`) —
-     deliberately, since ECS would otherwise discover it after draining the
-     running task. What *is* reachable is a deployment that has been deleted or
-     a quota that has been reclaimed: the provider is configured, the secret
-     resolves, and the first call fails at Azure. Assert that a Bedrock and a
-     Fireworks request still succeed while an Azure one fails, and that the
-     gateway stays healthy rather than restarting.
+   **Acceptance for step 4** — every one of these is a test against a gateway that
+   cannot serve an Azure request even if permitted, which is exactly what makes
+   them safe to run:
+   - `npm test` green, including the classification drift test, both rewritten
+     parity tests, and the new override refusal (an override naming `azure` is
+     rejected, with a test that a legitimate override still passes).
+   - `pulumi preview` shows a **task-definition replacement** — the digest moved,
+     which is the proof the classification is on the boot side. This is the one
+     assertion that cannot be made later.
+   - The running gateway lists the provider (`GET /api/providers`), and an Azure
+     request from a minted key is refused with `provider_blocked` **before any
+     Azure call** — a refusal that is a statement about the permit, not about the
+     credential. Capture it.
+   - **The convergence test:** after a janitor tick (≤5 minutes) the same key's
+     `provider_configs` is byte-identical to before, the run log shows no Azure
+     entry and no `changed`, and a key with an Azure override is now **refused by
+     validation** rather than composed.
 
-   **Rollback:** revert the PR. The task rolls back to the previous config, the
-   provider disappears, and no Azure resource is touched.
+5. **The credential goes live, and the budget exists first.** The real
+   `AZURE_*` values in `bifrost/gateway`, and the **Azure budget with alerts**
+   applied before them — moved out of phase 4 for this reason.
+
+   **Acceptance for step 5:** one Azure call succeeds through the gateway using the
+   hand-minted key (§9 phase 4's key, minted early for this), `usage-export`'s
+   `cost` column is non-zero for it or a pricing override is added until it is,
+   and the Azure budget's alert fires on a deliberately low threshold. A *minted*
+   key is refused with `provider_blocked` again, now against a provider that
+   really is reachable — that pair is the whole proof.
+
+   **Rollback:** revert step 5 to the placeholder, then revert step 4. Both are config
+   changes; no Azure resource is touched.
+
+The classification decision, stated because it is the trap: every leaf of
+`providers.azure.keys[].azure_key_config.*` is claimed by **neither**
+`BIFROST_BOOT_ONLY_PATHS` nor `BIFROST_LIVE_PATHS` today (verified: all four
+leaves report "claimed by neither list" against a config with the block added).
+Unclaimed is treated as *live* by the digest (`ecs.ts:1029-1033`) and the
+reconciler **cannot create providers** (`config-convergence-core.ts:160-172`) —
+so the wrong fix is a config change that updates the parameter, never rolls the
+task, and leaves every check green. It must be **boot-only**:
+`{ path: "providers.*.keys[].azure_key_config", subtree: true }` in
+`BIFROST_BOOT_ONLY_PATHS`, beside `value`, and nothing in the live list.
+`endpoint` is boot-only for the same reason `value` is: it is read when the
+provider is constructed.
+
+One more thing 3b must assert, because only one of the two failure modes is
+reachable: a missing *secret key* cannot be tested — the preflight check fails
+the deploy before the task is replaced (`missingSecretKeys`,
+`preflight-secrets.ts:565-598`), deliberately, since ECS would otherwise discover
+it after draining the running task. A **deleted deployment** or **reclaimed
+quota** is reachable: the provider is configured, the secret resolves, and the
+first call fails at Azure. Assert that Bedrock and Fireworks requests still
+succeed while an Azure one fails, and that the gateway stays healthy rather than
+restarting.
 
 **Phase 4 — make it actually usable, and make it observable.**
 
-5. **The fallback runbook and the cost guard.** The hand-minted-key procedure
+6. **The fallback runbook and the cost guard.** The hand-minted-key procedure
    (dashboard, Azure `provider_configs` only, no Lambda marker, an owner and an
    expiry), the pre-flight smoke call, the `--force-new-deployment` rotation
-   procedure, the EIP-allowlist re-pin step, and an **Azure budget with alerts**
-   sized to the fallback's expected ceiling.
+   procedure, and the EIP-allowlist re-pin step. The Azure budget moved to step 5,
+   ahead of the credential — by the time this phase runs it already exists.
    **Acceptance:** the runbook has been *executed once* end to end by whoever
    will execute it under pressure — mint a key, call a model, confirm
    `usage-export`'s `cost` column is non-zero for it, rotate the secret with
-   `--force-new-deployment`, call again. The Azure budget exists and its alert
-   address is one a human reads. **If the smoke call fails, the phase does not
-   close**, and the answer is whether Azure is worth keeping rather than a note
-   in the runbook.
+   `--force-new-deployment`, call again. The budget's alert reaches an address a
+   human reads (proven in step 5, re-checked here against the real spend).
+   **If the smoke call fails, the phase does not close**, and the answer is
+   whether Azure is worth keeping rather than a note in the runbook.
 
 **Phase 5 — deferrable, and deliberately last.**
 
-6. **PR previews for the Azure stack, and the remaining model deployments.** The
+7. **PR previews for the Azure stack, and the remaining model deployments.** The
    preview app registration and federated credential (`:pull_request` subject),
    the `pulumi-preview.yml` matrix entry, and the rest of §5.2's list one
    deployment at a time as quota allows.
@@ -1309,9 +1449,10 @@ parity tests.**
 
 **Effort, stated plainly.** Phase 0 is a day. Phase 1 is a day plus whatever the
 Azure subscription takes. Phase 2 is a day of Pulumi plus a quota wait that is not
-in our control. Phase 3 is one to two days, most of it the negative test and the
-classification. Phase 4 is a day, and it is the one that decides whether this was
-worth doing. Phase 5 is a day. **Five to eight PRs and multi-week elapsed time**,
+in our control. Phase 3 is two to three days across its two PRs, most of it the
+negative test, the override refusal and the classification. Phase 4 is a day, and
+it is the one that decides whether this was worth doing. Phase 5 is a day.
+**Six to nine PRs and multi-week elapsed time**,
 with the calendar dominated by the subscription, the quota and the review rounds
 rather than by code — which is the honest shape of "managed as IaC" for a cloud
 this repo has never deployed to.
@@ -1414,18 +1555,28 @@ spend".** Three separate gaps:
    So the gateway's own per-key numbers — the ones the Bedrock cap is enforced
    against — would report an Azure request as free.
 
-**Therefore an Azure budget with alerts is a prerequisite for phase 4, not a
-nicety.** A provider that is dormant, unpriced in the gateway, and invisible to
-the only budget we have is a provider whose spend nobody would see until the
-invoice.
+**Therefore an Azure budget with alerts is a prerequisite for the credential
+going live, not a nicety** — which is why it sits in step 5, ahead of the real
+`AZURE_*` values, rather than in phase 4 where this plan first put it. A provider
+that is dormant, unpriced in the gateway, and invisible to the only budget we
+have is a provider whose spend nobody would see until the invoice.
 
-**The invariant depends on one boolean.** `allow_all_providers` is not
-reconciled, so a human toggling it in the dashboard persists and would grant every
-managed key every configured provider — including Azure. Accepted, with a
-hardening worth adding in phase 3 (not built here): have the janitor *observe*
-the field and report drift on it, so a dashboard toggle shows up in a run log
-rather than in an invoice. It is cheap because the observed-state module already
-reads the key.
+**The invariant has three ways to break, and a review round found the second.**
+Listed together because they are the same question asked of three documents:
+
+- *The template.* Azure must not be in `vk-mint-template.json`. Tested (§2).
+- *A per-person override.* `provider_configs` in an override **replaces** the
+  template's list, and the validator accepts any provider name
+  (`governance-desired-state.ts:823-841`, `:409-433`). This was missing from the
+  first draft of this plan and is the most likely of the three to happen, because
+  an override is how somebody deliberately widens one person's access. Step 4
+  adds the refusal.
+- *`allow_all_providers`.* Not reconciled, so a human toggling it in the
+  dashboard persists and would grant every managed key every configured provider
+  — including Azure. Accepted, with a hardening worth adding in phase 3 (not
+  built here): have the janitor *observe* the field and report drift on it, so a
+  dashboard toggle shows up in a run log rather than in an invoice. It is cheap
+  because the observed-state module already reads the key.
 
 **The EIP pin is a fragility, not a control.** Stated above; it is listed again
 because it is the kind of thing that gets described as a security boundary and is
@@ -1499,3 +1650,13 @@ phase without an answer.
    fallback is none" — but that is a judgement about risk appetite, and if the
    answer is "no", §5's deferral of partner models is the thing to revisit first,
    with every consequence in §6 attached.
+6. **Is a second AWS role acceptable for the Foundry workflow?** §7.1 recommends
+   one, because the three obvious alternatives each fail: the workbench role is
+   denied `foundry` state paths *and* carries a workbench-account assume; the
+   admin deploy role is wrong for a read-state job; and any existing scoped role
+   pins the ref subject while the Azure federated credential needs the
+   environment subject. "One deploy role, one pull-request role" is the repo's
+   decision, so overriding it is the engineer's, not this plan's. If the answer
+   is no, the fallback is to drop the GitHub environment — which loses the
+   approval gate and the only protection standing in for Entra's missing
+   `job_workflow_ref` pin. **Blocks phase 1.**
