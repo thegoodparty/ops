@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import {
   buildRepairPrompt,
   buildReviewPrompt,
+  prReviewer,
   REVIEW_OUTPUT_JSON_SCHEMA,
   REVIEW_OUTPUT_SCHEMA,
 } from "./pr-reviewer";
-import prReviewer from "./pr-reviewer";
 import { prReviewerSubagents } from "./pr-reviewer-subagents";
 import {
   BundleSchema,

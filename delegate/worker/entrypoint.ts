@@ -1,6 +1,5 @@
-import "../agents";
 import { execFileSync } from "node:child_process";
-import type { AgentJob } from "../framework";
+import type { AgentJob } from "../framework/types";
 import { setupReviewerGitHubAuth } from "./github-auth";
 import { runReview } from "../review/run";
 

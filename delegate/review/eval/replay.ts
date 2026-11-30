@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import "../../agents";
-import { runAgent } from "../../framework";
+import { runAgent } from "../../framework/agent";
 import { replayToolGuard as replayGuard } from "../guards";
 import type { GuardHandler } from "../../framework/guards";
 import type { SubagentCall, TokenUsage } from "../../framework/types";
@@ -312,9 +311,6 @@ const defaultCheckout: CheckoutFn = (bundle, repoDir) => {
   });
 };
 
-const defaultRunAgentImpl: RunAgentImpl = (config, prompt, overrides) =>
-  runAgent(config, prompt, overrides);
-
 const getVariant = (): string => {
   try {
     return execFileSync("git", ["rev-parse", "HEAD"], {
@@ -343,7 +339,7 @@ export const replayToolGuard: GuardHandler = replayGuard(REPLAY_TOOLS);
 export const replayCase = async (
   record: ReviewRecord,
   opts: { workDir: string; variant?: string },
-  runAgentImpl: RunAgentImpl = defaultRunAgentImpl,
+  runAgentImpl: RunAgentImpl = runAgent,
   checkoutFn: CheckoutFn = defaultCheckout,
 ): Promise<Result> => {
   const { workDir, variant = getVariant() } = opts;

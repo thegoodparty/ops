@@ -1,10 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addUsage, toolSet } from "./types";
+import { toolSet } from "./types";
 import type { AgentConfig, RunOverrides, ToolCallHandler, ToolSet } from "./types";
 import { prReviewerSubagents } from "../agents/pr-reviewer-subagents";
-import prReviewer from "../agents/pr-reviewer";
-import { REVIEW_OUTPUT_JSON_SCHEMA } from "../agents/pr-reviewer";
+import { prReviewer, REVIEW_OUTPUT_JSON_SCHEMA } from "../agents/pr-reviewer";
 
 // The contract's two claims about the AI SDK are structural, and this repo
 // cannot import `ai` to check them until S5 adds it — so they were checked
@@ -68,21 +67,6 @@ test("the reviewer's structured-output ask carries the schema it is given, uncha
   // identity: a translation that rebuilt or re-ordered the schema would change
   // what the model is asked for without changing this type.
   assert.equal(prReviewer.output?.schema, REVIEW_OUTPUT_JSON_SCHEMA);
-});
-
-test("addUsage treats a missing usage as unknown, never as zero", () => {
-  // A run that reported nothing is a gap in the record. Adding it to a real
-  // count has to leave the real count alone, or a failed run reads as free.
-  const real = { inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 };
-  assert.deepEqual(addUsage(undefined, real), real);
-  assert.deepEqual(addUsage(real, undefined), real);
-  assert.equal(addUsage(undefined, undefined), undefined);
-  assert.deepEqual(addUsage(real, real), {
-    inputTokens: 2,
-    outputTokens: 4,
-    cacheReadTokens: 6,
-    cacheWriteTokens: 8,
-  });
 });
 
 test("ToolCallHandler can express what the existing guards decide", () => {

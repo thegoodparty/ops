@@ -1,6 +1,6 @@
 import { GIT_TOOL_NAMES } from "../review/tool-names";
-import { toolSet } from "../framework";
-import type { SubagentDefinition } from "../framework";
+import { toolSet } from "../framework/types";
+import type { SubagentDefinition } from "../framework/types";
 
 const DEEP_REVIEWER_OUTPUT = `
 ## Output

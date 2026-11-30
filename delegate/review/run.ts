@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getAgent, runAgent } from "../framework";
+import { runAgent } from "../framework/agent";
 import type { AgentConfig, AgentResult, RunOverrides, SubagentCall, ToolCallHandler, TokenUsage } from "../framework/types";
 import { pathGuardHook } from "./guards";
-import { buildRepairPrompt, buildReviewPrompt } from "../agents/pr-reviewer";
+import { buildRepairPrompt, buildReviewPrompt, prReviewer } from "../agents/pr-reviewer";
 import { POSTMORTEM_SELECTOR, selectPostmortems } from "./postmortems";
 import type { SelectedPostmortem } from "./postmortems";
 import { promptDiff } from "./prompt-diff";
@@ -379,7 +379,6 @@ export const reviewPass = async (
   bundle: Bundle,
   deps: ReviewPassDeps,
 ): Promise<ReviewPass> => {
-  const config = getAgent("pr-reviewer");
   const guards = [pathGuardHook(deps.cwd), ...(deps.guards ?? [])];
   const run = (agentConfig: AgentConfig, prompt: string, extra: RunOverrides = {}) =>
     deps.run(agentConfig, prompt, {
@@ -417,7 +416,7 @@ export const reviewPass = async (
 
   let result: AgentResult;
   try {
-    result = await run(config, buildReviewPrompt(bundle, { diffPath, postmortems }), {
+    result = await run(prReviewer, buildReviewPrompt(bundle, { diffPath, postmortems }), {
       gitTools: createGitTools({ root: deps.cwd }),
     });
   } catch (err) {
@@ -460,7 +459,7 @@ export const reviewPass = async (
   if ("error" in parsed && result.messages !== undefined && deps.repair) {
     const previous = result.structuredOutput !== undefined ? JSON.stringify(result.structuredOutput) : result.output;
     try {
-      const repair = await run({ ...config, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
+      const repair = await run({ ...prReviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
         gitTools: createGitTools({ root: deps.cwd }),
         continuation: result.messages,
       });
@@ -533,7 +532,6 @@ export const runReview = async (args: {
     .toString()
     .trim();
   const agentVersion = process.env.AGENT_VERSION ?? "unknown";
-  const config = getAgent("pr-reviewer");
 
   // Boot-phase failure: nothing to review yet, so no record. Post enough to
   // GitHub that the check does not sit on pending forever, and give the lock
@@ -748,7 +746,7 @@ export const runReview = async (args: {
       headSha,
       trigger,
       agentVersion,
-      model: partial.model ?? config.model,
+      model: partial.model ?? prReviewer.model,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
       wallTimeMs: finishedAt.getTime() - startedAt.getTime(),

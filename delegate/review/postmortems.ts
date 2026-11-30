@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { toolSet } from "../framework";
-import type { AgentConfig } from "../framework";
+import { toolSet } from "../framework/types";
+import type { AgentConfig } from "../framework/types";
 import type { Bundle } from "./schema";
 
 export type Postmortem = {

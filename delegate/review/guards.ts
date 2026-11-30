@@ -1,6 +1,5 @@
-import { defineGuard, guardSpecs } from "../framework/guards";
+import { defineGuard } from "../framework/guards";
 import type { GuardHandler } from "../framework/guards";
-import type { ToolCallHandler } from "../framework/types";
 
 // The reviewer's guards, in one implementation, on the neutral seam.
 //
@@ -49,9 +48,3 @@ export const pathGuardHook = (reviewDir: string): GuardHandler =>
  */
 export const replayToolGuard = (names: readonly string[]): GuardHandler =>
   defineGuard({ kind: "tools", names, reason: "Tool not allowed in replay" });
-
-/** Every guard's spec, which is what goes into the child's `ChildSpec`. */
-export { guardSpecs };
-
-/** The handler types every guard here is, re-exported for callers. */
-export type { GuardHandler, ToolCallHandler };

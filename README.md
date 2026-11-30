@@ -46,7 +46,7 @@ GitHub pull_request / issue_comment webhook
 
 | Directory             | Purpose                                                      |
 | --------------------- | ------------------------------------------------------------ |
-| `delegate/framework/` | Agent registry and execution engine                          |
+| `delegate/framework/` | Agent execution engine                                   |
 | `delegate/agents/`    | Agent definitions (`pr-reviewer` and its subagents)          |
 | `delegate/review/`    | The deterministic half of `pr-reviewer`, and its evals       |
 | `delegate/lambdas/`   | Lambda webhook handler, ECS dispatch, secrets, verification  |

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join, relative } from "node:path";
 import { tool } from "ai";
 import { z } from "zod";
 import type { ToolSet } from "./types";
@@ -265,14 +265,3 @@ export const globToRegExp = (glob: string): RegExp => {
   // implementation a model has seen behaves.
   return glob.includes("/") ? new RegExp(body) : new RegExp(`(?:^|/)${escaped}$`);
 };
-
-/** Absolute-or-relative resolution that never leaves `root`, for callers that need only a path. */
-export const insideRoot = (root: string, candidate: string): string | undefined => {
-  const confine = confineTo(root);
-  const { inside, resolved } = confine.check(candidate);
-  if (!inside) return undefined;
-  return isAbsolute(resolved) ? resolved : resolve(root, resolved);
-};
-
-/** Re-exported so a caller does not have to know the separator rule. */
-export { sep as pathSeparator };
