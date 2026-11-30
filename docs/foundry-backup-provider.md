@@ -970,10 +970,23 @@ A bot-approved PR that made the janitor's core append an `azure` entry, or ignor
 the validator's result, would touch no listed file and would need no override
 entry at all — and the janitor would write Azure into every key.
 
+**And the two tests that assert the guard actually runs sit outside that
+directory**, which is the last gap and the one a directory scope alone leaves:
+[`governance-parameters.test.ts`](../deploy-workbench/governance-parameters.test.ts)
+(`:592`) and [`preflight-governance.test.ts`](../deploy-workbench/preflight-governance.test.ts)
+both live at `deploy-workbench/` root, beside `bifrost-vk-mint.test.ts` and
+`bifrost-vk-janitor.test.ts` — the two files that would notice a deleted call
+through the resources they assert on
+([`bifrost-vk-mint.test.ts:194`](../deploy-workbench/bifrost-vk-mint.test.ts)).
+
 So the re-own is **`/deploy-workbench/bifrost/`**, plus
-`deploy-workbench/governance-parameters.ts` and
-`deploy-workbench/scripts/preflight-governance.ts` with their tests, placed after
-the owner-less lines. That is four patterns, and it covers the validator, both
+`deploy-workbench/governance-parameters.ts`,
+`deploy-workbench/governance-parameters.test.ts`,
+`deploy-workbench/scripts/preflight-governance.ts`,
+`deploy-workbench/preflight-governance.test.ts`,
+`deploy-workbench/bifrost-vk-mint.test.ts` and
+`deploy-workbench/bifrost-vk-janitor.test.ts`, placed after the owner-less
+lines. That is four patterns, and it covers the validator, both
 callers, the janitor's and mint's cores and handlers, the observed-state module
 and the two documents. It is a security-sensitive edit in the file that grants
 the bot its authority, which is why it is reviewed rather than appended to a
@@ -1161,11 +1174,10 @@ as a red apply rather than as a red suite. So the six places are:
    resolves them from `bifrost/gateway` into the container's environment.
 2. `fill-secrets.sh`'s `HUMAN_KEYS` gains the three (they are human-supplied, and
    never taken from argv — the comment at `:55-56` says why).
-3. `fill-secrets.sh`'s `collect_human` call at `:535` gains the three. **This is
-   the one no test covers**, which is why it is written down here and why step
-   5's acceptance includes a `fill-secrets.sh --dry-run` run rather than only
-   `npm test` — the script hard-codes both secret names, so there is no
-   scratch-secret invocation to use instead (§9 step 5).
+3. `fill-secrets.sh`'s `collect_human` call at `:535` gains the three. Step 5
+   adds the test for it (§9), which the repo's existing stub harness makes
+   possible — an earlier draft said nothing could cover this, and that was
+   wrong.
 4. `ecs.test.ts:585-591`'s literal gains the three, or the suite fails on the
    pinned list.
 5. `REQUIRED_KEYS` (`:68-77`) gains the three. The list is what `--check` and
