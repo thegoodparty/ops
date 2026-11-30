@@ -11,7 +11,6 @@ interface ReplaySuite<C> {
   id: (c: C) => string;
   out: string;
   replays: number;
-  fromRun?: number;
   force?: boolean;
   canReuse: (result: Result) => boolean;
   replay: (c: C, run: number) => Promise<Result>;
@@ -20,17 +19,17 @@ interface ReplaySuite<C> {
 }
 
 export const defineReplaySuite = <C>(
-  { name, cases, id, out, replays, fromRun = 1, force = false, canReuse, replay, after, planOnly }: ReplaySuite<C>,
+  { name, cases, id, out, replays, force = false, canReuse, replay, after, planOnly }: ReplaySuite<C>,
   { describe, it }: VitestGlobals = globalThis as typeof globalThis & VitestGlobals,
 ): void => {
-  if (!Number.isInteger(replays) || replays < 1 || !Number.isInteger(fromRun) || fromRun < 1) {
-    throw new Error(`${name}: runs and first run number must be positive integers`);
+  if (!Number.isInteger(replays) || replays < 1) {
+    throw new Error(`${name}: runs must be a positive integer`);
   }
   let pending = 0;
   describe(name, () => {
     for (const c of cases) {
       const caseId = id(c);
-      for (let run = fromRun; run < fromRun + replays; run++) {
+      for (let run = 1; run <= replays; run++) {
         const path = join(out, caseId, `run-${run}.json`);
         if (!force) {
           try {
@@ -59,7 +58,6 @@ export interface ReplayRun {
   out: string;
   workDir: string;
   replays: number;
-  fromRun?: number;
   force?: boolean;
   variant?: string;
   case?: string;

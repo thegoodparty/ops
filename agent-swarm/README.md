@@ -340,58 +340,41 @@ prints no note, and `gh api repos/thegoodparty/ops --jq .full_name` works.
 
 ### Hill-climb permissions
 
-The swarm proposes delegate reviewer changes and measures them with
-`delegate-eval-run.yml`; it never merges them. These settings live in GitHub,
-not in this repo, so they are recorded here. Checked 2026-11-06.
+The swarm does not run the hill-climb any more. `delegate-eval-run.yml` is
+gone, and so is the ledger that capped its per-run spend, so there is nothing
+for it to dispatch and nothing for `actions: write` to be used for on that
+path. The climb is `npm run -s review:arms` in a checkout with credentials;
+see [`docs/hill-climbing.md`](../docs/hill-climbing.md).
 
-- `delegate-gp` has `actions: write` on its installation, which is what
-  `gh workflow run delegate-eval-run.yml --ref main ...` and `gh run download`
-  need. It also lets the App re-run or cancel any ops workflow, and it holds
-  `workflows: write`; both are accepted for now. A workflow it pushes to a
-  branch gets no AWS access, because the eval roles trust only the workflow
-  files on ops `main` (`job_workflow_ref` in `deploy/components/ci-roles/policies.ts`).
-- Merging needs a human. The eval reads only
-  `delegate/agents/pr-reviewer.ts` and `pr-reviewer-subagents.ts` from a
-  candidate branch, but nothing stops a PR from touching more. What guards it
-  is `.github/CODEOWNERS`: its `*` default gives every path, `delegate/`
-  included, to `@thegoodparty/gp-contrib`. The
-  `main` ruleset requires a code-owner review, and its only bypass actor is
-  an organization admin. An App can't be a code owner, so neither
-  `delegate-gp` nor `delegate-reviewer` can approve one of these PRs in a
-  human's place. Never add either App as a bypass actor or move `delegate/`
-  to the CODEOWNERS opt-out list.
-- The swarm can't run as the eval. `DELEGATE_EVAL_APP_PRIVATE_KEY` is an
-  Actions secret on ops, outside the `DELEGATE_SWARM` keys, and Actions
-  secrets can't be read back through the API. The eval roles trust only
-  GitHub's OIDC provider, so the host role can't assume them.
+What still holds, and is worth keeping in mind if that changes:
+
+- Merging needs a human. Nothing guards which files a candidate touches except
+  `.github/CODEOWNERS`: its `*` default gives every path, `delegate/` included,
+  to `@thegoodparty/gp-contrib`. The `main` ruleset requires a code-owner
+  review, and its only bypass actor is an organization admin. An App can't be a
+  code owner, so neither `delegate-gp` nor `delegate-reviewer` can approve one
+  of these PRs in a human's place. Never add either App as a bypass actor or
+  move `delegate/` to the CODEOWNERS opt-out list.
+- The swarm can't run the eval. `DELEGATE_EVAL_APP_PRIVATE_KEY` is an Actions
+  secret on ops, outside the `DELEGATE_SWARM` keys, and Actions secrets can't
+  be read back through the API. The eval roles trust only GitHub's OIDC
+  provider, so the host role can't assume them. Giving the swarm local
+  credentials for `review:arms` would be a separate decision: it spends real
+  money with nothing enforcing a cap, so it is not a change this repo makes
+  quietly.
+
+`delegate-gp` still holds `actions: write` and `workflows: write` on its
+installation, which predates the climb and was never only about it. The claim
+that the climb needed `actions: write` to dispatch and download is retired with
+the workflow. Revoking either grant is a GitHub-side action, not a repo edit.
 
 ### Hill-climb runs
 
-The team how-to, with the Slack messages to send, is
-[`docs/hill-climbing.md`](../docs/hill-climbing.md).
-
-The lead can run the `hill-climb` skill to try reviewer prompt changes
-against the delegate eval and open at most one PR. The skill's source is
-`.claude/skills/hill-climb/` on ops `main`; the swarm's copy is the live one,
-like every swarm skill (see below). After a merge that changes the skill, ask
-Delegate in Slack to create it, or update it, from the file on `main` and
-install it on the lead. The target config stays in the repo: the skill reads
-`targets/delegate-pr-reviewer.json` from the ops checkout, so ops must be
-registered with auto-clone.
-
-- Start: mention Delegate with the target and budget, for example
-  "hill-climb the reviewer on omni-2656, budget $200". With no target it
-  takes every failing tune case that isn't flaky; with no budget it uses the
-  config's `budgetUsd`.
-- Cost: the eval spend of a `run_id` is capped by the S3 ledger at its
-  budget, and the lowest budget ever given for a `run_id` wins. The swarm's
-  own model use is not in the ledger; check it in the dashboard after a run.
-- Stop: ask Delegate in the run's thread to stop; the lead follows it like
-  any request. The hard stop is cancelling the run's `delegate-eval-run`
-  dispatch in Actions. Nothing merges either way, and a candidate branch with
-  no PR can be deleted.
-- One climb at a time: dispatches for a `run_id` are serialized, and two
-  climbs would share the lead's task slots with normal Slack work.
+There are no swarm-run climbs. The installed `hill-climb` skill in the swarm
+still names the removed workflow, because the swarm's copy of a skill lives in
+its own database and a repo change cannot update it. Treat that copy as stale:
+if the swarm is asked to climb, it will try to dispatch a workflow that no
+longer exists. Updating or removing it is a Slack-side action on the swarm.
 
 ## What lives in this repo and what lives in the swarm
 

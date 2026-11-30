@@ -61,11 +61,14 @@ two. None is consolidated yet; each is its own change.
   and the ECR Public login in `deploy.yml`.
 - `github-actions-pulumi-plan`: gp-terraform-dataplatform's pull request
   plan. No omni workflow assumes it.
-- `github-actions-delegate-eval`: ops `delegate-eval.yml` and
-  `delegate-eval-run.yml`.
+- `github-actions-delegate-eval`: ops `delegate-eval.yml` on `main`.
 - `github-actions-delegate-eval-cache-push`: ops
   `delegate-eval-cache-push.yml`.
-- `github-actions-delegate-eval-ledger`: ops `delegate-eval-ledger.yml`.
+
+`github-actions-delegate-eval-ledger` was in this list and is gone: its only
+workflow, `delegate-eval-ledger.yml`, was removed with the dispatched eval
+(`delegate-eval-run.yml`) it recorded spend for, and nothing assumes the role
+now. The `eval-cache/ledger/` objects it wrote stay in S3, unread.
 
 ### Folding omni's E2E, judge and ECR Public login roles
 

@@ -29,7 +29,6 @@ defineReplaySuite({
   id: (c) => c.id,
   out: run.out,
   replays: run.replays,
-  fromRun: run.fromRun,
   canReuse: isCacheable,
   planOnly: run.planOnly,
   replay: (c, runNumber) =>

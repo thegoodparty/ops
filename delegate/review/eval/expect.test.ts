@@ -5,14 +5,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  baselineGaps,
   commitSyntheticHead,
   computeGate,
-  mainRunsShort,
   ManifestSchema,
   ParkedSchema,
   scoreDir,
-  scoreHistory,
   readBundleFile,
   readManifest,
   renderExpectJson,
@@ -599,6 +596,20 @@ test("scoreDir fails a case the replay left no results for", async () => {
   assert.match(renderExpectReport(await scoreDir([approveCase], out), "v"), /\*\*1\/1 cases passed\*\*/);
 });
 
+test("old extra results cannot fill a missing numbered slot", async () => {
+  const [c] = readManifest(MANIFEST).filter((c) => c.expect.verdict === "approve");
+  const out = mkdtempSync(join(tmpdir(), "expect-slots-"));
+  mkdirSync(join(out, c.id));
+  for (const n of [1, 2, 4]) {
+    writeFileSync(join(out, c.id, `run-${n}.json`), JSON.stringify(result()));
+  }
+  const incomplete = await scoreDir([c], out);
+  const baseline = { variant: "main", runs: 3, reports: incomplete };
+  assert.equal(computeGate(incomplete, baseline).pass, false);
+  writeFileSync(join(out, c.id, "run-3.json"), JSON.stringify(result()));
+  assert.equal(computeGate(await scoreDir([c], out), baseline).pass, true);
+});
+
 test("the report carries main's pass count per case, and the json does too", () => {
   const cases = readManifest(MANIFEST).slice(0, 2);
   const pass = { pass: true, outcome: "x" };
@@ -683,125 +694,70 @@ const mkReport = (c: ExpectedCase, scores: RunScore[], cost = 1) => ({
 });
 const mkBase = (reports: ReturnType<typeof mkReport>[]) => ({ variant: "main-abc", runs: 3, reports });
 
-test("gate: main 3/3 and candidate 3/3 passes", () => {
+test("gate: every case passes only when the candidate passes all of its runs", () => {
   const { tune } = gateCases();
-  const g = computeGate([mkReport(tune, runsOf(true, true, true))], mkBase([mkReport(tune, runsOf(true, true, true))]), [], false);
+  const g = computeGate([mkReport(tune, runsOf(true, true, true))], mkBase([mkReport(tune, runsOf(true, true, true))]));
   assert.equal(g.pass, true);
-  assert.deepEqual([g.regressions, g.rerun, g.targetsMissed], [[], [], []]);
+  assert.deepEqual([g.regressions, g.failing], [[], []]);
+  assert.equal(g.cases[0].outcome, "pass");
 });
 
-test("gate: a drop to 2/3 asks for a rerun, then 5 of 6 passes and 4 of 6 is a regression", () => {
+test("gate: one wrong candidate run fails the gate, even while main passes 3/3", () => {
   const { tune } = gateCases();
-  const base = mkBase([mkReport(tune, runsOf(true, true, true))]);
-  const first = computeGate([mkReport(tune, runsOf(true, true, false))], base, [], false);
-  assert.deepEqual(first.rerun, [tune.id]);
-  assert.equal(first.pass, false);
-
-  const five = computeGate([mkReport(tune, runsOf(true, true, false, true, true, true))], base, [], true);
-  assert.deepEqual([five.rerun, five.regressions, five.pass], [[], [], true]);
-
-  const four = computeGate([mkReport(tune, runsOf(true, true, false, true, false, true))], base, [], true);
-  assert.deepEqual([four.rerun, four.regressions, four.pass], [[], [tune.id], false]);
+  const g = computeGate([mkReport(tune, runsOf(true, true, false))], mkBase([mkReport(tune, runsOf(true, true, true))]));
+  assert.deepEqual([g.regressions, g.failing, g.pass], [[tune.id], [], false]);
+  assert.equal(g.cases[0].outcome, "regression");
 });
 
-test("gate: a final pass with the rerun missing counts the drop as a regression", () => {
+test("gate: a case main also fails still fails the gate, reported as failing on main, not a regression", () => {
   const { tune } = gateCases();
-  const base = mkBase([mkReport(tune, runsOf(true, true, true))]);
-  const g = computeGate([mkReport(tune, runsOf(true, true, false))], base, [], true);
-  assert.deepEqual([g.rerun, g.regressions], [[], [tune.id]]);
-});
-
-test("gate: a case main did not pass 3/3 cannot regress, and unfinished main runs do not count as passes", () => {
-  const { tune, holdout } = gateCases();
-  const base = mkBase([
-    mkReport(tune, runsOf(true, false, false)),
-    mkReport(holdout, [P, P, { pass: false, outcome: "no review", errored: true }]),
-  ]);
   const g = computeGate(
-    [mkReport(tune, runsOf(false, false, false)), mkReport(holdout, runsOf(false, false, false))],
-    base,
-    [],
-    false,
+    [mkReport(tune, runsOf(true, false, false))],
+    mkBase([mkReport(tune, runsOf(true, true, false))]),
   );
-  assert.deepEqual(g.cases.map((c) => c.outcome), ["not-held", "not-held"]);
-  assert.equal(g.pass, true);
+  assert.deepEqual([g.regressions, g.failing, g.pass], [[], [tune.id], false]);
+  assert.deepEqual([g.cases[0].outcome, g.cases[0].mainPassed, g.cases[0].mainCompleted], ["failing", 2, 3]);
 });
 
-test("gate: a case marked flakyOnMain cannot regress even when main passed it 3/3", () => {
-  const { tune } = gateCases();
-  const flaky = { ...tune, flakyOnMain: "main drops the real bug on some runs" };
-  const base = mkBase([mkReport(flaky, runsOf(true, true, true))]);
-  const g = computeGate([mkReport(flaky, runsOf(true, false, false, true, false, false))], base, [], true);
-  assert.deepEqual([g.cases[0].outcome, g.cases[0].flaky, g.regressions, g.pass], ["not-held", true, [], true]);
-});
-
-test("gate: earlier main runs of the same reviewer that failed make a 3/3 case not held", () => {
+test("gate: a missing candidate run fails the gate, and a missing run is not a pass", () => {
   const { tune } = gateCases();
   const base = mkBase([mkReport(tune, runsOf(true, true, true))]);
-  const cand = mkReport(tune, runsOf(true, false, false, true, false, false));
-  const lucky = computeGate([cand], base, [], true, [mkReport(tune, runsOf(true, false, true))]);
-  assert.deepEqual(
-    [lucky.cases[0].outcome, lucky.cases[0].flaky, lucky.cases[0].earlierPassed, lucky.cases[0].earlierCompleted, lucky.pass],
-    ["not-held", true, 2, 3, true],
-  );
-  const stable = computeGate([cand], base, [], true, [mkReport(tune, runsOf(true, true, true))]);
-  assert.deepEqual([stable.cases[0].outcome, stable.cases[0].flaky, stable.regressions], ["regression", false, [tune.id]]);
-  const errored = computeGate([cand], base, [], true, [mkReport(tune, [{ pass: false, outcome: "no review", errored: true }])]);
-  assert.deepEqual([errored.cases[0].outcome, errored.cases[0].earlierCompleted], ["regression", 0]);
+  const short = computeGate([mkReport(tune, runsOf(true, true))], base);
+  assert.deepEqual([short.cases[0].candRuns, short.regressions, short.pass], [2, [tune.id], false]);
+  const none = computeGate([mkReport(tune, [])], base);
+  assert.deepEqual([none.cases[0].candRuns, none.pass], [0, false]);
 });
 
-test("gate: with minMainRuns, main 3/3 holds a case only once its runs here and earlier reach it", () => {
+test("gate: an errored candidate run is a failure, and one errored candidate run is enough to fail", () => {
   const { tune } = gateCases();
-  const cand = mkReport(tune, runsOf(true, false, false, true, false, false));
-  const short = computeGate([cand], mkBase([mkReport(tune, runsOf(true, true, true))]), [], true, [], 6);
-  assert.deepEqual([short.cases[0].outcome, short.regressions, short.minMainRuns], ["not-held", [], 6]);
-  const withEarlier = computeGate([cand], mkBase([mkReport(tune, runsOf(true, true, true))]), [], true, [mkReport(tune, runsOf(true, true, true))], 6);
-  assert.deepEqual(withEarlier.regressions, [tune.id]);
-  const topped = computeGate([cand], mkBase([mkReport(tune, runsOf(true, true, true, true, true, true))]), [], true, [], 6);
-  assert.deepEqual([topped.cases[0].mainCompleted, topped.regressions], [6, [tune.id]]);
-  const toppedFail = computeGate([cand], mkBase([mkReport(tune, runsOf(true, true, true, true, false, true))]), [], true, [], 6);
-  assert.deepEqual([toppedFail.cases[0].outcome, toppedFail.cases[0].flaky], ["not-held", true]);
+  const errored = { pass: false, outcome: "no review: boom", errored: true };
+  const g = computeGate([mkReport(tune, [P, P, errored])], mkBase([mkReport(tune, runsOf(true, true, true))]));
+  assert.deepEqual([g.cases[0].candPassed, g.regressions, g.pass], [2, [tune.id], false]);
 });
 
-test("mainRunsShort names cases main passed every run so far with fewer than minMainRuns runs", () => {
-  const { tune, holdout } = gateCases();
-  const second = readManifest(MANIFEST).filter((c) => c.split === "tune")[1];
-  const base = mkBase([
-    mkReport(tune, runsOf(true, true, true)),
-    mkReport(holdout, runsOf(true, true, false)),
-    mkReport(second, runsOf(true, true, true)),
-  ]);
-  assert.deepEqual(mainRunsShort(base, [mkReport(second, runsOf(true, true, true))], 6), [tune.id]);
-  assert.deepEqual(mainRunsShort(base, [], 3), []);
-  const errored = mkBase([mkReport(tune, [P, P, { pass: false, outcome: "no review", errored: true }])]);
-  assert.deepEqual(mainRunsShort(errored, [], 6), []);
-});
-
-test("gate: a target below 3/3 fails, and an unknown target id does too", () => {
+test("gate: main's unfinished runs are context and never make a candidate pass", () => {
   const { tune } = gateCases();
-  const base = mkBase([mkReport(tune, runsOf(false, false, false))]);
-  const two = computeGate([mkReport(tune, runsOf(true, true, false))], base, [tune.id, "nope"], false);
-  assert.deepEqual(two.targetsMissed, [tune.id, "nope"]);
-  assert.equal(two.pass, false);
-  const ok = computeGate([mkReport(tune, runsOf(true, true, true))], base, [tune.id], false);
-  assert.deepEqual([ok.targetsMissed, ok.pass], [[], true]);
+  const errored = { pass: false, outcome: "no review", errored: true };
+  const base = mkBase([mkReport(tune, [P, P, errored])]);
+  const g = computeGate([mkReport(tune, [P, P, errored])], base);
+  assert.deepEqual([g.cases[0].mainCompleted, g.failing, g.pass], [2, [tune.id], false]);
 });
 
 test("gate: cost over 110% of main is flagged but does not fail the gate", () => {
   const { tune } = gateCases();
   const base = mkBase([mkReport(tune, runsOf(true, true, true), 1)]);
-  const over = computeGate([mkReport(tune, runsOf(true, true, true), 1.2)], base, [], false);
+  const over = computeGate([mkReport(tune, runsOf(true, true, true), 1.2)], base);
   assert.equal(over.costRatio, 1.2);
   assert.deepEqual([over.costOver, over.pass], [true, true]);
-  const at = computeGate([mkReport(tune, runsOf(true, true, true), 1.1)], base, [], false);
+  const at = computeGate([mkReport(tune, runsOf(true, true, true), 1.1)], base);
   assert.equal(at.costOver, false);
 });
 
-test("gate: refuses a baseline with no completed runs", () => {
+test("gate: refuses a baseline with no runs at all, so a missing --base cannot read as all clear", () => {
   const { tune } = gateCases();
   assert.throws(
-    () => computeGate([mkReport(tune, runsOf(true, true, true))], mkBase([mkReport(tune, [])]), [], false),
-    /no completed runs/,
+    () => computeGate([mkReport(tune, runsOf(true, true, true))], mkBase([mkReport(tune, [])])),
+    /no runs at all/,
   );
 });
 
@@ -809,10 +765,10 @@ test("gate report shows main beside every tune case and holdout only as an aggre
   const { tune, holdout } = gateCases();
   const base = mkBase([mkReport(tune, runsOf(true, false, true)), mkReport(holdout, runsOf(true, true, true))]);
   const reports = [mkReport(tune, runsOf(true, true, true)), mkReport(holdout, runsOf(false, false, false))];
-  const gate = computeGate(reports, base, [], false);
+  const gate = computeGate(reports, base);
   const md = renderExpectReport(reports, "pr-abc", base, gate);
-  assert.match(md, new RegExp(`${tune.id} \\|[^\\n]*\\| 3/3 \\| 2/3 \\(flaky\\) \\|`));
-  assert.match(md, /Holdout: passed 0 of 1, regressions: 0\./);
+  assert.match(md, new RegExp(`${tune.id} \\|[^\\n]*\\| 3/3 \\| 2/3 \\|`));
+  assert.match(md, /Holdout: passed 0 of 1, failing: 1\./);
   assert.doesNotMatch(md, new RegExp(holdout.id));
   assert.doesNotMatch(md, new RegExp(holdout.tests.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
@@ -821,68 +777,14 @@ test("gate report flags cost over the limit", () => {
   const { tune } = gateCases();
   const base = mkBase([mkReport(tune, runsOf(true, true, true), 1)]);
   const reports = [mkReport(tune, runsOf(true, true, true), 1.5)];
-  const md = renderExpectReport(reports, "v", base, computeGate(reports, base, [], false));
+  const md = renderExpectReport(reports, "v", base, computeGate(reports, base));
   assert.match(md, /Cost vs main: 150%, needs justification in the PR body\./);
-});
-
-test("baselineGaps: a run still errored after both passes is not held, and only an absent result blocks", async () => {
-  const { tune } = gateCases();
-  const out = mkdtempSync(join(tmpdir(), "eval-gaps-"));
-  const put = (n: number, r: Result) => {
-    mkdirSync(join(out, tune.id), { recursive: true });
-    writeFileSync(join(out, tune.id, `run-${n}.json`), JSON.stringify(r));
-  };
-  put(1, result({ caseId: tune.id }));
-  put(2, result({ caseId: tune.id, output: null, error: "API Error: Opus 5's safeguards flagged this message" }));
-  put(3, result({ caseId: tune.id, output: { status: "failed", reason: "gave up" } }));
-  assert.deepEqual(baselineGaps([tune], out, 3), { total: 3, missing: 0, errored: 1, gaveUp: 1 });
-
-  const base = { variant: "main-abc", runs: 3, reports: await scoreDir([tune], out) };
-  const gate = computeGate([mkReport(tune, runsOf(true, true, true))], base, [], true);
-  assert.deepEqual([gate.cases[0].outcome, gate.regressions, gate.pass], ["not-held", [], true]);
-
-  assert.deepEqual(baselineGaps([tune], out, 4), { total: 4, missing: 1, errored: 1, gaveUp: 1 });
 });
 
 test("selectCases takes a comma-separated list of ids", () => {
   const all = readManifest(MANIFEST);
   const ids = [all[0].id, all[2].id];
   assert.deepEqual(selectCases(all, { case: ids.join(",") }).map((c) => c.id), ids);
-});
-
-test("history keeps only earlier runs of the same case head as the baseline", async () => {
-  const { tune } = gateCases();
-  const root = mkdtempSync(join(tmpdir(), "eval-history-"));
-  const put = (dir: string, n: number, headSha: string) => {
-    mkdirSync(join(root, dir, tune.id), { recursive: true });
-    writeFileSync(
-      join(root, dir, tune.id, `run-${n}.json`),
-      JSON.stringify({ caseId: tune.id, headSha, variant: "main-1111111", output: null, error: "x", costUsd: null }),
-    );
-  };
-  put("base", 1, "head-now");
-  put("history", 1, "head-now");
-  put("history", 2, "head-old");
-  put("history", 3, "head-now");
-  const [r] = await scoreHistory([tune], join(root, "history"), join(root, "base"));
-  assert.equal(r.scores.length, 2);
-});
-
-test("history drops runs cached before the harness recorded a gating verdict", async () => {
-  const { tune } = gateCases();
-  const root = mkdtempSync(join(tmpdir(), "eval-history-"));
-  const put = (dir: string, n: number, gating?: { verdict: string; gates: string[] }) => {
-    mkdirSync(join(root, dir, tune.id), { recursive: true });
-    writeFileSync(
-      join(root, dir, tune.id, `run-${n}.json`),
-      JSON.stringify({ caseId: tune.id, headSha: "h", variant: "main-1111111", output: null, error: "x", costUsd: null, gating }),
-    );
-  };
-  put("base", 1, { verdict: "approve", gates: [] });
-  put("history", 1);
-  put("history", 2, { verdict: "approve", gates: [] });
-  const [r] = await scoreHistory([tune], join(root, "history"), join(root, "base"));
-  assert.equal(r.scores.length, 1);
 });
 
 test("every parked case has a reason, a valid case and an id the manifest no longer uses", () => {
