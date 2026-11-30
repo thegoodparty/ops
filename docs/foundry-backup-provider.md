@@ -986,9 +986,10 @@ So the re-own is **`/deploy-workbench/bifrost/`**, plus
 `deploy-workbench/preflight-governance.test.ts`,
 `deploy-workbench/bifrost-vk-mint.test.ts` and
 `deploy-workbench/bifrost-vk-janitor.test.ts`, placed after the owner-less
-lines. That is four patterns, and it covers the validator, both
-callers, the janitor's and mint's cores and handlers, the observed-state module
-and the two documents. It is a security-sensitive edit in the file that grants
+lines. That is seven patterns — a directory and six files — and it covers the
+validator, both callers, the janitor's and mint's cores and handlers, the
+observed-state module, the two documents, and the four tests that would notice a
+deleted call. It is a security-sensitive edit in the file that grants
 the bot its authority, which is why it is reviewed rather than appended to a
 refusal — and it means §2's claim that the override guard is "not an enforcement
 layer" is doing less work than it sounds: the guard *is* the enforcement, and
@@ -1195,9 +1196,8 @@ as a red apply rather than as a red suite. So the six places are:
    0 and the `Still unset (1)` / `Still unset (5)` counts at `:179` and `:189`
    change. Step 5's "npm test green" acceptance is unachievable until this file
    changes, which is why it is a place in the list rather than a footnote.
-   It should also gain the positive case from the item above: `--check` exits
-   non-zero when the Azure keys are absent, since that is the behaviour item 5
-   relies on.
+   It should also gain the case asserting `--check` exits non-zero when the Azure
+   keys are absent, since that is the behaviour item 5 relies on.
 
 `config.test.ts:326-345` then needs nothing: it requires every `env.NAME` in
 `config.json` to be one `fill-secrets.sh` declares or one the task definition
@@ -1568,8 +1568,8 @@ the one that makes Azure reachable.
    deployment names from the module, the `azure_key_config` classification,
    `GATEWAY_SECRET_KEYS`/`HUMAN_KEYS`/`collect_human`/`REQUIRED_KEYS`/the pinned
    literal (§7.2's six places), `UNMANAGED_PROVIDERS` plus the **override
-   validator refusal** from §2, the two test rewrites, and the **CODEOWNERS
-   re-own** from §7.1.
+   validator refusal** from §2 and its test, the two parity-test rewrites, the
+   new `collect_human` test, and the **CODEOWNERS re-own** from §7.1.
 
    That last one is not housekeeping, and it covers the **whole call chain**
    (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
@@ -1607,8 +1607,10 @@ the one that makes Azure reachable.
 
    **The sentinel is written from the PR branch, before the merge.** `--env-file`
    only accepts keys this PR adds to `HUMAN_KEYS`, and `missingSecretKeys` fails
-   the deploy that follows, so the order is: branch, run the dry-run check while
-   the secret is still in its pre-Azure state, write the sentinel, then merge.
+   the deploy that follows, so the order is: branch, write the sentinel, then merge.
+   The test that covers `collect_human` is automated (§9 step 5's acceptance) and
+   does not depend on this ordering, which is why it is not a manual
+   pre-merge step.
 
    **What "cannot serve an Azure request" then rests on** is two mechanisms, and
    neither is an assumption about credential parsing: the permit gate refuses the
@@ -1642,9 +1644,10 @@ the one that makes Azure reachable.
      already run.** An earlier draft called this untestable and specified a
      manual `--dry-run` instead; that was wrong.
      [`fill-secrets.test.ts`](../deploy-workbench/bifrost/fill-secrets.test.ts)
-     already runs the real script against a stub `aws` that passes the account
-     guard (`:134-139`) and serves the secrets from fixtures, and it already
-     drives `--dry-run` that way (`:201-213`). So the test is: run
+     already runs the real script against a stub `aws` that serves the secrets
+     from fixtures and satisfies the account guard
+     ([`fill-secrets.sh:134-139`](../deploy-workbench/bifrost/fill-secrets.sh)),
+     and it already drives `--dry-run` that way (`:201-213`). So the test is: run
      `--env-file <tmp> --dry-run` against a fixture `bifrost/gateway` without the
      three keys, assert the gateway pass reads all three and they appear on the
      would-write line (`:364`), and assert the oauth2-proxy pass does not offer
