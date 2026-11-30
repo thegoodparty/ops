@@ -1154,11 +1154,12 @@ as a red apply rather than as a red suite. So the five places are:
    scratch-secret invocation to use instead (§9 step 5).
 4. `ecs.test.ts:585-591`'s literal gains the three, or the suite fails on the
    pinned list.
-5. `REQUIRED_KEYS` (`:68-77`) gains the three if they must be present for a
-   *write* — the list is what decides whether an existing secret is missing a
-   key (`:407-420`), and the sentinel exists precisely so a placeholder can be
-   written and then replaced. Leaving them out means a secret that holds a
-   sentinel and is otherwise complete is reported as missing nothing.
+5. `REQUIRED_KEYS` (`:68-77`) gains the three. The list is what `--check` and
+   the required-keys sweep treat as mandatory (`:407-420`), so leaving them out
+   would let a secret that has never held an Azure key pass `--check` — and
+   `--check` is the thing somebody runs before a deploy. Add them and `--check`
+   exits non-zero until they are written, which is the correct direction: it is
+   the same failure `missingSecretKeys` gives at the apply, surfaced earlier.
 
 `config.test.ts:326-345` then needs nothing: it requires every `env.NAME` in
 `config.json` to be one `fill-secrets.sh` declares or one the task definition
@@ -1568,7 +1569,8 @@ the one that makes Azure reachable.
 
    **The sentinel is written from the PR branch, before the merge.** `--env-file`
    only accepts keys this PR adds to `HUMAN_KEYS`, and `missingSecretKeys` fails
-   the deploy that follows, so the order is: branch, run the script, then merge.
+   the deploy that follows, so the order is: branch, run the dry-run check while
+   the secret is still in its pre-Azure state, write the sentinel, then merge.
 
    **What "cannot serve an Azure request" then rests on** is two mechanisms, and
    neither is an assumption about credential parsing: the permit gate refuses the
@@ -1598,19 +1600,23 @@ the one that makes Azure reachable.
      `provider_configs` is byte-identical to before, the run log shows no Azure
      entry and no `changed`, and a key with an Azure override is now **refused by
      validation** rather than composed.
-   - **The `collect_human` check, which no test in the suite covers.** Run
-     `fill-secrets.sh --dry-run` in interactive mode and confirm the **gateway**
-     pass offers the three `AZURE_*` keys — the `collect_human` call at `:535`,
-     which is the only one that takes them (the oauth2-proxy call at `:556`
-     takes `OAUTH2_PROXY_CLIENT_ID` and `..._SECRET` only, so a check asserting
-     "both passes" could never pass). `--dry-run` prints the keys it *would*
-     write and writes nothing (`:363-367`), which is the only safe way to
-     exercise the hard-coded argument list: the script hard-codes both secret
-     names (`:46-47`), refuses to run outside the workbench account
-     (`:134-139`), and always runs both passes, so there is no scratch-secret
-     invocation and inventing one would test a modified script. The
-     `--env-file` path exercises `HUMAN_KEYS` and `read_env_file` only, so a
-     green suite does not prove this, and the failure mode is a red apply.
+   - **The `collect_human` check, which no test in the suite covers — and it has
+     to run *before* the sentinel is written.** `collect_human` prints
+     `already set, keeping` for a key present in the secret when `FORCE == 0`
+     (`:325-327`), so once the sentinel exists the check shows nothing. Run it
+     first: `fill-secrets.sh --dry-run` in interactive mode against the *existing*
+     secret, and confirm the **gateway** pass offers the three `AZURE_*` keys.
+     That is the `collect_human` call at `:535`, the only one that takes them —
+     the oauth2-proxy call at `:556` takes `OAUTH2_PROXY_CLIENT_ID` and
+     `..._SECRET` only, so a check asserting "both passes" could never pass.
+     `--dry-run` prints the keys it *would* write and writes nothing
+     (`:363-367`), which is the only safe way to exercise the hard-coded
+     argument list: the script hard-codes both secret names (`:46-47`), refuses
+     to run outside the workbench account (`:134-139`), and always runs both
+     passes, so there is no scratch-secret invocation and inventing one would
+     test a modified script. The `--env-file` path exercises `HUMAN_KEYS` and
+     `read_env_file` only, so a green suite does not prove this, and the failure
+     mode is a red apply — `--check` exits non-zero until the keys are written.
 
 6. **The Azure budget, before the credential.** An Azure budget with actual and
    forecast alerts, sized to the fallback's expected ceiling, and its alert
