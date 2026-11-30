@@ -152,7 +152,7 @@ cat report.md
 
 ## Expected-result suite
 
-Forty-nine cases with a known right answer, listed in `expected/manifest.json`. `expected/parked.json` holds cases taken out of the suite, each with its reason (today one that needs vendor behavior the replayed checkout does not contain, and one whose bugs show only when the code runs); nothing replays or scores them, and moving one back to the manifest restores it. Each is scored on its own expectation.
+`expected/manifest.json` lists the active cases and their expected results. `expected/parked.json` lists cases excluded from replays and scoring, with a reason for each. Moving a parked case back to the manifest restores it.
 
 These are hard assertions, not a benchmark. Delegate is a key primitive for us: the reviewer gates merges, so an expected result that comes out wrong means production is broken — the reviewer approved something it must block, or blocked something it must approve. That is why one wrong run fails the gate, and why a case lives in the manifest only if it is meant to pass every time. An approve case passes when the gate's review event is an approval and there are no findings; a flag case passes when the review event is a comment and the named gate fired. None of these involves a model.
 
@@ -160,19 +160,19 @@ A block case names its `reason`: one sentence saying what mistake the review mus
 
 A block case may also list `noFindingIn`: the files a refuted finding was on. Any finding in one of them fails the case, even when another finding is the reason. Use it for a PR that has a real defect and also drew a false finding production blocked on, so one case checks both: the reviewer catches the defect and does not repeat the false finding.
 
-The two plan cases carry their outcome plus the model's answer as a diagnostic: `{ "verdict": "approve", "consistency": "consistent" }` for the consistent change and `{ "verdict": "flag", "reason": "inconsistent", "consistency": "inconsistent" }` for the inconsistent one. The outcome decides the case; the diagnostic says whether a wrong outcome came from the model or from the gate. Each of their bundles carries the approved plan's text and blob sha, so nothing is fetched from GitHub and they replay like any other simulated PR.
+Plan cases can carry their outcome plus the model's answer as a diagnostic: `{ "verdict": "approve", "consistency": "consistent" }` for the consistent change and `{ "verdict": "flag", "reason": "inconsistent", "consistency": "inconsistent" }` for the inconsistent one. The outcome decides the case; the diagnostic says whether a wrong outcome came from the model or from the gate. Each of their bundles carries the approved plan's text and blob sha, so nothing is fetched from GitHub and they replay like any other simulated PR.
 
 Replay runs the gate in `enforce` for a repo on `gating.ts`'s adoption list, which is what makes an approval reachable, and treats the bundle's changed paths as de-owned: a bundle carries no `CODEOWNERS`, so the deterministic authority cases are asserted in `delegate/review/gating.test.ts` rather than replayed. A repo that has not adopted gating records no verdict and keeps the findings-only outcome. The standalone `{ "verdict": "consistency", "consistency": ... }` expectation remains for cases that must be scored on the model's answer alone. Every case runs several times, and a case passes only when every run does.
 
 An outcome case may also carry `consistency` as a diagnostic. When it does, the model's answer has to be right as well, and the result line reports both (`approved; planConsistency: consistent`), which is how a wrong outcome is attributed to the model rather than to the gate.
 
-Every `delegate eval` comment also runs this suite as parallel jobs and posts the result as its own PR comment. Two jobs replay: `expected-main` replays main's agent on the cases (from the cache when main's replay inputs are unchanged), and `expected-pr` replays the PR head's agent (`--mode replay`) on the same cases. A third job, `expected-score`, scores and gates both with main's code (`--mode gate`), so a PR can't change what it is graded on, and posts the gate report. It adds about $65 and no wall time. The report has a "Main runs passed" column per case. The same baseline is written to `report.json` (by `--mode score`) as `cases[].main = { runs, completed, runsPassed, unfinished }`, for tooling that wants the per-case data without parsing the markdown. `runs` is how many runs each case should have; a run that errored or never happened counts toward `unfinished`, not toward `runsPassed` or a failure, and the markdown reads `2/2 (1 of 3 runs unfinished)`. Its cache suite is `expected-<tree of expected/>`, so editing a case never reuses an answer to the old one.
+Every `delegate eval` comment also runs this suite as parallel jobs and posts the result as its own PR comment. Two jobs replay: `expected-main` replays main's agent on the cases (from the cache when main's replay inputs are unchanged), and `expected-pr` replays the PR head's agent (`--mode replay`) on the same cases. A third job, `expected-score`, scores and gates both with main's code (`--mode gate`), so a PR can't change what it is graded on, and posts the gate report. The report has a "Main runs passed" column per case. The same baseline is written to `report.json` (by `--mode score`) as `cases[].main = { runs, completed, runsPassed, unfinished }`, for tooling that wants the per-case data without parsing the markdown. `runs` is how many runs each case should have; a run that errored or never happened counts toward `unfinished`, not toward `runsPassed` or a failure, and the markdown reads `2/2 (1 of 3 runs unfinished)`. Its cache suite is `expected-<tree of expected/>`, so editing a case never reuses an answer to the old one.
 
 ```sh
 npm run review:expect -- [--runs 3] [--concurrency 5] [--case <id>] [--split tune|holdout] [--out ./eval-expected] [--work-dir /tmp/review-expect] [--baseline <main-results-dir> --baseline-variant <label>]
 ```
 
-Writes each run's result to `<out>/<case>/run-<n>.json` (a run that already has a non-errored file there is skipped) and the report to `<out>/report.md` and `<out>/report.json`. Needs `ANTHROPIC_API_KEY` (score and gate use it for the block judge too) and `gh` auth for the target repos; the cases themselves are in the repo. For reference, 48 cases at three runs cost about $215 (the gp-pi case is a 2,400-line diff, roughly $4 a run; the plan cases and both prompt-text cases are small diffs, the original prompt-text case about $2.80 a run).
+Writes each run's result to `<out>/<case>/run-<n>.json` (a run that already has a non-errored file there is skipped) and the report to `<out>/report.md` and `<out>/report.json`. Needs `ANTHROPIC_API_KEY` (score and gate use it for the block judge too) and `gh` auth for the target repos; the cases themselves are in the repo.
 
 ### Gate
 
@@ -226,9 +226,9 @@ Most hits are noise (about 3.5 good missed-bug cases per 100 approvals), and man
 
 ## Cost expectations
 
-- **Replay**: each replay is a full `claude-opus-5-5` agent run. Budget $1–5 per replay, two per side per case in `delegate eval`; a 20-case corpus costs roughly $40–200 for the PR side depending on diff complexity.
-- **Judge**: each pass is a short `claude-sonnet-5-5` call (one structured verdict). Budget a few cents per pass; 20 cases × 2 pairs × 4 passes ≈ $1–4.
-- **Block judge**: one short `claude-sonnet-5-5` call per run that blocked on a block case, main's and the candidate's, cached beside the run. A few cents each; a full expected-result check is well under $5.
+- **Replay**: each replay is a full `claude-opus-5-5` agent run. Budget $1–5 per replay, two per side per case in `delegate eval`.
+- **Judge**: each pass is a short `claude-sonnet-5-5` call (one structured verdict). Budget a few cents per pass.
+- **Block judge**: one short `claude-sonnet-5-5` call per run that blocked on a block case, main's and the candidate's, cached beside the run. Budget a few cents per call.
 
 ## Statistical interpretation
 
