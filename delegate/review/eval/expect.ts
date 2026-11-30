@@ -465,7 +465,7 @@ export const renderExpectReport = (
   // With a gate, a case passes only when the gate says so: every run present,
   // and every one of them right.
   const casePasses = gate
-    ? gate.cases.filter((c) => c.outcome === "pass").length
+    ? gate.cases.filter((c) => c.split === "tune" && c.outcome === "pass").length
     : reports.filter((r) => r.scores.length > 0 && r.scores.every((s) => s.pass)).length;
   const money = (costs: (number | null)[]) => {
     const known = costs.filter((c): c is number => c !== null);

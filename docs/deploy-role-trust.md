@@ -65,11 +65,6 @@ two. None is consolidated yet; each is its own change.
 - `github-actions-delegate-eval-cache-push`: ops
   `delegate-eval-cache-push.yml`.
 
-`github-actions-delegate-eval-ledger` was in this list and is gone: its only
-workflow, `delegate-eval-ledger.yml`, was removed with the dispatched eval
-(`delegate-eval-run.yml`) it recorded spend for, and nothing assumes the role
-now. The `eval-cache/ledger/` objects it wrote stay in S3, unread.
-
 ### Folding omni's E2E, judge and ECR Public login roles
 
 omni also assumed two roles this repo does not define, `web-app-e2e-tests`

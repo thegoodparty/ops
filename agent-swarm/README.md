@@ -338,43 +338,9 @@ A merge that changes `global-setup-script.sh` restarts the agents on deploy
 (see "Swarm state this repo owns"). Check from a worker: `gh-app-token >/dev/null`
 prints no note, and `gh api repos/thegoodparty/ops --jq .full_name` works.
 
-### Hill-climb permissions
+### Hill-climbing
 
-The swarm does not run the hill-climb any more. `delegate-eval-run.yml` is
-gone, and so is the ledger that capped its per-run spend, so there is nothing
-for it to dispatch and nothing for `actions: write` to be used for on that
-path. The climb is `npm run -s review:arms` in a checkout with credentials;
-see [`docs/hill-climbing.md`](../docs/hill-climbing.md).
-
-What still holds, and is worth keeping in mind if that changes:
-
-- Merging needs a human. Nothing guards which files a candidate touches except
-  `.github/CODEOWNERS`: its `*` default gives every path, `delegate/` included,
-  to `@thegoodparty/gp-contrib`. The `main` ruleset requires a code-owner
-  review, and its only bypass actor is an organization admin. An App can't be a
-  code owner, so neither `delegate-gp` nor `delegate-reviewer` can approve one
-  of these PRs in a human's place. Never add either App as a bypass actor or
-  move `delegate/` to the CODEOWNERS opt-out list.
-- The swarm can't run the eval. `DELEGATE_EVAL_APP_PRIVATE_KEY` is an Actions
-  secret on ops, outside the `DELEGATE_SWARM` keys, and Actions secrets can't
-  be read back through the API. The eval roles trust only GitHub's OIDC
-  provider, so the host role can't assume them. Giving the swarm local
-  credentials for `review:arms` would be a separate decision: it spends real
-  money with nothing enforcing a cap, so it is not a change this repo makes
-  quietly.
-
-`delegate-gp` still holds `actions: write` and `workflows: write` on its
-installation, which predates the climb and was never only about it. The claim
-that the climb needed `actions: write` to dispatch and download is retired with
-the workflow. Revoking either grant is a GitHub-side action, not a repo edit.
-
-### Hill-climb runs
-
-There are no swarm-run climbs. The installed `hill-climb` skill in the swarm
-still names the removed workflow, because the swarm's copy of a skill lives in
-its own database and a repo change cannot update it. Treat that copy as stale:
-if the swarm is asked to climb, it will try to dispatch a workflow that no
-longer exists. Updating or removing it is a Slack-side action on the swarm.
+Run hill-climbs locally with `npm run -s review:arms` in a checkout with credentials. See [Hill-climbing the delegate reviewer](../docs/hill-climbing.md).
 
 ## What lives in this repo and what lives in the swarm
 

@@ -11,9 +11,7 @@ smallest change). You never measure by opinion, and you never grade your own wor
 
 There is one way to measure: **`review:arms` on this machine**, for any change to the reviewer,
 prompt text or structure. It needs local credentials — `ANTHROPIC_API_KEY` or a Claude Code login,
-and `gh` auth. The cases are bundles in the repo, so nothing else is needed. The dispatched
-`delegate-eval-run.yml` workflow no longer exists, so there is no remote loop and no workflow to
-dispatch.
+and `gh` auth. The cases are bundles in the repo, so nothing else is needed.
 
 ## Load the target config first
 

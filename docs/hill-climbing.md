@@ -4,15 +4,9 @@ How to make the delegate PR reviewer better, one measured prompt change at a tim
 
 The mechanics live elsewhere: the eval and gate in [`delegate/review/eval/README.md`](../delegate/review/eval/README.md), the loop in [`.claude/skills/hill-climb/SKILL.md`](../.claude/skills/hill-climb/SKILL.md). A copy for non-GitHub readers is in ClickUp under [Eng Docs, Agent Eval Strategy](https://app.clickup.com/90132012119/docs/2ky4jq2q-20493/2ky4jq2q-206513); edit here first. This page is the how-to.
 
-## It runs locally now
+## Run locally
 
-The climb is `npm run -s review:arms` against worktrees, on a machine with credentials. There is no remote way to run it any more: `delegate-eval-run.yml`, the dispatched workflow with a per-run budget, has been removed, and so has its ledger. A climb needs `ANTHROPIC_API_KEY` (or a Claude Code login) and `gh` auth; every case is a bundle in this repo, so nothing else.
-
-What that means in practice:
-
-- **The Delegate swarm cannot climb.** It has no local credentials and no way to run replays itself, and the workflow it used to dispatch is gone. A Slack request for a climb is answered by a person running it in a checkout, or not at all. Adding credentials to the swarm to change that is a separate decision, not something this repo does quietly.
-- **The swarm's installed `hill-climb` skill is stale.** Its copy lives in the swarm's own database, not in this repo, so this change cannot update it and cannot remove the dispatch commands it names. If the swarm is asked to climb, it will try to dispatch a workflow that no longer exists. Treat any dispatch instruction from the installed skill as dead: the workflow to dispatch is gone. Updating or removing that installed copy is a Slack-side action on the swarm, recorded in [`agent-swarm/README.md`](../agent-swarm/README.md).
-- **The budget is a person's judgment.** Nothing enforces a cap now. `review:arms` prints the total spend of every round under its `--out`, so watch that and stop.
+Run `npm run -s review:arms` against local worktrees. You need `ANTHROPIC_API_KEY` (or a Claude Code login) and `gh` auth. Set a budget before starting and use the spend totals in `--out` to stay within it.
 
 ## When to climb
 

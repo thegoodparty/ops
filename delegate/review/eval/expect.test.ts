@@ -773,6 +773,15 @@ test("gate report shows main beside every tune case and holdout only as an aggre
   assert.doesNotMatch(md, new RegExp(holdout.tests.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
 
+test("gate report counts passing holdouts only in the holdout total", () => {
+  const { tune, holdout } = gateCases();
+  const reports = [tune, holdout].map((c) => mkReport(c, runsOf(true, true, true)));
+  const base = mkBase(reports);
+  const md = renderExpectReport(reports, "v", base, computeGate(reports, base));
+  assert.match(md, /1\/1 tune cases passed/);
+  assert.match(md, /Holdout: passed 1 of 1, failing: 0\./);
+});
+
 test("gate report flags cost over the limit", () => {
   const { tune } = gateCases();
   const base = mkBase([mkReport(tune, runsOf(true, true, true), 1)]);
