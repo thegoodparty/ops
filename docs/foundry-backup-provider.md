@@ -971,22 +971,35 @@ A bot-approved PR that made the janitor's core append an `azure` entry, or ignor
 the validator's result, would touch no listed file and would need no override
 entry at all — and the janitor would write Azure into every key.
 
-**And four tests sit outside that directory**, which is the last gap and the one
-a directory scope alone leaves. The two that actually pin the guard are at
-`deploy-workbench/` root:
-[`governance-parameters.test.ts:592`](../deploy-workbench/governance-parameters.test.ts)
-asserts `checkGovernanceOverrides` on a malformed document, and
-[`preflight-governance.test.ts`](../deploy-workbench/preflight-governance.test.ts)
-drives it through the preflight. The other two are
+**No test pins the call, and that is a finding rather than a footnote.** An
+earlier draft said two tests "pin the guard"; they do not, and a reviewer was
+right to check. Every existing test calls `checkGovernanceOverrides` **directly**
+(`governance-parameters.test.ts:592`, `:735`;
+`preflight-governance.test.ts:301`), and nothing calls
+`createBifrostGovernanceParameters` or runs the preflight script end to end — so
+every call site could be deleted and the suite would stay green. That is exactly
+the bot-approved bypass the re-own exists to prevent, which means **step 5 adds
+two tests, not just ownership**:
+
+- `createBifrostGovernanceParameters` with a bad overrides document throws —
+  pinning `governance-parameters.ts:151`.
+- the preflight script on a bad document exits non-zero — pinning
+  `scripts/preflight-governance.ts:84`, `:127`, `:332`, `:348`.
+
+With those, the ownership below is backed by something; without them it is a
+permission over files that no longer prove anything.
+
+**And four tests sit outside the `bifrost/` directory**, which is a directory
+scope's last gap: `governance-parameters.test.ts` and
+`preflight-governance.test.ts` at `deploy-workbench/` root, where the two new
+call-site tests above belong; plus
 [`bifrost-vk-mint.test.ts`](../deploy-workbench/bifrost-vk-mint.test.ts) and
 [`bifrost-vk-janitor.test.ts`](../deploy-workbench/bifrost-vk-janitor.test.ts),
-and the honest reason to own them is weaker than an earlier draft claimed:
-**neither references `checkGovernanceOverrides`.** They are worth owning because
-they assert on `governance-parameters.ts`'s published resources
+owned for a weaker and different reason — **neither references
+`checkGovernanceOverrides`.** They are worth owning because they assert on
+`governance-parameters.ts`'s published resources
 ([`bifrost-vk-mint.test.ts:190-194`](../deploy-workbench/bifrost-vk-mint.test.ts)),
-so they are where a change to *what the parameters contain* would land — not
-because they would catch a deleted call. The call-pinning test is
-`governance-parameters.test.ts`, singular.
+so they are where a change to *what the parameters contain* would land.
 
 So the re-own is **`/deploy-workbench/bifrost/`**, plus
 `deploy-workbench/governance-parameters.ts`,
@@ -997,8 +1010,9 @@ So the re-own is **`/deploy-workbench/bifrost/`**, plus
 `deploy-workbench/bifrost-vk-janitor.test.ts`, placed after the owner-less
 lines. That is seven patterns — a directory and six files — and it covers the
 validator, both callers, the janitor's and mint's cores and handlers, the
-observed-state module, the two documents, and the four tests: the two that pin
-the call, and the two that assert on what the parameters publish. It is a security-sensitive edit in the file that grants
+observed-state module, the two documents, and the four tests — two of which
+gain the new call-site cases, and two of which assert on what the parameters
+publish. It is a security-sensitive edit in the file that grants
 the bot its authority, which is why it is reviewed rather than appended to a
 refusal — and it means §2's claim that the override guard is "not an enforcement
 layer" is doing less work than it sounds: the guard *is* the enforcement, and
@@ -1665,6 +1679,24 @@ the one that makes Azure reachable.
      would-write line (`:364`), and assert the oauth2-proxy pass does not offer
      them. No live account, no TTY, and — unlike the manual check — no dependence
      on whether the sentinel has been written yet.
+   - **A pre-merge boot of the candidate config, and this is a correction.** The
+     "boots healthy with the sentinel" check above happens *after* the merge, and
+     nothing before it runs the pinned image against the candidate file. Run the
+     gateway image locally against the new `config.json` with the sentinel in
+     place, and confirm it starts, lists the provider and refuses an Azure
+     request — the same assertions, before they can cost an outage.
+
+   **Rollback, and why the obvious one does not work.** Step 5 rewrites
+   `/bifrost/config` **in place** before the new task definition is registered,
+   and `secrets[].valueFrom` names an ARN that does not change when the value
+   does (`ecs.ts:864-871`). So the ECS circuit breaker
+   (`minimumHealthyPercent: 0`, `ecs.ts:168`) rolling back to the previous
+   *task definition* boots the **same, new** config — the container it starts
+   reads whatever the parameter holds now. A failed boot is therefore not
+   self-healing, and recovery is a git revert plus a full apply during an
+   outage. That is the argument for the pre-merge boot above: it is the only
+   place this step can fail without taking the gateway down. An earlier draft had
+   no rollback entry here at all.
 
 6. **The Azure budget, before the credential.** An Azure budget with actual and
    forecast alerts, sized to the fallback's expected ceiling, and its alert
