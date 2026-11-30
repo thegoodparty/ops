@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { GATING_FLAG_REASON, isGatedRepo, type GatingFlag } from "../gating";
@@ -8,9 +8,8 @@ import { BundleSchema } from "../schema";
 import type { Bundle, Finding, ReviewRecord } from "../schema";
 import { BlockJudgmentSchema, defaultBlockJudge } from "./block-judge";
 import type { BlockJudge, BlockJudgment } from "./block-judge";
-import { isCacheable } from "./cache";
-import { replayCase } from "./replay";
 import type { CheckoutFn, Result } from "./replay";
+import { runReplaySuite } from "./suite";
 
 // A small set of cases with a known right answer, scored on the outcome
 // alone. The pairwise suite asks "better or worse than main"; this one asks
@@ -82,9 +81,6 @@ const ExpectedCaseSchema = z.strictObject({
   split: SplitSchema,
   source: SourceSchema,
   kind: KindSchema,
-  // Why main's own result on this case is noise, not a bar. Set, the gate
-  // still scores and reports it but never counts it as a regression.
-  flakyOnMain: z.string().min(1).optional(),
 });
 export type ExpectedCase = z.infer<typeof ExpectedCaseSchema>;
 
@@ -172,7 +168,7 @@ export const ensureInMirror = (mirrorDir: string, repo: string, shas: string[]):
   return mirror;
 };
 
-const checkoutFor = (synthetic: Set<string>, mirrorDir?: string): CheckoutFn => (bundle, repoDir) => {
+export const checkoutFor = (synthetic: Set<string>, mirrorDir?: string): CheckoutFn => (bundle, repoDir) => {
   const git = (args: string[], timeout = 120_000) =>
     execFileSync("git", args, { cwd: repoDir, stdio: "pipe", timeout });
   rmSync(repoDir, { recursive: true, force: true });
@@ -200,9 +196,9 @@ const checkoutFor = (synthetic: Set<string>, mirrorDir?: string): CheckoutFn => 
   }
 };
 
-// replayCase only reads runId and bundle, so a case needs no more than that.
-// runId is set to the case id so results are named after the case.
-const loadRecord = (c: ExpectedCase, manifestPath: string): ReviewRecord => {
+// A replay reads only runId and bundle, so a case needs no more. runId is the
+// case id, so results are named after the case.
+export const loadRecord = (c: ExpectedCase, manifestPath: string): ReviewRecord => {
   const bundle = readBundleFile(manifestPath, c.bundle);
   return { runId: c.id, bundle } as ReviewRecord;
 };
@@ -353,30 +349,28 @@ export type Split = z.infer<typeof SplitSchema>;
 export interface GateCase {
   id: string;
   split: Split;
+  // Main's own record, context only: it says whether a candidate failure is a
+  // regression or breakage that predates this change.
   mainPassed: number;
   mainCompleted: number;
-  // Main's runs of the same reviewer from earlier checks.
-  earlierPassed: number;
-  earlierCompleted: number;
-  // Passed on some main runs and failed on others: main's own flake.
-  flaky: boolean;
   candPassed: number;
   candRuns: number;
-  // `not-held` is a case main did not pass 3/3, so there is nothing to regress.
-  outcome: "pass" | "rerun" | "regression" | "not-held";
+  // Every case is asserted on its own. `regression` is one main passed on every
+  // run that the candidate did not; `failing` is one main also fails, so the
+  // breakage predates this change. Both fail the gate: a case with a known
+  // right answer passing is what says production is not broken.
+  outcome: "pass" | "regression" | "failing";
 }
 
 export interface Gate {
   regressions: string[];
-  // Ids to replay `runs` more times and gate again. Empty once `final`.
-  rerun: string[];
-  targetsMissed: string[];
+  // Cases already failing on main. Reported apart from regressions so a reader
+  // can tell new breakage from old, and both fail the gate.
+  failing: string[];
   // Candidate average cost per run over main's; null when either is unknown.
   costRatio: number | null;
   costOver: boolean;
   pass: boolean;
-  // Completed main runs, here and earlier, a case needs before it can regress.
-  minMainRuns: number;
   cases: GateCase[];
 }
 
@@ -385,130 +379,48 @@ const avgCost = (reports: CaseReport[]): number | null => {
   return known.length === 0 ? null : known.reduce((a, b) => a + b, 0) / known.length;
 };
 
-// Whether main's record on a case is a bar: at least `runs` completed runs in
-// this baseline, every one of them and of `earlier` passed, and `minMainRuns`
-// completed in all. A case main passes 9 times in 10 still passes 3 runs in a
-// row about 73% of the time, so 3/3 alone is often luck.
-const mainHolds = (c: ExpectedCase, main: { runsPassed: number; completed: number }, earlier: RunScore[], runs: number, minMainRuns: number): boolean =>
-  !c.flakyOnMain &&
-  main.completed >= runs &&
-  main.runsPassed === main.completed &&
-  earlier.every((s) => s.pass) &&
-  main.completed + earlier.length >= minMainRuns;
-
-const earlierRuns = (history: CaseReport[], id: string): RunScore[] =>
-  (history.find((h) => h.c.id === id)?.scores ?? []).filter((s) => !s.errored);
-
-// Cases main passed on every run so far whose record is still shorter than
-// `minMainRuns`: replaying main `runs` more times on these is what lets the
-// gate hold them. A case main failed once is already not held, so it is left out.
-export const mainRunsShort = (baseline: Baseline, history: CaseReport[], minMainRuns: number): string[] =>
-  baseline.reports
-    .filter((r) => {
-      const main = baselineCounts(baseline, r);
-      const earlier = earlierRuns(history, r.c.id);
-      return (
-        main.completed + earlier.length < minMainRuns &&
-        mainHolds(r.c, main, earlier, baseline.runs, 0)
-      );
-    })
-    .map((r) => r.c.id);
-
-// Main's baseline as the workflow sees it on disk, after both of its replay
-// passes. A run with no result file is a gap a re-dispatch can still replay.
-// A run that still errored, or a review that came back "failed", is never
-// cached: it recurs on every dispatch, and the gate already refuses to hold a
-// case main did not complete on every run, so it is not a gap.
-export interface BaselineGaps {
-  total: number;
-  missing: number;
-  errored: number;
-  gaveUp: number;
-}
-
-export const baselineGaps = (cases: ExpectedCase[], dir: string, runs: number): BaselineGaps => {
-  const gaps: BaselineGaps = { total: cases.length * runs, missing: 0, errored: 0, gaveUp: 0 };
-  for (const c of cases) {
-    for (let n = 1; n <= runs; n++) {
-      let r: Result;
-      try {
-        r = JSON.parse(readFileSync(join(dir, c.id, `run-${n}.json`), "utf-8")) as Result;
-      } catch {
-        gaps.missing++;
-        continue;
-      }
-      if (!r.error && r.output?.status === "failed") gaps.gaveUp++;
-      else if (!isCacheable(r)) gaps.errored++;
-    }
-  }
-  return gaps;
-};
-
-// A case main passes on every run, over at least `minMainRuns` runs, must not
-// regress. One that drops below 3/3 gets `runs` more runs and has to reach
-// 2*runs-1 of 2*runs, so a single unlucky run is not a regression. A case
-// marked `flakyOnMain` cannot regress, and neither can one that main failed on
-// any run, here or in `history` (main's earlier runs of the same reviewer). A
-// run that errored is a failed run, and with `final` a rerun that never
-// happened is a failed rerun, so infra noise cannot pass as an improvement.
-// Each target must pass every run.
-export const computeGate = (
-  reports: CaseReport[],
-  baseline: Baseline,
-  targets: string[],
-  final: boolean,
-  history: CaseReport[] = [],
-  minMainRuns: number = baseline.runs,
-): Gate => {
+// Every case is a hard assertion. An expected-result case has one known right
+// answer, so one run that gets it wrong, errors, or never happened fails the
+// gate whatever main does with the same case: main's own failures are context
+// for the reader, not a waiver. A run that errored scores as a failure, and a
+// run that never happened leaves `candRuns` short of `runs`, so neither can
+// pass by omission.
+export const computeGate = (reports: CaseReport[], baseline: Baseline): Gate => {
   const runs = baseline.runs;
-  const counts = reports.map((r) => baselineCounts(baseline, baseline.reports.find((b) => b.c.id === r.c.id)));
-  if (counts.every((c) => c.completed === 0)) {
-    throw new Error("main's baseline has no completed runs, so there is nothing to gate against");
+  if (baseline.reports.every((r) => r.scores.length === 0)) {
+    throw new Error("main's baseline has no runs at all, so there is nothing to score against; check --base");
   }
-  const cases = reports.map((r, i): GateCase => {
-    const main = counts[i];
-    const earlier = earlierRuns(history, r.c.id);
-    const earlierPassed = earlier.filter((s) => s.pass).length;
-    const passed = main.runsPassed + earlierPassed;
-    const completed = main.completed + earlier.length;
+  const cases = reports.map((r): GateCase => {
+    const main = baselineCounts(baseline, baseline.reports.find((b) => b.c.id === r.c.id));
     const candPassed = r.scores.filter((s) => s.pass).length;
     const candRuns = r.scores.length;
-    let outcome: GateCase["outcome"];
-    if (!mainHolds(r.c, main, earlier, runs, minMainRuns)) outcome = "not-held";
-    else if (candRuns > runs) outcome = candPassed >= 2 * runs - 1 ? "pass" : "regression";
-    else if (candPassed >= runs) outcome = "pass";
-    else outcome = final ? "regression" : "rerun";
+    // Both sides must pass every run they have, and have all `runs` of them: a
+    // stale extra run slot cannot excuse a failing one, and a run that never
+    // happened is not a pass.
+    const passed = candRuns === runs && candPassed === candRuns;
+    const mainPassed = main.completed >= runs && main.runsPassed === main.completed;
     return {
       id: r.c.id,
       split: r.c.split,
       mainPassed: main.runsPassed,
       mainCompleted: main.completed,
-      earlierPassed,
-      earlierCompleted: earlier.length,
-      flaky: Boolean(r.c.flakyOnMain) || (passed > 0 && passed < completed),
       candPassed,
       candRuns,
-      outcome,
+      outcome: passed ? "pass" : mainPassed ? "regression" : "failing",
     };
   });
   const idsWith = (o: GateCase["outcome"]) => cases.filter((c) => c.outcome === o).map((c) => c.id);
   const regressions = idsWith("regression");
-  const rerun = idsWith("rerun");
-  const targetsMissed = targets.filter((id) => {
-    const c = cases.find((x) => x.id === id);
-    return !c || c.candRuns < runs || c.candPassed !== c.candRuns;
-  });
+  const failing = idsWith("failing");
   const cand = avgCost(reports);
   const main = avgCost(baseline.reports);
   const costRatio = cand === null || main === null || main === 0 ? null : cand / main;
   return {
     regressions,
-    rerun,
-    targetsMissed,
+    failing,
     costRatio,
     costOver: costRatio !== null && costRatio > COST_LIMIT,
-    pass: regressions.length === 0 && rerun.length === 0 && targetsMissed.length === 0,
-    minMainRuns,
+    pass: regressions.length === 0 && failing.length === 0,
     cases,
   };
 };
@@ -537,9 +449,8 @@ export const renderExpectJson = (reports: CaseReport[], variant: string, baselin
 
 const OUTCOME_TEXT: Record<GateCase["outcome"], string> = {
   pass: "pass",
-  rerun: "needs 3 more runs",
   regression: "regression",
-  "not-held": "main does not pass this every run, or has too few runs",
+  failing: "failing on main too",
 };
 
 // With a gate, holdout cases appear only as an aggregate: no ids, expectations
@@ -551,20 +462,34 @@ export const renderExpectReport = (
   gate?: Gate,
 ): string => {
   const reports = gate ? allReports.filter((r) => r.c.split === "tune") : allReports;
-  const casePasses = reports.filter((r) => r.scores.length > 0 && r.scores.every((s) => s.pass)).length;
+  // With a gate, a case passes only when the gate says so: every run present,
+  // and every one of them right.
+  const casePasses = gate
+    ? gate.cases.filter((c) => c.split === "tune" && c.outcome === "pass").length
+    : reports.filter((r) => r.scores.length > 0 && r.scores.every((s) => s.pass)).length;
   const money = (costs: (number | null)[]) => {
     const known = costs.filter((c): c is number => c !== null);
     return known.length === 0 ? "n/a" : `$${(known.reduce((a, b) => a + b, 0) / known.length).toFixed(2)}`;
   };
   const holdout = gate?.cases.filter((c) => c.split === "holdout") ?? [];
+  // Only tune ids are named. The holdout line above reports by count alone, so
+  // posting this report cannot reveal which holdout cases fail.
+  const tuneIds = (o: GateCase["outcome"]) =>
+    (gate?.cases ?? []).filter((c) => c.split === "tune" && c.outcome === o).map((c) => c.id);
   const gateLines = gate
     ? [
-        `**Gate: ${gate.pass ? "pass" : gate.rerun.length > 0 ? "pending reruns" : "fail"}** on \`${variant}\`. No case main passes on every run, here and in earlier runs of the same reviewer, may regress${gate.minMainRuns > (baseline?.runs ?? gate.minMainRuns) ? ` once main has ${gate.minMainRuns} runs of it` : ""}; one that drops gets 3 more runs and needs 5 of 6.`,
+        `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`. Every case is asserted: the candidate must pass each of its runs, and a run that failed, errored or never ran fails the gate. Main's runs are context, not a waiver.`,
         "",
-        `Holdout: passed ${holdout.filter((c) => c.candRuns > 0 && c.candPassed === c.candRuns).length} of ${holdout.length}, regressions: ${holdout.filter((c) => c.outcome === "regression").length}.`,
+        `Holdout: passed ${holdout.filter((c) => c.outcome === "pass").length} of ${holdout.length}, failing: ${holdout.filter((c) => c.outcome !== "pass").length}.`,
         "",
-        ...(gate.targetsMissed.length > 0
-          ? [`Targets below 3/3: ${gate.targetsMissed.map((id) => `\`${id}\``).join(", ")}.`, ""]
+        ...(tuneIds("regression").length > 0
+          ? [`Regressions, cases main passes: ${tuneIds("regression").map((id) => `\`${id}\``).join(", ")}.`, ""]
+          : []),
+        ...(tuneIds("failing").length > 0
+          ? [
+              `Already failing on main: ${tuneIds("failing").map((id) => `\`${id}\``).join(", ")}. These count as failures too, so this check is red until main and the candidate both pass them.`,
+              "",
+            ]
           : []),
         gate.costRatio === null
           ? "Cost vs main: n/a."
@@ -578,9 +503,8 @@ export const renderExpectReport = (
         "| --- | --- | --- | --- | --- | --- |",
         ...reports.map((r) => {
           const g = gate.cases.find((c) => c.id === r.c.id)!;
-          const now = describeBaseline(baseline, baseline.reports.find((b) => b.c.id === r.c.id));
-          const main = g.earlierCompleted > 0 ? `${now}, earlier ${g.earlierPassed}/${g.earlierCompleted}` : now;
-          return `| ${r.c.id} | ${describeExpect(r.c.expect)} | ${g.candPassed}/${g.candRuns} | ${main}${g.flaky ? " (flaky)" : ""} | ${OUTCOME_TEXT[g.outcome]} | ${money(r.costs)} |`;
+          const main = describeBaseline(baseline, baseline.reports.find((b) => b.c.id === r.c.id));
+          return `| ${r.c.id} | ${describeExpect(r.c.expect)} | ${g.candPassed}/${g.candRuns} | ${main} | ${OUTCOME_TEXT[g.outcome]} | ${money(r.costs)} |`;
         }),
       ]
     : [
@@ -627,7 +551,7 @@ const parseFlags = (args: string[]): Record<string, string> => {
 };
 
 // A block case's judgment is cached next to its run, keyed by the reason and
-// the findings, so score, gate, arms and reruns ask the judge once per run.
+// the findings, so score, gate and arms ask the judge once per run.
 const judgeRun = async (c: ExpectedCase, file: string, r: Result, judge: BlockJudge): Promise<BlockJudgment | undefined> => {
   const findings = blockingFindings(r);
   if (c.expect.verdict !== "block" || !findings) return undefined;
@@ -667,41 +591,14 @@ const scoreRuns = async (
   }));
 };
 
-const runFiles = (dir: string): { file: string; r: Result }[] =>
-  existsSync(dir)
-    ? readdirSync(dir)
-        .filter((f) => /^run-\d+\.json$/.test(f))
-        .sort()
-        .map((f) => ({ file: join(dir, f), r: JSON.parse(readFileSync(join(dir, f), "utf-8")) as Result }))
-    : [];
-
-// Scores whatever run-<n>.json files a replay left under <out>/<case>/. A case
-// with no results fails, so a replay that skipped or dropped a case can't
-// pass by omission.
-export const scoreDir = (cases: ExpectedCase[], out: string, judge: BlockJudge = defaultBlockJudge()): Promise<CaseReport[]> =>
-  scoreRuns(cases, (c) => runFiles(join(out, c.id)), judge);
-
-// Main's earlier runs of the same reviewer, kept only for the PR head the
-// baseline replayed: the history spans every version of the case list, and an
-// earlier answer to an edited case says nothing about this one. A run cached
-// before the harness recorded a gating verdict would score as a miss, so it is
-// dropped wherever the baseline has one.
-export const scoreHistory = (
-  cases: ExpectedCase[],
-  dir: string,
-  base: string,
-  judge: BlockJudge = defaultBlockJudge(),
-): Promise<CaseReport[]> =>
-  scoreRuns(
-    cases,
-    (c) => {
-      const baseRuns = runFiles(join(base, c.id)).map(({ r }) => r);
-      const heads = new Set(baseRuns.map((r) => r.headSha));
-      const gated = baseRuns.some((r) => r.gating !== undefined);
-      return runFiles(join(dir, c.id)).filter(({ r }) => heads.has(r.headSha) && (!gated || r.gating !== undefined));
-    },
-    judge,
-  );
+// Only numbered slots in this run count. An old extra result must not fill a
+// missing slot or make an otherwise complete case fail.
+export const scoreDir = (
+  cases: ExpectedCase[], out: string, judge: BlockJudge = defaultBlockJudge(), runs = 3,
+): Promise<CaseReport[]> => scoreRuns(cases, (c) =>
+  Array.from({ length: runs }, (_, i) => join(out, c.id, `run-${i + 1}.json`))
+    .filter(existsSync)
+    .map((file) => ({ file, r: JSON.parse(readFileSync(file, "utf-8")) as Result })), judge);
 
 // --mode replay runs the agent and writes results; --mode score reads them
 // and writes the report. CI runs replay from the PR head and score from main,
@@ -711,9 +608,7 @@ const main = async () => {
   const mode = flags.mode ?? "all";
   const manifestPath = resolve(flags.manifest ?? DEFAULT_MANIFEST);
   const runs = Number(flags.runs ?? 3);
-  // A rerun numbers its runs after the first pass's, so it adds runs instead
-  // of retrying the ones already scored.
-  const fromRun = Number(flags["from-run"] ?? 1);
+  if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("--runs must be a positive integer");
   const concurrency = Number(flags.concurrency ?? 5);
   const out = resolve(flags.out ?? "./eval-expected");
   const workDir = resolve(flags["work-dir"] ?? "/tmp/review-expect");
@@ -725,92 +620,37 @@ const main = async () => {
     throw new Error(`no case matches${flags.case ? ` --case ${flags.case}` : ""}${flags.split ? ` --split ${flags.split}` : ""}`);
   }
 
-  const minMainRuns = Number(flags["min-main-runs"] ?? runs);
-
-  // Writes the ids of cases main needs more runs on to --ids-out and prints
-  // only a count: in gate mode the ids include holdout cases, and logs are readable.
-  if (mode === "main-short") {
-    if (!flags.base || !flags["ids-out"]) throw new Error("--mode main-short needs --base and --ids-out");
-    const baseline = { variant: "main", runs, reports: await scoreDir(cases, resolve(flags.base)) };
-    const history = flags.history ? await scoreHistory(cases, resolve(flags.history), resolve(flags.base)) : [];
-    const ids = mainRunsShort(baseline, history, minMainRuns);
-    writeFileSync(resolve(flags["ids-out"]), ids.join(","));
-    console.log(`${ids.length} case(s) need more main runs to reach ${minMainRuns}`);
-    return;
-  }
-
-  // The baseline as the workflow's completeness step reads it, after both of
-  // its replay passes. Only a missing result fails the step; an errored run or
-  // a review that came back failed leaves its case not held and the run going.
-  // Prints counts, never ids, since gate mode includes holdout cases.
-  if (mode === "baseline-check") {
-    if (!flags.base) throw new Error("--mode baseline-check needs --base, main's baseline results");
-    const gaps = baselineGaps(cases, resolve(flags.base), runs);
-    console.log(`${gaps.total} main runs checked: ${gaps.errored} still errored, ${gaps.gaveUp} came back failed.`);
-    if (gaps.errored + gaps.gaveUp > 0) console.log("Those cases are not held, so the run goes on.");
-    if (gaps.missing) {
-      console.log(`::error::${gaps.missing} of ${gaps.total} main baseline runs have no result. Re-dispatch to replay only those.`);
-      process.exitCode = 1;
-    }
-    return;
-  }
-
   if (mode === "gate") {
     if (!flags.base) throw new Error("--mode gate needs --base, main's baseline results");
-    const baseline = { variant: flags["baseline-variant"] ?? "main", runs, reports: await scoreDir(cases, resolve(flags.base)) };
-    const reports = await scoreDir(cases, out);
-    const final = flags.final === "true";
-    const targets = flags.targets ? flags.targets.split(",") : [];
-    const history = flags.history ? await scoreHistory(cases, resolve(flags.history), resolve(flags.base)) : [];
-    const gate = computeGate(reports, baseline, targets, final, history, minMainRuns);
-    writeFileSync(join(out, "gate.json"), JSON.stringify(gate, null, 2));
+    const baseline = { variant: flags["baseline-variant"] ?? "main", runs, reports: await scoreDir(cases, resolve(flags.base), undefined, runs) };
+    const reports = await scoreDir(cases, out, undefined, runs);
+    const gate = computeGate(reports, baseline);
     const report = renderExpectReport(reports, variant ?? "unknown", baseline, gate);
+    mkdirSync(out, { recursive: true });
     writeFileSync(join(out, "report.md"), report);
+    writeFileSync(join(out, "gate.json"), JSON.stringify(gate, null, 2));
     console.log(report);
-    // Only the final pass decides: the first may still be waiting on reruns.
-    if (final && !gate.pass) process.exitCode = 1;
+    if (!gate.pass) process.exitCode = 1;
     return;
   }
 
   if (mode === "replay" || mode === "all") {
-    const records = new Map<string, ReviewRecord>();
-    for (const c of cases) records.set(c.id, loadRecord(c, manifestPath));
-    // A bundle case is simulated unless its source says it is a real PR,
-    // whose head commit GitHub still serves.
-    const synthetic = new Set(
-      cases.filter((c) => c.source === "simulated").map((c) => records.get(c.id)!.bundle.headSha),
-    );
-    const checkout = checkoutFor(synthetic, flags["mirror-dir"] ? resolve(flags["mirror-dir"]) : undefined);
-
-    const tasks = cases.flatMap((c) => Array.from({ length: runs }, (_, i) => ({ c, run: fromRun + i })));
-    let next = 0;
-    const worker = async () => {
-      while (next < tasks.length) {
-        const { c, run } = tasks[next++];
-        // A result already on disk (pulled from the cache, or from an earlier
-        // run) stands; an errored or failed one is retried.
-        const existing = join(out, c.id, `run-${run}.json`);
-        if (existsSync(existing) && isCacheable(JSON.parse(readFileSync(existing, "utf-8")) as Result)) continue;
-        const result = await replayCase(
-          records.get(c.id)!,
-          { workDir: join(workDir, `run-${run}`), variant },
-          undefined,
-          checkout,
-        );
-        rmSync(join(workDir, `run-${run}`, c.id), { recursive: true, force: true });
-        mkdirSync(join(out, c.id), { recursive: true });
-        writeFileSync(join(out, c.id, `run-${run}.json`), JSON.stringify(result, null, 2));
-        console.error(`  ${c.id} run ${run}: ${scoreRun(c.expect, result).outcome}`);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
+    await runReplaySuite("delegate/review/eval/suites/expected.eval.ts", {
+      out, workDir, replays: runs, variant, manifest: manifestPath,
+      case: flags.case,
+      split: flags.split,
+      planOnly: flags["dry-run"] === "true",
+      mirrorDir: flags["mirror-dir"] ? resolve(flags["mirror-dir"]) : undefined,
+    }, concurrency);
+    if (flags["dry-run"] === "true") return;
   }
 
   if (mode === "score" || mode === "all") {
     const baseline = flags.baseline
-      ? { variant: flags["baseline-variant"] ?? "main", runs, reports: await scoreDir(cases, resolve(flags.baseline)) }
+      ? { variant: flags["baseline-variant"] ?? "main", runs, reports: await scoreDir(cases, resolve(flags.baseline), undefined, runs) }
       : undefined;
-    const reports = await scoreDir(cases, out);
+    const reports = await scoreDir(cases, out, undefined, runs);
+    mkdirSync(out, { recursive: true });
     const report = renderExpectReport(reports, variant ?? "unknown", baseline);
     writeFileSync(join(out, "report.md"), report);
     writeFileSync(join(out, "report.json"), renderExpectJson(reports, variant ?? "unknown", baseline));
