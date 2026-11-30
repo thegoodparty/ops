@@ -1287,7 +1287,7 @@ The reasoning, in the order it should be weighed:
    years is a bad trade — and the failure mode is "task cannot start", which is
    an outage rather than a degraded feature.
 3. **It is honest about what it is.** This moves the cliff; it does not remove
-   it. 8 KiB holds the Azure block (4,204 estimated) with ~3.9 KB to spare, which
+   it. 8 KiB holds the Azure block (4,178 measured) with ~3.9 KB to spare, which
    is several more providers. The plan says "moved", not "solved", and the test
    keeps the same exact-headroom shape so the next crossing is a red suite
    instead of a failed apply.
@@ -1652,8 +1652,9 @@ the one that makes Azure reachable.
    1: `BIFROST_ADMIN_PASSWORD` (`:503`), `BIFROST_SETUP_TOKEN` (`:532`, the
    OSS setup lock's proof of operator control) and
    `OAUTH2_PROXY_COOKIE_SECRET` (`:553`, which signs everyone out of the admin
-   surface once). None of the three breaks *inference*, and the gateway re-reads
-   all three at task start, which the forced redeploy provides.
+   surface once). None of the three breaks *inference*, and all three are re-read
+   at container start — the two gateway keys by the gateway, the cookie secret by
+   the `oauth2-proxy` sidecar — which the forced redeploy provides.
 
    **The setup token has a window the other two do not, and it is worth the
    sentence.** `vk-mint` and `vk-janitor` read `BIFROST_SETUP_TOKEN` from that
@@ -1669,9 +1670,19 @@ the one that makes Azure reachable.
    repo does not otherwise have.
 
    If the broader regeneration is unwanted at all, the narrower route is a hand
-   `put-secret-value` for only the three `AZURE_*` keys, then
-   `--force-new-deployment`. That is the route to take if the setup token must
-   not move.
+   write that **merges**, and the merge is the part that is easy to get wrong:
+   `aws secretsmanager get-secret-value` on `bifrost/gateway`, set only the three
+   `AZURE_*` keys with `jq`, and `put-secret-value` the **full object** back,
+   then `--force-new-deployment`. `put-secret-value` replaces the entire
+   `SecretString`, so a payload holding only the `AZURE_*` keys would drop
+   `BIFROST_ENCRYPTION_KEY`,
+   `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD`, `BIFROST_SETUP_TOKEN` and
+   `FIREWORKS_API_KEY` — and losing the encryption key loses every stored
+   provider key with it. It is recoverable from `AWSPREVIOUS` for the recovery
+   window, which is not a thing to rely on in a runbook. `fill-secrets.sh` gets
+   this right by fetching and merging before it writes (`commit()`, `:361-372`);
+   a hand route has to reproduce that, which is a reason to prefer `--force`
+   unless the setup token genuinely must not move.
 
    **This step has no PR, and that needs saying because §9's status rule assumes
    one.** Decision 11 of [`plan-gated-merges.md`](./plan-gated-merges.md) derives a
