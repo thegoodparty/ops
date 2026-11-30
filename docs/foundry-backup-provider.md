@@ -1148,9 +1148,10 @@ as a red apply rather than as a red suite. So the five places are:
 2. `fill-secrets.sh`'s `HUMAN_KEYS` gains the three (they are human-supplied, and
    never taken from argv — the comment at `:55-56` says why).
 3. `fill-secrets.sh`'s `collect_human` call at `:535` gains the three. **This is
-   the one no test covers**, which is why it is written down here and why phase
-   3's acceptance includes an actual `fill-secrets.sh` run against a scratch
-   secret rather than only `npm test`.
+   the one no test covers**, which is why it is written down here and why step
+   5's acceptance includes a `fill-secrets.sh --dry-run` run rather than only
+   `npm test` — the script hard-codes both secret names, so there is no
+   scratch-secret invocation to use instead (§9 step 5).
 4. `ecs.test.ts:585-591`'s literal gains the three, or the suite fails on the
    pinned list.
 5. `REQUIRED_KEYS` (`:68-77`) gains the three if they must be present for a
@@ -1598,14 +1599,17 @@ the one that makes Azure reachable.
      entry and no `changed`, and a key with an Azure override is now **refused by
      validation** rather than composed.
    - **The `collect_human` check, which no test in the suite covers.** Run
-     `fill-secrets.sh --dry-run` in interactive mode and confirm the two
-     `collect_human` passes name the three `AZURE_*` keys. `--dry-run` prints the
-     keys it *would* write and writes nothing (`:363-367`), which is the only
-     safe way to exercise the hard-coded argument list at `:535`: the script
-     hard-codes both secret names (`:46-47`), refuses to run outside the workbench
-     account (`:134-139`), and always runs both passes, so there is no
-     scratch-secret invocation and inventing one would test a modified script.
-     The `--env-file` path exercises `HUMAN_KEYS` and `read_env_file` only, so a
+     `fill-secrets.sh --dry-run` in interactive mode and confirm the **gateway**
+     pass offers the three `AZURE_*` keys — the `collect_human` call at `:535`,
+     which is the only one that takes them (the oauth2-proxy call at `:556`
+     takes `OAUTH2_PROXY_CLIENT_ID` and `..._SECRET` only, so a check asserting
+     "both passes" could never pass). `--dry-run` prints the keys it *would*
+     write and writes nothing (`:363-367`), which is the only safe way to
+     exercise the hard-coded argument list: the script hard-codes both secret
+     names (`:46-47`), refuses to run outside the workbench account
+     (`:134-139`), and always runs both passes, so there is no scratch-secret
+     invocation and inventing one would test a modified script. The
+     `--env-file` path exercises `HUMAN_KEYS` and `read_env_file` only, so a
      green suite does not prove this, and the failure mode is a red apply.
 
 6. **The Azure budget, before the credential.** An Azure budget with actual and
@@ -1648,14 +1652,26 @@ the one that makes Azure reachable.
    1: `BIFROST_ADMIN_PASSWORD` (`:503`), `BIFROST_SETUP_TOKEN` (`:532`, the
    OSS setup lock's proof of operator control) and
    `OAUTH2_PROXY_COOKIE_SECRET` (`:553`, which signs everyone out of the admin
-   surface once). None of the three breaks inference — the setup token is not a
-   bearer token for it, and the gateway re-reads all three at task start anyway,
-   which the forced redeploy provides — but the runbook must say so, and the
-   admin surface's sign-out is the visible half. If that is unwanted, the
-   narrower route is a hand `put-secret-value` for only the three `AZURE_*`
-   keys; the plan recommends `--force` because it is the repo's mechanism and
-   because the other three are then deliberately rolled rather than quietly
-   stale.
+   surface once). None of the three breaks *inference*, and the gateway re-reads
+   all three at task start, which the forced redeploy provides.
+
+   **The setup token has a window the other two do not, and it is worth the
+   sentence.** `vk-mint` and `vk-janitor` read `BIFROST_SETUP_TOKEN` from that
+   same secret (`bifrost-vk-mint.ts:68-69`, `:119`) and fail closed against a
+   gateway holding the old one. So between the `put-secret-value` and the task
+   replacement, a janitor tick can fail — and it runs every five minutes, so the
+   window is real, bounded by how fast the redeploy lands. Two acceptable
+   answers: accept a possible failed tick (the janitor is idempotent and the next
+   one succeeds), or order it as redeploy-then-write, which is not possible with
+   `--force` because one script does both. The plan recommends accepting the
+   failed tick and saying so in the runbook, because a failed janitor run is a
+   red alarm nobody has to act on, while a hand-edited secret is a mechanism the
+   repo does not otherwise have.
+
+   If the broader regeneration is unwanted at all, the narrower route is a hand
+   `put-secret-value` for only the three `AZURE_*` keys, then
+   `--force-new-deployment`. That is the route to take if the setup token must
+   not move.
 
    **This step has no PR, and that needs saying because §9's status rule assumes
    one.** Decision 11 of [`plan-gated-merges.md`](./plan-gated-merges.md) derives a
