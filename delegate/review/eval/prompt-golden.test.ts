@@ -159,16 +159,20 @@ test("every recorded bundle builds the prompts it built before the contract chan
 });
 
 test("the prompt a case builds is the same one agentEnv and the guards sit in front of", async () => {
-  // The review prompt is only half the contract: `run.ts` hands
+  // The review prompt is only half the contract: the shared `reviewPass` hands
   // `buildReviewPrompt(...)` to `runAgent` with `agentEnv()` and
-  // `pathGuardHook(...)`, and S2 changes neither. This pins the wiring the
-  // prompt assertion assumes, so a refactor that dropped the guard or widened
-  // the env would not read as a pass.
+  // `pathGuardHook(...)`, which is what production and a replay both run through.
+  // Pinning it on the pass rather than on `runReview` is what keeps the assertion
+  // from passing vacuously after the loop moved: a `runReview`-only assertion would
+  // still match the repair turn's own env line.
   assert.deepEqual(
     Object.keys(agentEnv({ PATH: "/usr/bin", GITHUB_TOKEN: "ghs", ANTHROPIC_API_KEY: "k" })).sort(),
     ["ANTHROPIC_API_KEY", "PATH"],
   );
-  const runSource = readFileSync(join(__dirname, "..", "run.ts"), "utf-8");
-  assert.match(runSource, /toolCallGuards: \[pathGuardHook\(reviewDir\)\]/);
-  assert.match(runSource, /env: agentEnv\(\)/);
+  const passSource = readFileSync(join(__dirname, "..", "run.ts"), "utf-8");
+  const start = passSource.indexOf("export const reviewPass");
+  assert.ok(start > 0, "expected the shared review pass");
+  const pass = passSource.slice(start);
+  assert.match(pass, /pathGuardHook\(deps\.cwd\)/);
+  assert.match(pass, /env: agentEnv\(\)/);
 });

@@ -1,22 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import "../../agents";
-import { getAgent, runAgent } from "../../framework";
-import type { AgentConfig, AgentResult, ToolCallHandler, ToolSet } from "../../framework";
-import type { GuardHandler } from "../../framework/guards";
+import { runAgent } from "../../framework";
 import { replayToolGuard as replayGuard } from "../guards";
+import type { GuardHandler } from "../../framework/guards";
 import type { SubagentCall, TokenUsage } from "../../framework/types";
-import { buildReviewPrompt } from "../../agents/pr-reviewer";
-import { parseDiffAnchors, placeFindings } from "../anchors";
-import { decide } from "../gates";
-import { evaluateGating, isGatedRepo, type GatingMode } from "../gating";
-import { createGitTools } from "../git-tools";
+import { extractJsonObjects, parseReviewOutput, reviewPass, type ReviewRun } from "../run";
+import { evaluateGating, isGatedRepo, type GatingMode, type GatingResult } from "../gating";
 import { GIT_TOOL_NAMES } from "../tool-names";
-import { promptDiff } from "../prompt-diff";
-import { POSTMORTEM_SELECTOR, selectPostmortems, type SelectedPostmortem } from "../postmortems";
-import { agentEnv, extractJsonObjects, parseReviewOutput } from "../run";
-import { pathGuardHook } from "../guards";
+import type { SelectedPostmortem } from "../postmortems";
 import { FindingSchema } from "../schema";
 import type { Bundle, Finding, ReviewOutput, ReviewRecord, StoredReviewOutput } from "../schema";
 
@@ -261,17 +254,13 @@ export const traceLeads = (
  * A repo that has not adopted gating produces no verdict, exactly as in
  * production: the eval must not invent a gate for `omni` or `gp-data-platform`.
  */
-export const replayGating = (
-  bundle: Bundle,
-  output: Extract<ReviewOutput, { status: "complete" }>,
-  unparseableCount = 0,
-): ResultGating | undefined => {
+export const replayGating = (bundle: Bundle): GatingResult | undefined => {
   if (!isGatedRepo(bundle.repo)) return undefined;
   // The last matching pattern wins, so listing each changed path after the `*`
   // default leaves exactly those paths unowned. An exact path is also safe as
   // a pattern: `gating.ts` escapes the dots.
   const codeowners = ["* @thegoodparty/gp-contrib", ...bundle.changedFiles].join("\n");
-  const gating = evaluateGating({
+  return evaluateGating({
     mode: "enforce",
     body: bundle.body,
     baseRef: bundle.baseRef,
@@ -282,18 +271,6 @@ export const replayGating = (
         ? { path: bundle.plan.path, blobSha: bundle.plan.blobSha }
         : undefined,
   });
-  // The same blockers production passes: a dropped finding or one that cannot
-  // be anchored to a diff line still counts against an approval, even though
-  // the eval scores the gate's event rather than the inline comments.
-  const placed = placeFindings(output.findings, parseDiffAnchors(bundle.diff));
-  const unplaceableCount = placed.filter((p) => "unplaceable" in p).length;
-  const decision = decide(output, { unparseableCount, unplaceableCount, gating });
-  return {
-    mode: gating.mode,
-    verdict: decision.verdict,
-    gates: decision.gates,
-    wouldApprove: decision.gating?.wouldApprove ?? false,
-  };
 };
 
 export const resultFromRecord = (record: ReviewRecord): Result => ({
@@ -308,16 +285,7 @@ export const resultFromRecord = (record: ReviewRecord): Result => ({
   wallTimeMs: record.wallTimeMs,
 });
 
-export type RunAgentImpl = (
-  config: AgentConfig,
-  prompt: string,
-  overrides: {
-    cwd: string;
-    gitTools?: ToolSet;
-    env: Record<string, string | undefined>;
-    toolCallGuards?: readonly ToolCallHandler[];
-  },
-) => Promise<AgentResult>;
+export type RunAgentImpl = ReviewRun;
 
 export type CheckoutFn = (bundle: Bundle, repoDir: string) => void | Promise<void>;
 
@@ -439,47 +407,23 @@ export const replayCase = async (
     return makeResult(null, null, `checkout failed: ${message}`);
   }
 
-  const config = getAgent("pr-reviewer");
-  // Same as production: a diff too large for the first message goes to a
-  // file under .git/ for the agent to read in parts.
-  let diffPath: string | undefined;
-  if (promptDiff(bundle.diff).oversized) {
-    const dir = resolve(repoDir, ".git", "delegate-review");
-    mkdirSync(dir, { recursive: true });
-    diffPath = resolve(dir, "diff.patch");
-    writeFileSync(diffPath, promptDiff(bundle.diff).inline);
-  }
+  const gating = replayGating(bundle);
 
-  // The suite asks what today's reviewer does with a change, so every case
-  // sees today's post-mortems, with the PR and commit identifiers stripped so
-  // a post-mortem cannot name a case's answer.
-  postmortems = await selectPostmortems(bundle, {
-    redact: true,
-    ask: async (prompt) => {
-      const selection = await runAgentImpl(POSTMORTEM_SELECTOR, prompt, {
-        cwd: repoDir,
-        env: agentEnv(),
-        toolCallGuards: [replayToolGuard, pathGuardHook(repoDir)],
-      });
-      if (selection.errorSubtype) throw new Error(`${selection.errorSubtype}: ${selection.output.slice(0, 300)}`);
-      return selection.output;
-    },
+  // **The review itself, through the same pass production runs.** What stays here
+  // is what a replay owns: the checkout, the result bookkeeping, its own tool
+  // ceiling and redacted post-mortems. No repair turn, deliberately: a replay
+  // measures one answer, so a schema mismatch is a failed run rather than a second
+  // attempt.
+  const pass = await reviewPass(bundle, {
+    run: runAgentImpl,
+    cwd: repoDir,
+    guards: [replayToolGuard],
+    redactPostmortems: true,
+    ...(gating !== undefined ? { gating } : {}),
   });
 
-  let agentResult: AgentResult;
-  try {
-    agentResult = await runAgentImpl(config, buildReviewPrompt(bundle, { diffPath, postmortems }), {
-      cwd: repoDir,
-      gitTools: createGitTools({ root: repoDir }),
-      env: agentEnv(),
-      toolCallGuards: [replayToolGuard, pathGuardHook(repoDir)],
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return makeResult(null, null, `agent threw: ${message}`, undefined, undefined, null);
-  }
-
-  subagentCalls = agentResult.subagentCalls;
+  postmortems = pass.postmortems;
+  subagentCalls = pass.subagentCalls;
   // `usage` covers exactly the same call as `costUsd`: this run's review call.
   //
   // The post-mortem selection pass before it is two more calls, and counting its
@@ -489,41 +433,34 @@ export const replayCase = async (
   // `costUsd` is the harness's own estimate and is unchanged by this step, so
   // the field that is new is the one that has to match it. A later step that
   // wants a case's whole spend has to change both together.
-  const usage = agentResult.usage;
+  const usage = pass.usage;
 
-  if (agentResult.errorSubtype) {
+  if (pass.status === "failed") {
     return makeResult(
-      null,
-      agentResult.costUsd ?? null,
-      `agent error (${agentResult.errorSubtype}): ${agentResult.output.slice(0, 300)}`,
-      traceLeads(agentResult.subagentCalls, null),
+      pass.output ?? null,
+      pass.costUsd,
+      pass.output ? undefined : pass.reason,
+      traceLeads(pass.subagentCalls, null),
       undefined,
       usage,
     );
   }
 
-  const parsed = parseReviewOutput(agentResult);
-  if ("error" in parsed) {
-    return makeResult(
-      null,
-      agentResult.costUsd ?? null,
-      parsed.error,
-      traceLeads(agentResult.subagentCalls, null),
-      undefined,
-      usage,
-    );
-  }
-
-  const gating =
-    parsed.output.status === "complete"
-      ? replayGating(bundle, parsed.output, parsed.droppedFindingCount)
-      : undefined;
   return makeResult(
-    parsed.output,
-    agentResult.costUsd ?? null,
+    pass.output,
+    pass.costUsd,
     undefined,
-    traceLeads(agentResult.subagentCalls, parsed.output),
-    gating,
+    traceLeads(pass.subagentCalls, pass.output),
+    // The shared `decide`, read into the eval's own shape: the eval scores the
+    // review event, and the agent's output cannot tell a flag from a comment.
+    gating === undefined
+      ? undefined
+      : {
+          mode: gating.mode,
+          verdict: pass.decision.verdict,
+          gates: pass.decision.gates,
+          wouldApprove: pass.decision.gating?.wouldApprove ?? false,
+        },
     usage,
   );
 };

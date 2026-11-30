@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ChildEvent, ChildRequest, ChildResult, ChildSpec, ChildStepEvent, ParentResponse } from "../protocol";
 import { parseChildEvent } from "../protocol";
 
@@ -15,7 +17,9 @@ import { parseChildEvent } from "../protocol";
 // `execArgv` is inherited from the parent because it is *not* `process.env`: under
 // `tsx` (every test run, and `npm test` is a big part of what this repo does) the
 // child entry is still TypeScript and needs the same loader flags; under the
-// worker image the parent is compiled JS and there are none.
+// worker image the parent is compiled JS and there are none. `childCommand`
+// completes that inheritance, because a runner that forks its workers with its own
+// flags (`Vitest`) hands the child an argv with no loader in it.
 
 /** How the child is executed: compiled JS in the worker image, TypeScript under `tsx` in a test. */
 export type ChildCommand = { file: string; execArgv: string[] };
@@ -43,6 +47,36 @@ export const childExecArgv = (parentExecArgv: readonly string[] = process.execAr
   parentExecArgv.filter(
     (arg) => !arg.startsWith("--test") && !arg.startsWith("--watch") && !arg.startsWith("--inspect"),
   );
+
+/**
+ * How this process launches the child: the entry, and the flags it needs.
+ *
+ * The inherited argv is not enough on its own. `tsx --test` names a TypeScript
+ * loader, but a Vitest worker is forked with the runner's own flags and none of
+ * the parent's, so a `.ts` entry reached `node` with no loader and exited 1 on its
+ * first `import` — every replay in a trial, reported only as a `ChildExited`.
+ * Resolving the loader from here makes it a property of the code rather than of how
+ * the parent process happened to be started. The worker image is compiled JS, so
+ * nothing is added there: a loader would be a dependency the image does not
+ * install. A loader that cannot be resolved adds nothing either, because
+ * `spawnChild` reports a failure as a value — a broken install should end as a
+ * `ChildExited` carrying node's own message, not a rejection here.
+ */
+export const childCommand = (
+  entry: string = childEntry(),
+  parentExecArgv: readonly string[] = process.execArgv,
+): ChildCommand => {
+  const inherited = childExecArgv(parentExecArgv);
+  if (!entry.endsWith(".ts") || inherited.some((arg) => /(^|\/)tsx\//.test(arg))) {
+    return { file: entry, execArgv: inherited };
+  }
+  try {
+    const loader = pathToFileURL(createRequire(__filename).resolve("tsx")).href;
+    return { file: entry, execArgv: [...inherited, "--import", loader] };
+  } catch {
+    return { file: entry, execArgv: inherited };
+  }
+};
 
 export type SpawnOptions = {
   /** The allowlisted environment. Never `process.env`. */
@@ -72,7 +106,7 @@ export type SpawnOptions = {
  */
 export const spawnChild = (spec: ChildSpec, options: SpawnOptions = {}): Promise<ChildResult> =>
   new Promise((resolve) => {
-    const command = options.command ?? { file: childEntry(), execArgv: childExecArgv() };
+    const command = options.command ?? childCommand();
     const child = spawn(process.execPath, [...command.execArgv, command.file], {
       env: (options.env ?? {}) as NodeJS.ProcessEnv,
       stdio: ["pipe", "pipe", "pipe"],

@@ -1,10 +1,11 @@
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, test } from "vitest";
 import type { ReviewRecord } from "../../schema";
 import { loadCases, loadScenarios, scenarioNames } from "../cases";
 import { SplitSchema } from "../expect";
 import { replayCase } from "../replay";
-import { defineReplaySuite, readReplayRun } from "../suite";
+import { readReplayRun } from "../suite";
 
 const run = readReplayRun();
 const casesDir = run.casesDir;
@@ -32,18 +33,42 @@ if (records.length === 0) {
   );
 }
 
-defineReplaySuite<ReviewRecord>({
-  name: "pairwise",
-  cases: records,
-  id: (r) => r.runId,
-  out: run.out,
-  replays: run.replays,
-  canReuse: () => true,
-  force: run.force,
-  planOnly: run.planOnly,
-  replay: (record, runNumber) =>
-    replayCase(record, { workDir: join(run.workDir, `run-${runNumber}`), variant: run.variant }),
-  after: (record, runNumber) => {
-    rmSync(join(run.workDir, `run-${runNumber}`, record.runId), { recursive: true, force: true });
-  },
+// A slot with a readable result file is skipped, whatever that result says; a
+// comparison does not care whether the earlier side passed. `--force` replays.
+const slots = records.flatMap((record) =>
+  Array.from({ length: run.replays }, (_, i) => ({ record, n: i + 1 })),
+);
+const pending = slots.filter(({ record, n }) => {
+  if (run.force) return true;
+  try {
+    JSON.parse(readFileSync(join(run.out, record.runId, `run-${n}.json`), "utf-8"));
+    return false;
+  } catch (err) {
+    if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw err;
+  }
+});
+console.error(`Replaying ${pending.length} run(s); ${slots.length - pending.length} already had results`);
+
+describe("pairwise", () => {
+  if (pending.length === 0) {
+    test("every run already had a result", () => {});
+    return;
+  }
+  for (const { record, n } of pending) {
+    test.concurrent(`${record.runId} run ${n}`, async () => {
+      if (run.planOnly) {
+        console.error(`  would replay ${record.runId} run ${n}`);
+        return;
+      }
+      const result = await replayCase(record, {
+        workDir: join(run.workDir, `run-${n}`),
+        variant: run.variant,
+      });
+      const path = join(run.out, record.runId, `run-${n}.json`);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(result, null, 2));
+      rmSync(join(run.workDir, `run-${n}`, record.runId), { recursive: true, force: true });
+    });
+  }
 });

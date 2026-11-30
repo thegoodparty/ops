@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { childEntry, childExecArgv, spawnChild } from "./spawn";
+import { childCommand, childEntry, childExecArgv, spawnChild } from "./spawn";
 import { ChildSpecSchema, parseChildEvent, parseParentResponse } from "../protocol";
 import type { ChildSpec } from "../protocol";
 
@@ -64,6 +64,32 @@ test("childExecArgv keeps the loader flags and drops the test runner's", () => {
     "--inspect=0",
   ]);
   assert.deepEqual(argv, ["--require", "/x/preflight.cjs", "--import", "file:///x/loader.mjs"]);
+});
+
+test("a TypeScript entry is launched with a loader whether or not the parent had one", () => {
+  // Inheriting `process.execArgv` is enough under `tsx --test` and not under
+  // Vitest, whose workers carry the runner's flags and none of the parent's. A
+  // source entry that reached `node` with no loader exits 1 on its first `import`.
+  const inherited = childCommand("/repo/main.ts", ["--require", "/x/preflight.cjs"]);
+  assert.equal(inherited.file, "/repo/main.ts");
+  assert.deepEqual(inherited.execArgv.slice(0, 2), ["--require", "/x/preflight.cjs"]);
+  // Resolved from this file, so it names a loader that exists in this checkout.
+  const importAt = inherited.execArgv.indexOf("--import");
+  assert.notEqual(importAt, -1, `a source entry got no loader: ${JSON.stringify(inherited.execArgv)}`);
+  assert.match(inherited.execArgv[importAt + 1], /^file:\/\/.*tsx/);
+
+  // The worker image is compiled, so nothing is added: a loader there would be a
+  // dependency the image does not install.
+  assert.deepEqual(childCommand("/app/main.js", ["--require", "/x/preflight.cjs"]), {
+    file: "/app/main.js",
+    execArgv: ["--require", "/x/preflight.cjs"],
+  });
+});
+
+test("a loader the parent already has is not added twice", () => {
+  const argv = childCommand("/repo/main.ts", ["--import", "file:///x/node_modules/tsx/dist/loader.mjs"])
+    .execArgv;
+  assert.deepEqual(argv, ["--import", "file:///x/node_modules/tsx/dist/loader.mjs"]);
 });
 
 test("a spawned child runs, reaches the provider, and reports its failure as a result", async () => {
