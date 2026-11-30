@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getAgent, runAgent } from "../framework";
+import { runAgent } from "../framework/agent";
+import type { AgentConfig, AgentResult, RunOverrides, SubagentCall, ToolCallHandler, TokenUsage } from "../framework/types";
 import { pathGuardHook } from "./guards";
-import { buildRepairPrompt, buildReviewPrompt } from "../agents/pr-reviewer";
+import { buildRepairPrompt, buildReviewPrompt, prReviewer } from "../agents/pr-reviewer";
 import { POSTMORTEM_SELECTOR, selectPostmortems } from "./postmortems";
+import type { SelectedPostmortem } from "./postmortems";
 import { promptDiff } from "./prompt-diff";
 import { parseDiffAnchors, placeFindings } from "./anchors";
+import type { Placement } from "./anchors";
 import { renderBody, renderFailureBody } from "./body";
 import { buildBundle, priorFindingsFrom } from "./bundle";
 import { decide } from "./gates";
@@ -333,6 +336,178 @@ export const parseReviewOutput = (
   return best?.parsed ?? { error: `agent output failed schema: ${lastError}` };
 };
 
+export type ReviewPass =
+  | {
+      status: "complete";
+      output: Extract<ReviewOutput, { status: "complete" }>;
+      /** Findings the model emitted that failed the schema and were dropped. */
+      droppedFindingCount: number;
+      /** Every finding placed against the diff; unplaceable ones are kept here. */
+      placed: Placement[];
+      /** The gate's decision, when the caller supplied a gating result. */
+      decision: ReturnType<typeof decide>;
+      postmortems: SelectedPostmortem[];
+      costUsd: number | null;
+      usage: TokenUsage | null;
+      subagentCalls?: SubagentCall[];
+    }
+  | {
+      /** The reviewer produced no usable review, and why. */
+      status: "failed";
+      reason: string;
+      /** A `failed` answer the model did give, when it gave one. */
+      output?: Extract<ReviewOutput, { status: "failed" }>;
+      costUsd: number | null;
+      usage: TokenUsage | null;
+      subagentCalls?: SubagentCall[];
+      postmortems: SelectedPostmortem[];
+    };
+
+export type ReviewRun = (config: AgentConfig, prompt: string, overrides: RunOverrides) => Promise<AgentResult>;
+
+type ReviewPassDeps = {
+  run: ReviewRun;
+  cwd: string;
+  gating?: GatingResult;
+  redactPostmortems?: boolean;
+  guards?: readonly ToolCallHandler[];
+  abortController?: AbortController;
+  repair?: boolean;
+};
+
+export const reviewPass = async (
+  bundle: Bundle,
+  deps: ReviewPassDeps,
+): Promise<ReviewPass> => {
+  const guards = [pathGuardHook(deps.cwd), ...(deps.guards ?? [])];
+  const run = (agentConfig: AgentConfig, prompt: string, extra: RunOverrides = {}) =>
+    deps.run(agentConfig, prompt, {
+      cwd: deps.cwd,
+      env: agentEnv(),
+      toolCallGuards: guards,
+      ...(deps.abortController !== undefined ? { abortController: deps.abortController } : {}),
+      ...extra,
+    });
+
+  // Under .git/ so it is inside the checkout for the path guard but never shows
+  // up in the working tree the agent is reviewing.
+  let diffPath: string | undefined;
+  if (promptDiff(bundle.diff).oversized) {
+    const dir = resolve(deps.cwd, ".git", "delegate-review");
+    mkdirSync(dir, { recursive: true });
+    diffPath = resolve(dir, "diff.patch");
+    writeFileSync(diffPath, promptDiff(bundle.diff).inline);
+  }
+
+  // Every case asks what today's reviewer does, so the post-mortems are the ones
+  // in this checkout whatever the case's date — and a replay strips the
+  // identifiers first, so a post-mortem written about a case cannot name its
+  // answer.
+  const postmortems = await selectPostmortems(bundle, {
+    redact: deps.redactPostmortems ?? false,
+    ask: async (prompt) => {
+      const selection = await run(POSTMORTEM_SELECTOR, prompt);
+      if (selection.errorSubtype) {
+        throw new Error(`${selection.errorSubtype}: ${selection.output.slice(0, 300)}`);
+      }
+      return selection.output;
+    },
+  });
+
+  let result: AgentResult;
+  try {
+    result = await run(prReviewer, buildReviewPrompt(bundle, { diffPath, postmortems }), {
+      gitTools: createGitTools({ root: deps.cwd }),
+    });
+  } catch (err) {
+    return {
+      status: "failed",
+      reason: `agent threw: ${err instanceof Error ? err.message : String(err)}`,
+      costUsd: null,
+      usage: null,
+      postmortems,
+    };
+  }
+
+  let costUsd = result.costUsd ?? null;
+  const carry = () => ({
+    costUsd,
+    usage: result.usage ?? null,
+    ...(result.subagentCalls !== undefined ? { subagentCalls: result.subagentCalls } : {}),
+    postmortems,
+  });
+
+  // A failure is terminal unless the caller offered a repair turn *and* the run
+  // carried the conversation to continue. Which failures carry one is the call
+  // layer's taxonomy (a schema mismatch does, a cap does not), and whether to ask
+  // again is the caller's policy: a replay has no repair turn, so every failure
+  // there is terminal.
+  if (result.errorSubtype !== undefined && (result.messages === undefined || !deps.repair)) {
+    return {
+      status: "failed",
+      reason: `agent error (${result.errorSubtype}): ${result.output.slice(0, 300)}`,
+      ...carry(),
+    };
+  }
+
+  let parsed = parseReviewOutput(result);
+
+  // One bounded repair turn, never looped, and never allowed to fail the review
+  // on its own. The conversation is the `messages` array `runAgent` returned —
+  // there is no session to resume — and it is present only when the failure was
+  // the answer's shape, so a cap or a network error can never reach here.
+  if ("error" in parsed && result.messages !== undefined && deps.repair) {
+    const previous = result.structuredOutput !== undefined ? JSON.stringify(result.structuredOutput) : result.output;
+    try {
+      const repair = await run({ ...prReviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
+        gitTools: createGitTools({ root: deps.cwd }),
+        continuation: result.messages,
+      });
+      costUsd = (costUsd ?? 0) + (repair.costUsd ?? 0);
+      if (repair.errorSubtype !== undefined) {
+        console.error(`repair pass errored (${repair.errorSubtype}): ${repair.output.slice(0, 300)}`);
+      } else {
+        const repaired = parseReviewOutput(repair);
+        if ("error" in repaired) {
+          console.error(`repair pass still failed schema: ${repaired.error}`);
+        } else {
+          console.log("review repaired after one re-prompt");
+          parsed = repaired;
+        }
+      }
+    } catch (err) {
+      console.error("repair pass crashed:", err);
+    }
+  }
+
+  if ("error" in parsed) {
+    return { status: "failed", reason: parsed.error, ...carry() };
+  }
+  if (parsed.output.status === "failed") {
+    return { status: "failed", reason: parsed.output.reason, output: parsed.output, ...carry() };
+  }
+
+  // Placement comes before the decision so a gated run can record the findings
+  // that cannot be posted. They block approval -- `decide` reads the model's
+  // findings -- but they never reach the record's `findings`, and a status
+  // rendered from that record has to still say why the verdict was a comment.
+  const placed = placeFindings(parsed.output.findings, parseDiffAnchors(bundle.diff));
+  const decision = decide(parsed.output, {
+    unparseableCount: parsed.droppedFindingCount,
+    unplaceableCount: placed.filter((p) => "unplaceable" in p).length,
+    ...(deps.gating !== undefined ? { gating: deps.gating } : {}),
+  });
+
+  return {
+    status: "complete",
+    output: parsed.output,
+    droppedFindingCount: parsed.droppedFindingCount,
+    placed,
+    decision,
+    ...carry(),
+  };
+};
+
 const commentUrl = (repo: string, prNumber: number, commentId: number) =>
   `https://github.com/${repo}/pull/${prNumber}#discussion_r${commentId}`;
 
@@ -357,7 +532,6 @@ export const runReview = async (args: {
     .toString()
     .trim();
   const agentVersion = process.env.AGENT_VERSION ?? "unknown";
-  const config = getAgent("pr-reviewer");
 
   // Boot-phase failure: nothing to review yet, so no record. Post enough to
   // GitHub that the check does not sit on pending forever, and give the lock
@@ -572,7 +746,7 @@ export const runReview = async (args: {
       headSha,
       trigger,
       agentVersion,
-      model: partial.model ?? config.model,
+      model: partial.model ?? prReviewer.model,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
       wallTimeMs: finishedAt.getTime() - startedAt.getTime(),
@@ -593,7 +767,7 @@ export const runReview = async (args: {
     };
   };
 
-  const fail = async (reason: string, extra: { output?: ReviewOutput | null; costUsd?: number }) => {
+  const fail = async (reason: string, extra: { output?: ReviewOutput | null; costUsd?: number | null }) => {
     console.error(`review failed: ${reason}`);
     await github
       .postReview(repo, prNumber, {
@@ -631,133 +805,29 @@ export const runReview = async (args: {
     return record;
   };
 
-  // Under .git/ so it is inside the checkout for the path guard but never
-  // shows up in the working tree the agent is reviewing.
-  let diffPath: string | undefined;
-  if (promptDiff(bundle.diff).oversized) {
-    const dir = resolve(reviewDir, ".git", "delegate-review");
-    mkdirSync(dir, { recursive: true });
-    diffPath = resolve(dir, "diff.patch");
-    writeFileSync(diffPath, promptDiff(bundle.diff).inline);
-  }
-
-  const postmortems = await selectPostmortems(bundle, {
-    ask: async (prompt) => {
-      const selection = await runAgent(POSTMORTEM_SELECTOR, prompt, {
-        abortController: args.abortController,
-        env: agentEnv(),
-      });
-      if (selection.errorSubtype) throw new Error(`${selection.errorSubtype}: ${selection.output.slice(0, 300)}`);
-      return selection.output;
-    },
+  const pass = await reviewPass(bundle, {
+    run: runAgent,
+    cwd: reviewDir,
+    abortController: args.abortController,
+    repair: true,
+    ...(gating !== undefined ? { gating } : {}),
   });
-  postmortemsRecord = postmortems.map((p) => ({ file: p.file, lessons: p.lessons }));
 
-  let result: Awaited<ReturnType<typeof runAgent>>;
-  try {
-    result = await runAgent(config, buildReviewPrompt(bundle, { diffPath, postmortems }), {
-      cwd: reviewDir,
-      abortController: args.abortController,
-      gitTools: createGitTools({ root: reviewDir }),
-      env: agentEnv(),
-      toolCallGuards: [pathGuardHook(reviewDir)],
-    });
-  } catch (err) {
-    return fail(`agent crashed: ${err instanceof Error ? err.message : String(err)}`, {});
-  }
-
-  // A failed run is terminal **unless it carried a repair conversation**. A schema
-  // mismatch arrives as `error_agent` with `messages` attached, because
-  // `isRepairable` decided the answer's shape was the failure; everything else
-  // (a cap, an abort, a truncated response, a network error) carries no
-  // `messages` and ends the run here. Reading `errorSubtype` alone, as this did,
-  // made the repair turn unreachable for the one failure it was written for.
-  if (result.errorSubtype !== undefined && result.messages === undefined) {
-    return fail(`agent error (${result.errorSubtype}): ${result.output.slice(0, 300)}`, {
-      costUsd: result.costUsd,
+  postmortemsRecord = pass.postmortems.map((p) => ({ file: p.file, lessons: p.lessons }));
+  const costUsd = pass.costUsd;
+  if (pass.status === "failed") {
+    return fail(pass.reason, {
+      ...(pass.output !== undefined ? { output: pass.output } : {}),
+      ...(costUsd !== null ? { costUsd } : {}),
     });
   }
-  if (result.errorSubtype !== undefined) {
-    console.error(`agent error (${result.errorSubtype}), attempting the repair turn: ${result.output.slice(0, 300)}`);
-  }
 
-  let parsed = parseReviewOutput(result);
-  let costUsd = result.costUsd;
-
-  // One bounded repair turn. A schema failure must not throw away a review that
-  // was otherwise complete: hand the model the specific validation error, in the
-  // same conversation, and ask for the corrected object. Attempted once, never
-  // looped, and never allowed to fail the review on its own.
-  //
-  // The conversation is the `messages` array `runAgent` returned, not a session
-  // id: there is no session to resume under the AI SDK, which is the class of
-  // problem this step removes rather than ports. Whether the run is worth
-  // repairing at all was decided by the call layer's error taxonomy — a schema
-  // mismatch is repairable, a truncated response is not — and `messages` is
-  // carried back only when that was the failure.
-  if ("error" in parsed && result.messages !== undefined) {
-    const previous =
-      result.structuredOutput !== undefined
-        ? JSON.stringify(result.structuredOutput)
-        : result.output;
-    try {
-      const repair = await runAgent(
-        { ...config, maxTurns: 3 },
-        buildRepairPrompt({ validationError: parsed.error, previous }),
-        {
-          cwd: reviewDir,
-          abortController: args.abortController,
-          gitTools: createGitTools({ root: reviewDir }),
-          env: agentEnv(),
-          toolCallGuards: [pathGuardHook(reviewDir)],
-          continuation: result.messages,
-        },
-      );
-      costUsd = (costUsd ?? 0) + (repair.costUsd ?? 0);
-      if (repair.errorSubtype) {
-        console.error(
-          `repair pass errored (${repair.errorSubtype}): ${repair.output.slice(0, 300)}`,
-        );
-      } else {
-        const repaired = parseReviewOutput(repair);
-        if ("error" in repaired) {
-          console.error(`repair pass still failed schema: ${repaired.error}`);
-        } else {
-          console.log("review repaired after one re-prompt");
-          parsed = repaired;
-        }
-      }
-    } catch (err) {
-      console.error("repair pass crashed:", err);
-    }
-  } else if ("error" in parsed) {
-    console.error("repair pass skipped: the run carried no repair conversation");
-  }
-
-  if ("error" in parsed) {
-    return fail(parsed.error, { costUsd });
-  }
-  const output = parsed.output;
-  if (output.status === "failed") {
-    return fail(output.reason, { output, costUsd });
-  }
-
-  // Placement comes before the decision so a gated run can record the findings
-  // that cannot be posted. They block approval -- `decide` reads the model's
-  // findings -- but they never reach `record.findings`, and a status rendered
-  // from the record has to still say why the verdict was a comment.
-  const placed = placeFindings(output.findings, parseDiffAnchors(bundle.diff));
-
+  const { output, placed, decision, droppedFindingCount } = pass;
   const dropped = placed.filter((p) => "unplaceable" in p).map((p) => p.finding);
   for (const f of dropped) {
     console.warn(`finding dropped, path not in diff: ${f.path}:${f.line}`);
   }
 
-  const decision = decide(output, {
-    unparseableCount: parsed.droppedFindingCount,
-    unplaceableCount: dropped.length,
-    ...(gating !== undefined ? { gating } : {}),
-  });
   if (gating !== undefined && decision.gating !== undefined) {
     findingsRecord = decision.findingsVerdict?.verdict;
     gatingRecord = {
@@ -807,11 +877,11 @@ export const runReview = async (args: {
   const { retained, all: allCarried, reconcilable } = planCarriedFindings(
     carried,
     prior?.findings ?? [],
-    parsed.droppedFindingCount,
+    droppedFindingCount,
   );
   if (retained.length > 0) {
     console.warn(
-      `retained ${retained.length} prior finding(s) because ${parsed.droppedFindingCount} finding(s) were dropped as unparseable`,
+      `retained ${retained.length} prior finding(s) because ${droppedFindingCount} finding(s) were dropped as unparseable`,
     );
   }
 
@@ -822,7 +892,7 @@ export const runReview = async (args: {
     headSha,
     inlineCount: fresh.length,
     droppedCount: dropped.length,
-    unparseableCount: parsed.droppedFindingCount,
+    unparseableCount: droppedFindingCount,
     carriedForward: allCarried.map((f) => ({
       id: f.id,
       path: f.path,
@@ -938,7 +1008,7 @@ export const runReview = async (args: {
     for (const pf of dismissablePriorFindings(
       prior.findings,
       carriedIds,
-      parsed.droppedFindingCount,
+      droppedFindingCount,
     )) {
       if (pf.threadId) {
         const thread = threads.find((t) => t.id === pf.threadId);

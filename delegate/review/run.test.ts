@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCallDecision, ToolCallHandler } from "../framework/types";
-import { agentEnv, gatingFor, latestCompletedRecord, parseReviewOutput, statusForRecord } from "./run";
+import { agentEnv, gatingFor, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
 import { pathGuardHook } from "./guards";
 import { normalizeGuardPath } from "../framework/tool-paths";
 import { decide } from "./gates";
@@ -698,38 +698,95 @@ test("parseReviewOutput prefers a findings array over a trailing bare summary", 
   if (out.output.status === "complete") assert.equal(out.output.summary, "lossy");
 });
 
-// The repair turn adds its spend to the local `costUsd`. Every path after the
-// repair block must use that accumulated value, not the first session's cost,
-// or a repaired run records an understated cost. Guard the source directly.
-test("no callsite after the repair pass reads result.costUsd", () => {
-  const source = readFileSync(join(__dirname, "run.ts"), "utf-8");
-  const marker = "let costUsd = result.costUsd;";
-  const start = source.indexOf(marker);
-  assert.ok(start !== -1, "expected the repair cost accumulator");
-  const after = source.slice(start + marker.length);
-  assert.equal(after.includes("result.costUsd"), false);
+// --- the shared review pass ---
+//
+// `reviewPass` is the loop production and the eval both run, so these exercise it
+// through its injected `run` rather than reading `run.ts`'s text: a source
+// assertion survives any reformatting and misses a semantic change.
+
+const passBundle = (): ReviewRecord["bundle"] => ({
+  repo: "thegoodparty/ops",
+  prNumber: 42,
+  baseRef: "main",
+  baseSha: "aaaaaa",
+  headSha: "bbbbbb",
+  author: "swain",
+  title: "t",
+  body: "b",
+  diff: "diff --git a/foo.ts b/foo.ts\n--- a/foo.ts\n+++ b/foo.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+  changedFiles: ["foo.ts"],
+  priorFindings: [],
 });
 
-// The repair turn is only reachable if a schema mismatch gets past the
-// `errorSubtype` bail. A schema failure arrives as `error_agent` with `messages`
-// attached (`isRepairable` decided the answer's shape was the failure), so
-// treating every `errorSubtype` as terminal made the repair turn dead code for
-// the one failure it exists for — while the comment above it still promised the
-// turn. The bail has to key on the conversation, not on the subtype alone.
-test("a repairable failure does not take the terminal error path", () => {
-  const source = readFileSync(join(__dirname, "run.ts"), "utf-8");
-  const bail = /if \(result\.errorSubtype !== undefined && result\.messages === undefined\)/;
-  assert.match(source, bail, "the error bail must exclude a run carrying a repair conversation");
-  // A cap or an abort carries no `messages`, so it still fails here: the repair
-  // turn must not be reachable for a failure asking again cannot fix.
-  const agent = readFileSync(join(__dirname, "..", "framework", "agent.ts"), "utf-8");
-  assert.match(
-    agent,
-    /\.\.\.\(child\.repairable \? \{ messages: child\.messages \} : \{\}\)/,
-    "only a repairable failure carries the conversation, so nothing else can reach the repair turn",
-  );
+const clean = { status: "complete" as const, findings: [], summary: "clean" };
+
+// A schema mismatch arrives from the call layer as `error_agent` with the
+// conversation attached, so the repair turn keys on the conversation and not on
+// the subtype alone; reading the subtype alone made the turn unreachable for the
+// one failure it exists for.
+test("a schema failure the model can be asked about again is repaired, and both calls are billed", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    repair: true,
+    run: async (config, _, overrides) => {
+      if (config.name === "postmortem-selector") return { agent: config.name, output: '{"ids":[]}', durationMs: 1 };
+      if (overrides.continuation) {
+        assert.equal(overrides.continuation.length, 1);
+        return { agent: config.name, output: JSON.stringify(clean), durationMs: 1, costUsd: 0.5 };
+      }
+      return {
+        agent: config.name, output: "not an object at all", durationMs: 1,
+        costUsd: 0.25, errorSubtype: "error_agent",
+        messages: [{ role: "user", content: "review this" }],
+      };
+    },
+  });
+
+  assert.equal(pass.status, "complete");
+  // The understated-cost bug: a repaired run has to record both calls.
+  assert.equal(pass.costUsd, 0.75);
 });
 
+test("a failure carrying no conversation is terminal even when a repair turn is offered", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  let repairs = 0;
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    repair: true,
+    run: async (config, _, overrides) => {
+      if (overrides.continuation) repairs++;
+      return config.name === "postmortem-selector"
+        ? { agent: config.name, output: '{"ids":[]}', durationMs: 1 }
+        : { agent: config.name, output: "cap fired", durationMs: 1, costUsd: 1, errorSubtype: "error_max_steps" };
+    },
+  });
+
+  assert.equal(pass.status, "failed");
+  if (pass.status === "failed") assert.match(pass.reason, /error_max_steps/);
+  assert.equal(repairs, 0, "a cap carries no conversation, so asking again cannot fix it");
+});
+
+test("a replay offers no repair, so a schema mismatch stays a failed run", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    run: async (config) =>
+      config.name === "postmortem-selector"
+        ? { agent: config.name, output: '{"ids":[]}', durationMs: 1 }
+        : {
+            agent: config.name,
+            output: "not an object at all",
+            durationMs: 1,
+            costUsd: 0.25,
+            errorSubtype: "error_agent",
+            messages: [{ role: "user", content: "review this" }],
+          },
+  });
+
+  assert.equal(pass.status, "failed");
+  if (pass.status === "failed") assert.match(pass.reason, /agent error \(error_agent\)/);
+});
 
 // Case 11 of `docs/plan-gated-merges.md`'s corpus, "a commit pushed after
 // approval". It cannot be an eval replay: `replay.ts` scores one bundle at one

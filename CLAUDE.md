@@ -148,7 +148,7 @@ GitHub webhook → Lambda (webhook handler) → ECS Fargate task → review/run.
 
 ### Key directories
 
-- `delegate/framework/` — Agent registry and execution engine
+- `delegate/framework/` — Agent execution engine
 - `delegate/agents/` — Agent definitions (`pr-reviewer` and its subagents)
 - `delegate/lambdas/` — Lambda webhook handler with GitHub signature verification, ECS dispatch
 - `delegate/worker/` — Fargate container entrypoint, GitHub App auth, Dockerfile. The entrypoint enforces a hard wall-clock deadline (`AGENT_DEADLINE_MS`, default 45m) that aborts the agent and exits the task — ECS has no native per-task timeout, and the SDK's `maxTurns`/`maxBudgetUsd` caps only fire between turns, so a hung tool call would otherwise run forever. The entrypoint runs only `pr-reviewer` and rejects any other job. It checks out the PR's repo at the exact reviewed head SHA at `/app/review` before the agent starts, so the agent never clones mid-run — repo-agnostic, and the head SHA is resolved from the live PR on the re-review path where dispatch omits it.

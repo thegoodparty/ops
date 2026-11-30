@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { replayCase, replayToolGuard, resultFromRecord, loadRunResults } from "./replay";
 import type { Result, RunAgentImpl, CheckoutFn } from "./replay";
 import type { Bundle, ReviewRecord } from "../schema";
-import { toolSet } from "../../framework";
+import { toolSet } from "../../framework/types";
 import type { SubagentCall, ToolCallDecision, ToolCallHandler } from "../../framework/types";
 import { loadPostmortems } from "../postmortems";
 

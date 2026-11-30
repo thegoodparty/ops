@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { defineAgent, toolSet } from "../framework";
+import { toolSet } from "../framework/types";
+import type { AgentConfig } from "../framework/types";
 import { findPlanSteps, parsePlanBinding } from "../review/gating";
 import { GIT_TOOL_NAMES } from "../review/tool-names";
 import { promptDiff } from "../review/prompt-diff";
@@ -198,7 +199,7 @@ Rules:
 - Keep the same findings and summary. Change only what the schema rejected.
 - If a finding cannot be made valid, drop that finding rather than inventing one.`;
 
-export default defineAgent({
+export const prReviewer: AgentConfig = {
   name: "pr-reviewer",
   model: "claude-opus-5-5",
   subagents: prReviewerSubagents,
@@ -302,4 +303,4 @@ Finding fields:
 summary is posted as the review body and is the reasoning behind the verdict, written for a human reviewer who will check that the PR description, this review, and the code agree. 3–6 sentences: what the change does as you read it from the diff (and whether that matches the PR description), which areas the scout flagged and what the deep-reviewers verified or falsified in each, what the architect concluded about the design, and anything the human should confirm that you could not (migrations against real data, external behavior). Never put a finding in the summary: findings are inline comments and nothing else. A summary that says "no issues found" without saying what was checked is not acceptable.
 
 Never guess around a missing subagent result. If a deep-reviewer returned malformed JSON, emit status "failed" with the reason.`,
-});
+};

@@ -1,58 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import type { Result } from "./replay";
-
-type Registrar = (name: string, fn: () => unknown) => unknown;
-export type VitestGlobals = { describe: Registrar; it: Registrar & { concurrent: Registrar } };
-
-interface ReplaySuite<C> {
-  name: string;
-  cases: readonly C[];
-  id: (c: C) => string;
-  out: string;
-  replays: number;
-  force?: boolean;
-  canReuse: (result: Result) => boolean;
-  replay: (c: C, run: number) => Promise<Result>;
-  after?: (c: C, run: number, result: Result) => void;
-  planOnly?: boolean;
-}
-
-export const defineReplaySuite = <C>(
-  { name, cases, id, out, replays, force = false, canReuse, replay, after, planOnly }: ReplaySuite<C>,
-  { describe, it }: VitestGlobals = globalThis as typeof globalThis & VitestGlobals,
-): void => {
-  if (!Number.isInteger(replays) || replays < 1) {
-    throw new Error(`${name}: runs must be a positive integer`);
-  }
-  let pending = 0;
-  describe(name, () => {
-    for (const c of cases) {
-      const caseId = id(c);
-      for (let run = 1; run <= replays; run++) {
-        const path = join(out, caseId, `run-${run}.json`);
-        if (!force) {
-          try {
-            if (canReuse(JSON.parse(readFileSync(path, "utf-8")) as Result)) continue;
-          } catch (err) {
-            if (!(err instanceof SyntaxError) && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-          }
-        }
-        pending++;
-        if (planOnly) console.error(`  would replay ${caseId} run ${run}`);
-        it.concurrent(`${caseId} run ${run}`, async () => {
-          if (planOnly) return;
-          const result = await replay(c, run);
-          mkdirSync(dirname(path), { recursive: true });
-          writeFileSync(path, JSON.stringify(result, null, 2));
-          after?.(c, run, result);
-        });
-      }
-    }
-    console.error(`Replaying ${pending} run(s); ${cases.length * replays - pending} already had results`);
-    if (pending === 0) it("every run already had a result", () => {});
-  });
-};
+// The launcher: how a suite file is started under Vitest, and what it is told.
+//
+// A suite file is plain Vitest. It reads its run configuration from here, decides
+// which cases are already answered, and registers one `test.concurrent` per
+// remaining (case, run); Vitest schedules them and `--concurrency` caps the pool.
+// Nothing here registers tests on a suite's behalf, so there is no second way to
+// declare one.
 
 export interface ReplayRun {
   out: string;
@@ -77,6 +29,11 @@ export const readReplayRun = (): ReplayRun => {
 };
 
 export const runReplaySuite = async (file: string, run: ReplayRun, concurrency: number): Promise<void> => {
+  // A suite registers one test per (case, run), so either of these at zero would
+  // register nothing and read as a pass.
+  if (!Number.isInteger(run.replays) || run.replays < 1) {
+    throw new Error(`--replays must be a positive integer, got ${run.replays}`);
+  }
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new Error(`--concurrency must be a positive integer, got ${concurrency}`);
   }

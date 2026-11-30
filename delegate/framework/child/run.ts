@@ -2,8 +2,6 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { Output, generateText, stepCountIs } from "ai";
 import type { LanguageModel, ModelMessage } from "ai";
 import { buildTools } from "../../tools";
-import { applyGuards } from "../guards";
-import type { GuardSpec } from "../guards";
 import { schemaValidator } from "./schema-validator";
 import type {
   ChildFailure,
@@ -78,7 +76,8 @@ export const toTokenUsage = (usage: {
   };
 };
 
-export type ChildDeps = {  /** Cancel the run: the parent's abort, its spend cap and its deadline, one signal. */
+export type ChildDeps = {
+  /** Cancel the run: the parent's abort, its spend cap and its deadline, one signal. */
   signal?: AbortSignal;
   /** Injected by a test; production asks the parent over the pipe. */
   askSubagent?: (request: ChildRequest) => Promise<ParentResponse>;
@@ -86,8 +85,6 @@ export type ChildDeps = {  /** Cancel the run: the parent's abort, its spend cap
   provider?: (modelId: string) => LanguageModel;
   /** Called as each model step finishes, so the parent can price it mid-run. */
   onStep?: (event: ChildStepEvent) => void;
-  /** Called when the model asks for a subagent, so the parent can answer over the pipe. */
-  onRequest?: (request: ChildRequest) => void;
 };
 
 /**
@@ -101,7 +98,6 @@ export type ChildDeps = {  /** Cancel the run: the parent's abort, its spend cap
  */
 export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<ChildResult> => {
   const log: ChildToolCall[] = [];
-  const guards = spec.guards as GuardSpec[];
   let nextRequestId = 1;
 
   // The subagent channel. A subagent has its own model and its own spend, so the
@@ -109,11 +105,10 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
   // `generateText` here: that keeps a subagent's tokens attributable to the model
   // that spent them and its budget separate from the orchestrator's.
   const askSubagent = async (request: ChildRequest): Promise<ParentResponse> => {
-    if (deps.askSubagent !== undefined) return deps.askSubagent(request);
-    if (deps.onRequest === undefined) {
+    if (deps.askSubagent === undefined) {
       return { type: "response", id: request.id, ok: false, error: "subagents are unavailable in this runtime" };
     }
-    return (await deps.onRequest(request)) as never;
+    return deps.askSubagent(request);
   };
 
   const tools = buildTools(spec, log, (name, prompt) =>
@@ -207,9 +202,3 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
     return failure;
   }
 };
-
-// The guards are applied inside `buildTools`, through `applyGuards`, so a denied
-// call never reaches the tool body — the same authority the Claude harness gave
-// them through `PreToolUse`, held by the same implementation. Exported so a test
-// can assert the wiring rather than infer it.
-export { applyGuards };

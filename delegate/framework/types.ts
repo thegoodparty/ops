@@ -250,25 +250,3 @@ export type AgentResult = {
   errorSubtype?: string;
   subagentCalls?: SubagentCall[];
 };
-
-/**
- * Sum two runs' token counts, for the two places that make more than one call
- * for a single answer: `run.ts`'s repair turn and the eval's replay.
- *
- * `undefined` means "the harness reported nothing", which is not zero: a run
- * that answered no usage is a gap in the record, and adding it to a real count
- * has to leave the real count alone rather than read as a free run.
- */
-export const addUsage = (
-  a: TokenUsage | undefined,
-  b: TokenUsage | undefined,
-): TokenUsage | undefined => {
-  if (a === undefined) return b;
-  if (b === undefined) return a;
-  return {
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
-    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
-  };
-};

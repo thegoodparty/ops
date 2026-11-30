@@ -74,7 +74,7 @@ The workflow only runs for comments from users with `OWNER`, `MEMBER`, or `COLLA
 
 ### How replays are scheduled
 
-`suites/expected.eval.ts` and `suites/pairwise.eval.ts` each declare their cases and a replay function. Vitest schedules one concurrent test per uncached (case, run). `--concurrency` caps the whole pool. CI and local runs default to 4 for pairwise and 5 for expected-result replays. `npm test` checks that 25 replays can overlap with no model calls. To try 25 under real load, set the `DELEGATE_REPLAY_CONCURRENCY` Actions variable to `25` for a trial run. Check replay wall time, checkout failures, and provider throttling before keeping it. Delete the variable to restore both defaults.
+`suites/expected.eval.ts` and `suites/pairwise.eval.ts` are plain Vitest files: each declares its cases and registers one `test.concurrent` per uncached (case, run), and `suite.ts` only starts Vitest with the run configuration in the environment. `--concurrency` caps the whole pool. CI and local runs default to 4 for pairwise and 5 for expected-result replays. `npm test` checks that a replay launched from a Vitest worker reaches the provider, with no model credentials and no model call. To try 25 under real load, set the `DELEGATE_REPLAY_CONCURRENCY` Actions variable to `25` for a trial run. Check replay wall time, checkout failures, and provider throttling before keeping it. Delete the variable to restore both defaults.
 
 To list what would replay without calling a model, use `review:eval -- replay --dry-run` or `review:expect -- --mode replay --dry-run true`, plus your normal flags. An errored replay still writes a result; scoring decides how to count it.
 
@@ -90,7 +90,7 @@ npm run review:eval -- replay \
   --work-dir /tmp/review-eval
 ```
 
-For each case, clones the target repo at `bundle.headSha`, runs the agent exactly as production does, and writes a `Result` JSON per replay (`--replays`, default 1). Skips a replay that already has a readable result file, even if the review failed (use `--force` to re-run), so a case with one of two replays done replays only the second. Runs are independent: nothing waits on another run of the same case, so the pool is as wide as `--concurrency`.
+For each case, clones the target repo at `bundle.headSha`, runs the agent through the same review pass production runs (`reviewPass` in `delegate/review/run.ts`: post-mortem selection, the prompt, parsing, anchor placement, `decide`), and writes a `Result` JSON per replay (`--replays`, default 1). What a replay does not do is production's alone: it never posts, holds no lock, writes no record to S3, and offers no repair turn, so a schema mismatch there is a failed run rather than a second attempt. Skips a replay that already has a readable result file, even if the review failed (use `--force` to re-run), so a case with one of two replays done replays only the second. Runs are independent: nothing waits on another run of the same case, so the pool is as wide as `--concurrency`.
 
 Each replay is a full agent run — budget roughly $1–5 per case depending on diff size.
 

@@ -42,8 +42,9 @@ than a property of the runtime. The end state is not "delegate runs some other C
 `delegate` has no harness vendor to name. One provider is chosen per model, and per step when a step
 should use a different one.
 
-**One agent and two subagents, not a fleet.** `delegate/agents/index.ts` imports only
-`./pr-reviewer`; `delegate/worker/entrypoint.ts:44` refuses any other agent name at boot; the
+**One agent and two subagents, not a fleet.** `delegate/review/run.ts` imports
+`prReviewer` from `delegate/agents/pr-reviewer.ts` directly; `delegate/worker/entrypoint.ts` refuses
+any other agent name at boot (`job.agent !== "pr-reviewer"`); the
 webhook Lambda has one route (`delegate/lambdas/handler.ts:18-20`). So the migration is
 `pr-reviewer` and its three subagents — `scout`, `architect` and `deep-reviewer`, the keys of
 `prReviewerSubagents` (`pr-reviewer-subagents.ts`) — one seam, and the image. Everything else in

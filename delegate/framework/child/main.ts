@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import type { ChildEvent, ChildResult, ChildSpec, ParentResponse } from "../protocol";
+import type { ChildEvent, ChildRequest, ChildResult, ChildSpec, ParentResponse } from "../protocol";
 import { ChildSpecSchema, parseParentResponse } from "../protocol";
 import { runChild } from "./run";
 
@@ -48,15 +48,15 @@ const main = async (): Promise<void> => {
     }
   })();
 
-  const askSubagent = (request: { id: number; name: string; prompt: string }) =>
+  const askSubagent = (request: ChildRequest) =>
     new Promise<ParentResponse>((resolve) => {
       waiters.set(request.id, resolve);
-      emit({ type: "request", ...request });
+      emit(request);
     });
 
   let result: ChildResult;
   try {
-    result = await runChild(spec, { signal: controller.signal, onStep: emit, onRequest: askSubagent as never });
+    result = await runChild(spec, { signal: controller.signal, onStep: emit, askSubagent });
   } catch (err) {
     // `runChild` turns every model failure into a `ChildFailure`; this catches
     // only a bug in this file or in the tool set, and reports it the same way so
