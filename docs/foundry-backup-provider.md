@@ -970,14 +970,22 @@ A bot-approved PR that made the janitor's core append an `azure` entry, or ignor
 the validator's result, would touch no listed file and would need no override
 entry at all — and the janitor would write Azure into every key.
 
-**And the two tests that assert the guard actually runs sit outside that
-directory**, which is the last gap and the one a directory scope alone leaves:
-[`governance-parameters.test.ts`](../deploy-workbench/governance-parameters.test.ts)
-(`:592`) and [`preflight-governance.test.ts`](../deploy-workbench/preflight-governance.test.ts)
-both live at `deploy-workbench/` root, beside `bifrost-vk-mint.test.ts` and
-`bifrost-vk-janitor.test.ts` — the two files that would notice a deleted call
-through the resources they assert on
-([`bifrost-vk-mint.test.ts:194`](../deploy-workbench/bifrost-vk-mint.test.ts)).
+**And four tests sit outside that directory**, which is the last gap and the one
+a directory scope alone leaves. The two that actually pin the guard are at
+`deploy-workbench/` root:
+[`governance-parameters.test.ts:592`](../deploy-workbench/governance-parameters.test.ts)
+asserts `checkGovernanceOverrides` on a malformed document, and
+[`preflight-governance.test.ts`](../deploy-workbench/preflight-governance.test.ts)
+drives it through the preflight. The other two are
+[`bifrost-vk-mint.test.ts`](../deploy-workbench/bifrost-vk-mint.test.ts) and
+[`bifrost-vk-janitor.test.ts`](../deploy-workbench/bifrost-vk-janitor.test.ts),
+and the honest reason to own them is weaker than an earlier draft claimed:
+**neither references `checkGovernanceOverrides`.** They are worth owning because
+they assert on `governance-parameters.ts`'s published resources
+([`bifrost-vk-mint.test.ts:190-194`](../deploy-workbench/bifrost-vk-mint.test.ts)),
+so they are where a change to *what the parameters contain* would land — not
+because they would catch a deleted call. The call-pinning test is
+`governance-parameters.test.ts`, singular.
 
 So the re-own is **`/deploy-workbench/bifrost/`**, plus
 `deploy-workbench/governance-parameters.ts`,
@@ -1574,9 +1582,12 @@ the one that makes Azure reachable.
    That last one is not housekeeping, and it covers the **whole call chain**
    (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
    document, the parity tests *and* the two callers that make the validator run —
-   `governance-parameters.ts`, `scripts/preflight-governance.ts` — plus the test
-   that pins its behaviour. All of it lives under `deploy-workbench/`, one of the
-   four owner-less trees ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)).
+   `governance-parameters.ts`, `scripts/preflight-governance.ts` — plus all four
+   tests from §7.1 (`governance-parameters.test.ts`, `preflight-governance.test.ts`,
+   `bifrost-vk-mint.test.ts`, `bifrost-vk-janitor.test.ts`). **Seven patterns in
+   total: the `deploy-workbench/bifrost/` directory and six files.** All of it
+   lives under `deploy-workbench/`, one of the four owner-less trees
+   ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)).
    Without the re-own there is a two-PR route with no human review either way:
    delete the *call*, then add `azure` to `governance-overrides.json`. Neither PR
    touches the validator, and the janitor writes Azure into every key on every
