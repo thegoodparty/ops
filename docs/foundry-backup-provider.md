@@ -869,7 +869,9 @@ the finding that makes the earlier "one-line trust edit" recommendation wrong.
 > the way the existing scoped ones are: `opsWorkflowTrust("deploy-foundry.yml")`
 > for the trust, permissions a single `...pulumiBackendStatements("foundry")`
 > and nothing else. No cross-account assume, no workbench state paths, no
-> administrator policy. The trust also needs the environment subject beside the
+> administrator policy. Both files it lands in are already human-owned
+> ([`.github/CODEOWNERS:176-177`](../.github/CODEOWNERS)), so this role needs no
+> re-own — unlike the guard two paragraphs down. The trust also needs the environment subject beside the
 > ref subject, which `opsWorkflowTrust` does not currently express and which is a
 > small, reviewed extension of it.
 >
