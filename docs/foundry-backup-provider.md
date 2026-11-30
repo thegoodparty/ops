@@ -163,7 +163,8 @@ wording problem. The janitor runs every five minutes
 (`VK_JANITOR_INTERVAL_MINUTES = 5`,
 [`vk-janitor-contract.ts:83`](../deploy-workbench/bifrost/vk-janitor-contract.ts)),
 recomputes each managed key's complete desired governance from template plus
-per-person override, and sends `provider_configs` in full. On Bifrost's wire that
+per-person override, and sends `provider_configs` in full **for every key whose
+governance differs from it** — a key that already matches is not written. On Bifrost's wire that
 field is a **replacement set** — a supplied entry is created or updated and an
 entry the request omits is deleted
 ([`bifrost-reconciler.md`](./bifrost-reconciler.md), "A full copy of the
@@ -996,8 +997,8 @@ So the re-own is **`/deploy-workbench/bifrost/`**, plus
 `deploy-workbench/bifrost-vk-janitor.test.ts`, placed after the owner-less
 lines. That is seven patterns — a directory and six files — and it covers the
 validator, both callers, the janitor's and mint's cores and handlers, the
-observed-state module, the two documents, and the four tests that would notice a
-deleted call. It is a security-sensitive edit in the file that grants
+observed-state module, the two documents, and the four tests: the two that pin
+the call, and the two that assert on what the parameters publish. It is a security-sensitive edit in the file that grants
 the bot its authority, which is why it is reviewed rather than appended to a
 refusal — and it means §2's claim that the override guard is "not an enforcement
 layer" is doing less work than it sounds: the guard *is* the enforcement, and
