@@ -31,7 +31,8 @@ done < <(find . -path ./systemd -prune -o -type f -print0)
 
 # These stopped shipping to the host; copies from earlier deploys would
 # otherwise stay here forever.
-rm -rf "$DEST/scripts" "$DEST/skills" "$DEST/soul" "$DEST/bootstrap.sh"
+rm -rf "$DEST/scripts" "$DEST/skills" "$DEST/soul" "$DEST/bootstrap.sh" \
+  "$DEST/worker-patch"
 
 install -m 644 "$STAGE"/systemd/*.service "$STAGE"/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload

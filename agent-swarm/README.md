@@ -3,7 +3,7 @@
 ## What this is
 
 The deployment of [agent-swarm](https://github.com/desplega-ai/agent-swarm)
-v2.13.0 that shows up in Slack as **Delegate** and serves its dashboard at
+v2.16.3 that shows up in Slack as **Delegate** and serves its dashboard at
 https://delegate-swarm.infra.goodparty.org. One EC2 host in the infrastructure
 account runs the whole stack in Docker Compose. This file is how to operate it.
 
@@ -150,30 +150,28 @@ on every boot and only carries the keys that are in the secret. `/share` and
 
 ## Upgrade agent-swarm
 
-The lead and both workers do not run the upstream worker image directly.
-`up.sh` builds `delegate-swarm-worker:<version>-<patch hash>` from
-`host/worker-patch/Dockerfile`, which starts from
-`ghcr.io/desplega-ai/agent-swarm-worker:<version>` and upgrades Node to
-22.23.4 (the [October 2026 security
-release](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases));
-upstream images up to v2.4.5 still ship 22.23.3. The build fails if Node is
-still older than v22.23.4. `render-env.sh` writes the patch hash to `.env`
-as `WORKER_PATCH_HASH`, so the tag changes, and the agents are rebuilt and
-recreated, only when the version or the Dockerfile changes. A deploy that
-changes neither builds nothing and restarts no agent. The API image has no
-Node and is used as is.
+The lead and both workers run the upstream worker image as is. Until
+v2.16.3 `up.sh` built `delegate-swarm-worker:<version>-<patch hash>` from
+`host/worker-patch/Dockerfile`, because upstream images up to v2.4.5 shipped
+Node 22.23.3, which the [October 2026 security
+release](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases)
+fixes in 22.23.4. The worker image from v2.16.3 ships Node v22.23.5, so the
+patch, the build in `up.sh` and `WORKER_PATCH_HASH` in `render-env.sh` are
+gone. `install.sh` deletes a leftover `worker-patch/` from the host. Adding a
+patch back means restoring all three: the directory, the build in `up.sh`,
+and a tag that carries the file's hash, or compose will not recreate the
+agents when the patch changes. The API image has no Node and is used as is.
 
 1. Edit `AGENT_SWARM_VERSION` in `host/render-env.sh`. It is the only place
    the version lives.
 2. Check the new worker's Node:
    `docker run --rm --entrypoint node ghcr.io/desplega-ai/agent-swarm-worker:<version> -v`.
-   If it is v22.23.4 or later, delete `host/worker-patch/`, point
-   `x-worker-base` in `host/docker-compose.yml` back at that image, and
-   drop the build from `up.sh` and `WORKER_PATCH_HASH` from
-   `render-env.sh`.
+   v22.23.4 or later is all that is needed; there is no patch directory to
+   maintain. A security release the image misses is the one reason to add one
+   back (see above).
 3. Merge. `up.sh` sees the dashboard marker
    (`ui-dist/.agent-swarm-version`) is stale and rebuilds the UI from the new
-   tag, builds the worker image, then recreates every agent-swarm container.
+   tag, then recreates every agent-swarm container.
 
    A recreate is an outage, not a restart: the api leaves the compose network
    and is gone until its replacement is listening. That window is the drain

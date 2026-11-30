@@ -100,7 +100,7 @@ fi
   echo
   echo "# --- static ---"
   cat <<'EOF'
-AGENT_SWARM_VERSION=2.13.0
+AGENT_SWARM_VERSION=2.16.3
 NODE_ENV=production
 HARNESS_PROVIDER=pi
 # One model, Fireworks US-only. The provider id is `fireworks-us`, not the
@@ -139,7 +139,6 @@ EOF
   echo
   echo "SWARM_AUTH=$SWARM_AUTH"
   echo "GITHUB_DISABLE=$GITHUB_DISABLE"
-  echo "WORKER_PATCH_HASH=$(sha256sum /opt/agent-swarm/worker-patch/Dockerfile | cut -c1-12)"
 } >"$TMP"
 
 chmod 600 "$TMP"

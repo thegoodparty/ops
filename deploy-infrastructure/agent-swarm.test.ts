@@ -84,20 +84,19 @@ describe("delegate swarm host files", () => {
     }
   });
 
-  // The upstream worker image ships a Node with known CVEs; the agents run
-  // the image up.sh builds from worker-patch/ instead.
-  it("runs every agent on the patched worker image", () => {
-    assert.ok(hostFiles().includes("worker-patch/Dockerfile"));
+  // The upstream worker image is used as is. compose recreates the agents
+  // whenever its tag changes, which a version bump does.
+  it("runs every agent on the upstream worker image", () => {
     const compose = fs.readFileSync(
       path.join(HOST_DIR, "docker-compose.yml"),
       "utf8",
     );
-    assert.ok(!compose.includes("ghcr.io/desplega-ai/agent-swarm-worker"));
     assert.ok(
       compose.includes(
-        `image: "delegate-swarm-worker:\${AGENT_SWARM_VERSION:-${pinnedVersion()}}-\${WORKER_PATCH_HASH:?rendered by render-env.sh}"`,
+        `image: "ghcr.io/desplega-ai/agent-swarm-worker:\${AGENT_SWARM_VERSION:-${pinnedVersion()}}"`,
       ),
     );
+    assert.ok(!compose.includes("delegate-swarm-worker:"));
   });
 
   it("falls back to the pinned version on every image tag", () => {
@@ -155,13 +154,14 @@ describe("data volume cleanup", () => {
     assert.match(install, /^systemctl enable --now agent-swarm-disk-cleanup\.timer$/m);
   });
 
-  // A worker image built by up.sh has no container until compose starts it,
-  // and pull_policy: never means a pruned one cannot come back.
+  // A deploy swaps the api and the agents and applies migrations while it
+  // does; disk-cleanup.sh must not prune images or the volumes at the same
+  // time, so it takes the same lock up.sh holds for its whole run.
   it("never prunes images while up.sh holds the deploy lock", () => {
     const up = fs.readFileSync(path.join(HOST_DIR, "up.sh"), "utf8");
     const script = fs.readFileSync(path.join(HOST_DIR, "disk-cleanup.sh"), "utf8");
     const lock = up.indexOf("flock 9");
-    assert.ok(lock > 0 && lock < up.indexOf("docker build"));
+    assert.ok(lock > 0 && lock < up.indexOf("docker compose"));
     assert.ok(script.indexOf("flock -n 9") < script.indexOf("docker image prune"));
     assert.match(script, /exec 9>>\/opt\/agent-swarm\/\.deploy\.lock/);
   });
