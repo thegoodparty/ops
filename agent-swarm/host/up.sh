@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd /opt/agent-swarm
-# disk-cleanup.sh skips its image and build cache prune while this is held: a
-# just-built worker image has no container yet and cannot be pulled back.
 exec 9>>.deploy.lock
 flock 9
 ./render-env.sh
@@ -12,11 +10,6 @@ auth="$(sed -n 's/^SWARM_AUTH=//p' .env)"
 built="$(cat ui-dist/.agent-swarm-version 2>/dev/null || true)"
 if [[ "$built" != "$version+$auth" ]]; then
   ./build-ui.sh
-fi
-
-worker_image="delegate-swarm-worker:$version-$(sed -n 's/^WORKER_PATCH_HASH=//p' .env)"
-if ! docker image inspect "$worker_image" >/dev/null 2>&1; then
-  docker build --build-arg AGENT_SWARM_VERSION="$version" -t "$worker_image" worker-patch
 fi
 
 # Bind-mounted into caddy; it must exist before compose starts it, or docker

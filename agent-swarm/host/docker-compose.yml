@@ -1,4 +1,4 @@
-# agent-swarm 2.13.0 on delegate-swarm.infra.goodparty.org
+# agent-swarm 2.16.3 on delegate-swarm.infra.goodparty.org
 # Derived from docker-compose.example.yml at that tag. .env is rendered by
 # render-env.sh from Secrets Manager:DELEGATE_SWARM; never edit .env by hand.
 # Start with: ./up.sh  (docker compose --profile tls [--profile sso] up -d)
@@ -71,12 +71,12 @@ x-worker-env: &worker-env
   AWS_CONFIG_FILE: /etc/delegate-swarm/aws-config
   AWS_SDK_LOAD_CONFIG: "1"
 
-# Built by up.sh from worker-patch/ on top of the upstream worker image. The
-# tag changes with the version or the patch, which is what makes compose
-# recreate the agents; an unchanged tag is not rebuilt.
+# The upstream worker image, used as is. Its tag carries the version, so a
+# bump makes compose recreate every agent; a tag that is already local is not
+# rebuilt.
 x-worker-base: &worker-base
-  image: "delegate-swarm-worker:${AGENT_SWARM_VERSION:-2.13.0}-${WORKER_PATCH_HASH:?rendered by render-env.sh}"
-  pull_policy: never
+  image: "ghcr.io/desplega-ai/agent-swarm-worker:${AGENT_SWARM_VERSION:-2.16.3}"
+  pull_policy: missing
   entrypoint: *agent-entrypoint
   platform: linux/amd64
   stop_grace_period: 60s
@@ -88,7 +88,7 @@ x-worker-base: &worker-base
 
 services:
   # agent-fs: the swarm's shared file store, mounted as /afs in agents and
-  # catalog scripts. Taken from docker-compose.example.yml at 2.13.0. Files live
+  # catalog scripts. Taken from docker-compose.example.yml at 2.16.3. Files live
   # in a local MinIO on the data volume, not in AWS. No ports are published:
   # only the API and the agents reach it, over the compose network. The MinIO
   # root login is upstream's default for the same reason; anything that can
@@ -128,7 +128,7 @@ services:
     logging: *logging
 
   agent-fs:
-    image: ghcr.io/desplega-ai/agent-fs:0.18.26
+    image: ghcr.io/desplega-ai/agent-fs:0.18.42
     platform: linux/amd64
     depends_on:
       minio-init:
@@ -187,7 +187,7 @@ services:
     logging: *logging
 
   api:
-    image: "ghcr.io/desplega-ai/agent-swarm:${AGENT_SWARM_VERSION:-2.13.0}"
+    image: "ghcr.io/desplega-ai/agent-swarm:${AGENT_SWARM_VERSION:-2.16.3}"
     platform: linux/amd64
     stop_grace_period: 60s
     pids_limit: 1024
