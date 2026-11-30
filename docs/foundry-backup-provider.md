@@ -590,22 +590,23 @@ export type FoundryPending = { covers: string; deployment: string; because: stri
 
 export const FOUNDRY_DEPLOYMENTS: FoundryDeployment[] = [ /* §5.2's non-gap rows */ ];
 export const FOUNDRY_GAPS: FoundryGap[] = [ /* §5.2's four gap rows */ ];
-export const FOUNDRY_PENDING: FoundryPending[] = [ /* rest of §5.2, until step 9 */ ];
+export const FOUNDRY_PENDING: FoundryPending[] = [ /* rest of §5.2, until promoted */ ];
 export const foundryDeploymentNames = (): string[] => …;
 ```
 
 **`FOUNDRY_PENDING` exists because the plan's own rollout contradicts a two-state
 test, and that took a review round to notice.** Step 4 ships one deployment
-(`gpt-6.2-sol`) and step 9 adds the rest, so at the end of step 5 four mapped
-classes are in neither `FOUNDRY_DEPLOYMENTS` nor `FOUNDRY_GAPS` — and a test
+(`gpt-6.2-sol`) and the rest are promoted later one PR at a time, so at the end
+of step 5 four mapped classes are in neither `FOUNDRY_DEPLOYMENTS` nor
+`FOUNDRY_GAPS` — and a test
 demanding exactly one of two would be red on the very commit that introduces it.
 The fix is a third state rather than a looser assertion, because the alternative
 is worse: putting those four in `FOUNDRY_GAPS` would be false and would corrupt
 the runbook's list of classes that genuinely do not fail over. `FOUNDRY_PENDING`
 is a class that *has* an Azure destination and does not have a deployment yet,
-which is a different fact from either, and it is deleted entry by entry as step 9
-promotes each one — the test asserts all three lists partition the served
-classes, so a stale pending entry is red.
+which is a different fact from either, and it is deleted entry by entry as each
+promotion PR lands, before step 8 can close (§9). The test asserts all three
+lists partition the served classes, so a stale pending entry is red.
 
 Four consumers, and that is the point of a module rather than a JSON file:
 
@@ -796,16 +797,22 @@ carries resource-group management, which is how an ephemeral second RG appears.
 `Cognitive Services Contributor` is the family-scoped built-in and is what the
 account and its deployments need.
 
-**The residual, stated because a reviewer will find it.** The identity that
-applies a Policy assignment can also exclude or remove it. So the control is not
-architectural against the deploy identity; it is PR review plus the Azure
-Activity Log. That is the same residual the AWS side already lives with —
-`github-actions-pulumi-deploy` carries `AdministratorAccess` and the trust policy
-is the whole control ([`workbench-account.md`](./workbench-account.md), "The
-deploy role") — and the plan should say so rather than imply Azure is stronger.
-If that residual is unacceptable, the alternative is that Policy assignments stay
-a human act (item 4 of the checklist below) and the stack never holds the
-authority to remove them.
+**The residual, and why the plan's answer is to take it off the pipeline.** The
+identity that applies a Policy assignment can also exclude or remove it, so a
+Policy is only a control against an identity that does not hold that authority.
+Keeping the assignments a human act (§7.1 item 4) is what makes them a boundary
+against the deploy identity rather than a promise it makes about itself, and it
+is why step 4 verifies them instead of owning them.
+
+That decision has a cost worth naming: it is a manual step per environment, so a
+rebuild does not reproduce the guardrails without somebody following the
+runbook. The alternative — the assignments in the stack — buys reproducibility
+and gives up the boundary, because the deploy SP would then hold
+`Resource Policy Contributor` and could remove what it applied. §12.4 keeps that
+door open and nothing blocks on it. What is *not* true any more is that the
+residual applies to today's design: with the assignments out of the pipeline, the
+only residual is Azure's own audit trail, not a permission the deploy identity
+holds.
 
 **The workflow.** `.github/workflows/deploy-foundry.yml`:
 
@@ -1001,10 +1008,10 @@ Every item names what it blocks. "Phase N" refers to §9.
    (a) allowed locations, Deny, explicit US list; (b) permitted deployment SKUs,
    pinned to `GlobalStandard`; (c) optionally, the preview "approved Registry
    Models" definition with its API version pinned. *Where*: subscription scope.
-   *Who*: the human bootstrap identity, unless §7.1's residual is accepted and
-   they are created out of band. *Blocks*: step 4 — assigning them afterwards means
-   the first account was created without them, which is the thing they exist to
-   prevent.
+   *Who*: the human bootstrap identity (§7.1), and the stack only verifies them
+   (step 4). Moving them into the pipeline is §12.4's open question and is not
+   part of this plan. *Blocks*: step 4 — assigning them afterwards means the
+   first account was created without them, which is what they exist to prevent.
 5. **Deploy app registration + service principal**, out of band. Record
    `client_id`, `tenant_id`, `subscription_id`. *Blocks*: step 3.
 6. **Federated identity credential** on that app: issuer
