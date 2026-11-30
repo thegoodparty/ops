@@ -942,30 +942,44 @@ which the janitor writes Azure into every key on every tick (§2). The bot's
 approval record is the only thing standing between those two PRs and the hole,
 and one PR can be approved and the other can be, with no human in either.
 
-So step 5 carries a **CODEOWNERS re-own**: owner lines after the owner-less lines
-(last match wins, the rule
-[`.github/CODEOWNERS:169-173`](../.github/CODEOWNERS) already records), covering
-**the whole call chain, not just the validator.** That distinction is the subtler
-half of the finding: `checkGovernanceOverrides`
-is called from exactly two places,
-[`governance-parameters.ts:151`](../deploy-workbench/governance-parameters.ts)
-(the apply-time throw) and
-[`scripts/preflight-governance.ts:84`](../deploy-workbench/scripts/preflight-governance.ts)
-(plus `:127`, `:332`, `:348`), and its behaviour is pinned by
-[`governance-parameters.test.ts:592`](../deploy-workbench/governance-parameters.test.ts).
-The janitor never re-validates — it reads the parameter and reconciles it
-(`vk-janitor-handler.ts:848-856`). So a re-own of the validator alone leaves a
-two-PR bot-approved route: delete the *call*, then add `azure` to the overrides.
-Neither PR touches the validator, and the janitor writes Azure into every key.
+So step 5 carries a **CODEOWNERS re-own, scoped by directory** — and both halves
+of that are the correction of an earlier draft, which listed individual files.
 
-The re-own therefore covers: `bifrost/governance-desired-state.ts`,
-`governance-parameters.ts`, `governance-parameters.test.ts`,
-`scripts/preflight-governance.ts`, `bifrost/vk-mint-template.json`,
-`bifrost/governance-overrides.json`, and the parity tests beside them. That is a
-files-then-directory edit in a security-sensitive file, which is why it is
-reviewed rather than appended to a refusal. It also means §2's claim that the
-override guard is "not an enforcement layer" is doing less work than it sounds:
-the guard *is* the enforcement, and CODEOWNERS is what makes it survive a merge.
+**Directory, not files, because this file says so.** The rule at
+[`.github/CODEOWNERS:144-149`](../.github/CODEOWNERS) is "scope by directory. A
+file-scoped opt-out leaves the same hole one file over", and a file-scoped
+re-own has exactly that defect in reverse: a new file beside
+`governance-desired-state.ts` would land bot-approvable while every listed file
+stayed owned.
+
+**And the file list was incomplete in the way that mattered most.** The validator
+is only the first link. `checkGovernanceOverrides` is called from
+[`governance-parameters.ts:151`](../deploy-workbench/governance-parameters.ts)
+and [`scripts/preflight-governance.ts:84`](../deploy-workbench/scripts/preflight-governance.ts)
+(`:127`, `:332`, `:348`), and its behaviour is pinned at
+[`governance-parameters.test.ts:592`](../deploy-workbench/governance-parameters.test.ts) —
+but the code that actually *builds and sends* `provider_configs` on every tick
+is elsewhere, and none of it was on the list:
+[`vk-janitor-core.ts`](../deploy-workbench/bifrost/vk-janitor-core.ts) (the
+replacement set, sent on every `PUT`),
+[`vk-janitor-handler.ts`](../deploy-workbench/bifrost/vk-janitor-handler.ts),
+[`vk-mint-core.ts`](../deploy-workbench/bifrost/vk-mint-core.ts),
+[`vk-mint-handler.ts`](../deploy-workbench/bifrost/vk-mint-handler.ts) and
+[`vk-governance-observed.ts`](../deploy-workbench/bifrost/vk-governance-observed.ts).
+A bot-approved PR that made the janitor's core append an `azure` entry, or ignore
+the validator's result, would touch no listed file and would need no override
+entry at all — and the janitor would write Azure into every key.
+
+So the re-own is **`/deploy-workbench/bifrost/`**, plus
+`deploy-workbench/governance-parameters.ts` and
+`deploy-workbench/scripts/preflight-governance.ts` with their tests, placed after
+the owner-less lines. That is four patterns, and it covers the validator, both
+callers, the janitor's and mint's cores and handlers, the observed-state module
+and the two documents. It is a security-sensitive edit in the file that grants
+the bot its authority, which is why it is reviewed rather than appended to a
+refusal — and it means §2's claim that the override guard is "not an enforcement
+layer" is doing less work than it sounds: the guard *is* the enforcement, and
+CODEOWNERS is what makes it survive a merge.
 
 And `UNMANAGED_PROVIDERS` **must live in a production module** that both the
 validator and the tests import, not in a test file. `governance-desired-state.ts`
@@ -1131,8 +1145,8 @@ new one:
 | `AZURE_CLIENT_ID` | same | same |
 | `AZURE_CLIENT_SECRET` | same | same |
 
-**Five places change, and the fifth is the one that is easy to miss — so easy
-that this plan missed it in its first draft.** `HUMAN_KEYS` is only the
+**Six places change, and two of them are the easy ones to miss — so easy that
+this plan missed both in its early drafts.** `HUMAN_KEYS` is only the
 *allow-list* for `--env-file` parsing
 ([`fill-secrets.sh:287-290`](../deploy-workbench/bifrost/fill-secrets.sh)). What
 the script actually prompts for and writes is the hard-coded argument list at
@@ -1141,7 +1155,7 @@ Extending only `HUMAN_KEYS` leaves the tests green — `config.test.ts` reads th
 array and `ecs.test.ts` checks its own pinned literal — while the script never
 writes the keys, the preflight check then fails the step 5 deploy
 (`missingSecretKeys`, `preflight-secrets.ts:565-598`), and the failure arrives
-as a red apply rather than as a red suite. So the five places are:
+as a red apply rather than as a red suite. So the six places are:
 
 1. `GATEWAY_SECRET_KEYS` gains the three names (`ecs.ts:369-375`). ECS then
    resolves them from `bifrost/gateway` into the container's environment.
@@ -1158,8 +1172,20 @@ as a red apply rather than as a red suite. So the five places are:
    the required-keys sweep treat as mandatory (`:407-420`), so leaving them out
    would let a secret that has never held an Azure key pass `--check` — and
    `--check` is the thing somebody runs before a deploy. Add them and `--check`
-   exits non-zero until they are written, which is the correct direction: it is
-   the same failure `missingSecretKeys` gives at the apply, surfaced earlier.
+   exits non-zero until they are written, which is the correct direction: the
+   same failure `missingSecretKeys` gives at the apply, surfaced earlier.
+6. **`fill-secrets.test.ts`'s fixtures and counts move with it**, and the plan
+   missed this until a review round found it. The test runs the real script
+   against a stub `aws`, and its `GATEWAY_KEYS` fixture
+   ([`:80-86`](../deploy-workbench/bifrost/fill-secrets.test.ts)) has no
+   `AZURE_*` entries. Adding them to `REQUIRED_KEYS` makes `--check` report
+   three unset keys, so the "every required key is present" cases stop returning
+   0 and the `Still unset (1)` / `Still unset (5)` counts at `:179` and `:189`
+   change. Step 5's "npm test green" acceptance is unachievable until this file
+   changes, which is why it is a place in the list rather than a footnote.
+   It should also gain the positive case from the item above: `--check` exits
+   non-zero when the Azure keys are absent, since that is the behaviour item 5
+   relies on.
 
 `config.test.ts:326-345` then needs nothing: it requires every `env.NAME` in
 `config.json` to be one `fill-secrets.sh` declares or one the task definition
@@ -1529,7 +1555,7 @@ the one that makes Azure reachable.
    `config.json` carrying a **visibly fake, non-empty** credential — the
    deployment names from the module, the `azure_key_config` classification,
    `GATEWAY_SECRET_KEYS`/`HUMAN_KEYS`/`collect_human`/`REQUIRED_KEYS`/the pinned
-   literal (§7.2's five places), `UNMANAGED_PROVIDERS` plus the **override
+   literal (§7.2's six places), `UNMANAGED_PROVIDERS` plus the **override
    validator refusal** from §2, the two test rewrites, and the **CODEOWNERS
    re-own** from §7.1.
 
@@ -1600,23 +1626,18 @@ the one that makes Azure reachable.
      `provider_configs` is byte-identical to before, the run log shows no Azure
      entry and no `changed`, and a key with an Azure override is now **refused by
      validation** rather than composed.
-   - **The `collect_human` check, which no test in the suite covers — and it has
-     to run *before* the sentinel is written.** `collect_human` prints
-     `already set, keeping` for a key present in the secret when `FORCE == 0`
-     (`:325-327`), so once the sentinel exists the check shows nothing. Run it
-     first: `fill-secrets.sh --dry-run` in interactive mode against the *existing*
-     secret, and confirm the **gateway** pass offers the three `AZURE_*` keys.
-     That is the `collect_human` call at `:535`, the only one that takes them —
-     the oauth2-proxy call at `:556` takes `OAUTH2_PROXY_CLIENT_ID` and
-     `..._SECRET` only, so a check asserting "both passes" could never pass.
-     `--dry-run` prints the keys it *would* write and writes nothing
-     (`:363-367`), which is the only safe way to exercise the hard-coded
-     argument list: the script hard-codes both secret names (`:46-47`), refuses
-     to run outside the workbench account (`:134-139`), and always runs both
-     passes, so there is no scratch-secret invocation and inventing one would
-     test a modified script. The `--env-file` path exercises `HUMAN_KEYS` and
-     `read_env_file` only, so a green suite does not prove this, and the failure
-     mode is a red apply — `--check` exits non-zero until the keys are written.
+   - **An automated test for the `collect_human` list, which the repo can
+     already run.** An earlier draft called this untestable and specified a
+     manual `--dry-run` instead; that was wrong.
+     [`fill-secrets.test.ts`](../deploy-workbench/bifrost/fill-secrets.test.ts)
+     already runs the real script against a stub `aws` that passes the account
+     guard (`:134-139`) and serves the secrets from fixtures, and it already
+     drives `--dry-run` that way (`:201-213`). So the test is: run
+     `--env-file <tmp> --dry-run` against a fixture `bifrost/gateway` without the
+     three keys, assert the gateway pass reads all three and they appear on the
+     would-write line (`:364`), and assert the oauth2-proxy pass does not offer
+     them. No live account, no TTY, and — unlike the manual check — no dependence
+     on whether the sentinel has been written yet.
 
 6. **The Azure budget, before the credential.** An Azure budget with actual and
    forecast alerts, sized to the fallback's expected ceiling, and its alert
