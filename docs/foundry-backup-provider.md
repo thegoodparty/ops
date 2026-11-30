@@ -192,7 +192,7 @@ that is not an enforcement layer**, because the enforcement is still Bifrost's:
 **override validation refuses any provider in `UNMANAGED_PROVIDERS`**, with a
 test, beside the existing `checkProviderConfig` refusals. Without it the
 invariant is "no managed key has Azure, unless somebody writes an override",
-which is not the invariant this plan claims. It goes in step 4, not later,
+which is not the invariant this plan claims. It goes in step 5, not later,
 because until it exists a single override line defeats the thing the whole
 document is about.
 
@@ -233,7 +233,7 @@ managed template ⊆ config.json, and every configured-but-unmanaged provider
 is declared as such in one place, with a comment saying why.
 ```
 
-Concretely, in step 5 (and step 7, for the parity rewrites):
+Concretely, in step 5:
 
 - `config.test.ts`'s provider-set assertion becomes: every provider in
   `SERVED_MODEL_CLASSES` is in the file, and every provider in the file is
@@ -585,10 +585,27 @@ export type FoundryDeployment = {
 /** Served classes with no Azure-sold destination. Declared, not omitted. */
 export type FoundryGap = { covers: string; why: string };
 
+/** Mapped, but the deployment is not built yet. Distinct from a gap. */
+export type FoundryPending = { covers: string; deployment: string; because: string };
+
 export const FOUNDRY_DEPLOYMENTS: FoundryDeployment[] = [ /* §5.2's non-gap rows */ ];
 export const FOUNDRY_GAPS: FoundryGap[] = [ /* §5.2's four gap rows */ ];
+export const FOUNDRY_PENDING: FoundryPending[] = [ /* rest of §5.2, until step 9 */ ];
 export const foundryDeploymentNames = (): string[] => …;
 ```
+
+**`FOUNDRY_PENDING` exists because the plan's own rollout contradicts a two-state
+test, and that took a review round to notice.** Step 4 ships one deployment
+(`gpt-6.2-sol`) and step 9 adds the rest, so at the end of step 5 four mapped
+classes are in neither `FOUNDRY_DEPLOYMENTS` nor `FOUNDRY_GAPS` — and a test
+demanding exactly one of two would be red on the very commit that introduces it.
+The fix is a third state rather than a looser assertion, because the alternative
+is worse: putting those four in `FOUNDRY_GAPS` would be false and would corrupt
+the runbook's list of classes that genuinely do not fail over. `FOUNDRY_PENDING`
+is a class that *has* an Azure destination and does not have a deployment yet,
+which is a different fact from either, and it is deleted entry by entry as step 9
+promotes each one — the test asserts all three lists partition the served
+classes, so a stale pending entry is red.
 
 Four consumers, and that is the point of a module rather than a JSON file:
 
@@ -597,11 +614,12 @@ Four consumers, and that is the point of a module rather than a JSON file:
 2. `config.json`'s Azure key carries exactly `foundryDeploymentNames()` —
    enforced by a test beside the existing class assertions.
 3. `config.test.ts`'s coverage assertion requires every *managed* class to
-   appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers` (as a string) and
-   `FOUNDRY_GAPS[].covers`. Exactly one, in both directions: a class in both is
-   a contradiction, a class in neither is an unrecorded loss, and a gap that
-   gains a deployment must have its gap entry deleted in the same diff. That is
-   what makes the §5.2 table unable to go stale without a red suite.
+   appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers`,
+   `FOUNDRY_GAPS[].covers` and `FOUNDRY_PENDING[].covers`. Exactly one, in both
+   directions: a class in two is a contradiction, a class in none is an
+   unrecorded loss, and a class moving between lists must leave the old entry
+   deleted in the same diff. That is what makes the §5.2 table unable to go stale
+   without a red suite.
 4. The gap list is also the **fallback runbook's** source (§9 phase 4): it is
    the machine-readable answer to "which classes do not fail over", which is the
    question somebody asks at 3am.
@@ -907,15 +925,30 @@ which the janitor writes Azure into every key on every tick (§2). The bot's
 approval record is the only thing standing between those two PRs and the hole,
 and one PR can be approved and the other can be, with no human in either.
 
-So step 4 carries a **CODEOWNERS re-own**: an owner line after the owner-less
-lines (last match wins, the rule
-[`.github/CODEOWNERS:169-173`](../.github/CODEOWNERS) already records) covering the
-validator module, the template, the overrides document, the parity tests and the
-constant's module. That is a files-then-directory edit in a security-sensitive
-file, which is why it is its own reviewed change rather than an addition to a
-refusal. It also means the plan's own claim from §2 — that the override guard is
-"not an enforcement layer" — is doing less work than it sounds: the guard *is*
-the enforcement, and CODEOWNERS is what makes it survive a merge.
+So step 5 carries a **CODEOWNERS re-own**: owner lines after the owner-less lines
+(last match wins, the rule
+[`.github/CODEOWNERS:169-173`](../.github/CODEOWNERS) already records), covering
+**the whole call chain, not just the validator.** That distinction is the subtler
+half of the finding: `checkGovernanceOverrides`
+is called from exactly two places,
+[`governance-parameters.ts:151`](../deploy-workbench/governance-parameters.ts)
+(the apply-time throw) and
+[`scripts/preflight-governance.ts:84`](../deploy-workbench/scripts/preflight-governance.ts)
+(plus `:127`, `:332`, `:348`), and its behaviour is pinned by
+[`governance-parameters.test.ts:592`](../deploy-workbench/governance-parameters.test.ts).
+The janitor never re-validates — it reads the parameter and reconciles it
+(`vk-janitor-handler.ts:848-856`). So a re-own of the validator alone leaves a
+two-PR bot-approved route: delete the *call*, then add `azure` to the overrides.
+Neither PR touches the validator, and the janitor writes Azure into every key.
+
+The re-own therefore covers: `bifrost/governance-desired-state.ts`,
+`governance-parameters.ts`, `governance-parameters.test.ts`,
+`scripts/preflight-governance.ts`, `bifrost/vk-mint-template.json`,
+`bifrost/governance-overrides.json`, and the parity tests beside them. That is a
+files-then-directory edit in a security-sensitive file, which is why it is
+reviewed rather than appended to a refusal. It also means §2's claim that the
+override guard is "not an enforcement layer" is doing less work than it sounds:
+the guard *is* the enforcement, and CODEOWNERS is what makes it survive a merge.
 
 And `UNMANAGED_PROVIDERS` **must live in a production module** that both the
 validator and the tests import, not in a test file. `governance-desired-state.ts`
@@ -971,7 +1004,7 @@ Every item names what it blocks. "Phase N" refers to §9.
    the first account was created without them, which is the thing they exist to
    prevent.
 5. **Deploy app registration + service principal**, out of band. Record
-   `client_id`, `tenant_id`, `subscription_id`. *Blocks*: step 2.
+   `client_id`, `tenant_id`, `subscription_id`. *Blocks*: step 3.
 6. **Federated identity credential** on that app: issuer
    `https://token.actions.githubusercontent.com`, audience
    `api://AzureADTokenExchange`, subject
@@ -1089,7 +1122,7 @@ the script actually prompts for and writes is the hard-coded argument list at
 `collect_human` ([`:535`](../deploy-workbench/bifrost/fill-secrets.sh)).
 Extending only `HUMAN_KEYS` leaves the tests green — `config.test.ts` reads that
 array and `ecs.test.ts` checks its own pinned literal — while the script never
-writes the keys, the preflight check then fails the step 7 deploy
+writes the keys, the preflight check then fails the step 5 deploy
 (`missingSecretKeys`, `preflight-secrets.ts:565-598`), and the failure arrives
 as a red apply rather than as a red suite. So the four places are:
 
@@ -1107,7 +1140,7 @@ as a red apply rather than as a red suite. So the four places are:
 `config.test.ts:326-345` then needs nothing: it requires every `env.NAME` in
 `config.json` to be one `fill-secrets.sh` declares or one the task definition
 supplies, and it reads `HUMAN_KEYS` from the script rather than carrying a copy
-(`:229-235`). So step 2 is what makes the config reference legal, and step 3 is
+(`:229-235`). So item 2 is what makes the config reference legal, and item 3 is
 what makes it *exist*.
 
 `CLIENT_SECRET` is the one value that must not be in `config.json`: it is
@@ -1338,7 +1371,8 @@ therefore carries one genuinely dangerous change (classification) instead of two
 
 ## 9. Implementation plan
 
-One step per pull request, nine steps, and two phases are split on purpose.
+One step per pull request — except step 7, which has none (§9 explains how its
+status is recorded). Nine steps, and two phases are split on purpose.
 Phase 1 is steps 2 and 3 because `deploy/` has to apply before the workflow that
 assumes it exists. Phase 3 is steps 5, 6 and 7 because the provider has to be
 provably unreachable, and the budget has to exist, before the credential is real.
@@ -1475,15 +1509,19 @@ the one that makes Azure reachable.
    validator refusal** from §2, the two test rewrites, and the **CODEOWNERS
    re-own** from §7.1.
 
-   That last one is not housekeeping. The refusal, `UNMANAGED_PROVIDERS`, the
-   template, the overrides document and the parity tests all live under
-   `deploy-workbench/bifrost/`, which is one of the four owner-less trees
-   ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)). Without the re-own, a PR
-   deleting the guard and a PR adding `azure` to `governance-overrides.json` could
-   each merge on a bot approval alone, and the janitor would write Azure into
-   every key on every tick (§2). The re-own goes in the same PR because the guard
-   is not worth shipping unprotected, and it is the security-sensitive half of
-   the diff — which is why it is a reviewed change and not a nit.
+   That last one is not housekeeping, and it covers the **whole call chain**
+   (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
+   document, the parity tests *and* the two callers that make the validator run —
+   `governance-parameters.ts`, `scripts/preflight-governance.ts` — plus the test
+   that pins its behaviour. All of it lives under `deploy-workbench/`, one of the
+   four owner-less trees ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)).
+   Without the re-own there is a two-PR route with no human review either way:
+   delete the *call*, then add `azure` to `governance-overrides.json`. Neither PR
+   touches the validator, and the janitor writes Azure into every key on every
+   tick (§2). The re-own goes in the same PR because the guard is not worth
+   shipping unprotected, and it is the security-sensitive half of the diff.
+   `UNMANAGED_PROVIDERS` itself lives in `governance-desired-state.ts`, a
+   production module both the validator and the tests import — not in a test.
 
    **The placeholder is a sentinel, not an empty value, and that is a correction.**
    `fill-secrets.sh` cannot write an empty value: `ask()` returns on empty input
@@ -1523,6 +1561,13 @@ the one that makes Azure reachable.
      `provider_configs` is byte-identical to before, the run log shows no Azure
      entry and no `changed`, and a key with an Azure override is now **refused by
      validation** rather than composed.
+   - **The `collect_human` check, which no test in the suite covers.** Run
+     `fill-secrets.sh` **against a scratch secret name** (not `bifrost/gateway`)
+     in interactive mode and confirm it prompts for and writes the three
+     `AZURE_*` keys. This is the one place §7.2 says nothing guards: the
+     `--env-file` path exercises `HUMAN_KEYS` and `read_env_file`, while the
+     interactive path is the hard-coded `collect_human` argument list at `:535`.
+     A green suite does not prove it, and the failure mode is a red apply.
 
 6. **The Azure budget, before the credential.** An Azure budget with actual and
    forecast alerts, sized to the fallback's expected ceiling, and its alert
@@ -1550,9 +1595,20 @@ the one that makes Azure reachable.
    point is that writing the secret rolls no task and the running task keeps the
    old value until something restarts it.
 
-   This step is a **runbook act, not a repo change**, and that is worth stating:
-   the repo already holds the placeholder names, so there is nothing to merge.
-   The step closes when the runbook entry exists and has been executed.
+   **This step has no PR, and that needs saying because §9's status rule assumes
+   one.** Decision 11 of [`plan-gated-merges.md`](./plan-gated-merges.md) derives a
+   step from the PRs that name it, and names the exception: an operational step
+   that is not a PR is recorded in ClickUp, which is the only thing git cannot
+   express. Step 7 is that case, and so is phase 0's item 1 if it turns out to
+   need a support case. Its status is a ClickUp entry naming the step, the date,
+   and the run id of the `--force-new-deployment`, written when it is executed —
+   not by this document, which carries no status.
+
+   The artifact that *does* land in the repo is `docs/runbooks.md`'s Foundry
+   section, written in **step 5** alongside the sentinel rather than in step 8:
+   the procedure has to exist before somebody follows it, and step 8 then *tests*
+   it rather than authoring it. That ordering is the correction to a circularity
+   the first draft had — step 7 closing on a runbook step 8 writes from step 7.
 
    **Acceptance for step 7:** one Azure call succeeds through the gateway using
    the hand-minted key, `usage-export`'s `cost` column is non-zero for it or a
@@ -1594,9 +1650,10 @@ restarting.
 8. **The fallback runbook and the cost guard.** The hand-minted-key procedure
    (dashboard, Azure `provider_configs` only, no Lambda marker, an owner and an
    expiry), the pre-flight smoke call, the `--force-new-deployment` rotation
-   procedure, and the EIP-allowlist re-pin step — all of it written down from the
-   execution that steps 5–7 required, rather than invented here. The budget is
-   step 6's and already exists.
+   procedure, and the EIP-allowlist re-pin step. This step does not *write* the
+   runbook — step 5 does, because the procedure has to exist before it is
+   followed — it **executes it end to end and records what actually happened**.
+   The budget is step 6's and already exists.
    **Acceptance:** the runbook has been *executed once* end to end by whoever
    will execute it under pressure — mint a key, call a model, confirm
    `usage-export`'s `cost` column is non-zero for it, rotate the secret with
@@ -1622,7 +1679,7 @@ Azure subscription takes. Phase 2 is a day of Pulumi plus a quota wait that is n
 in our control. Phase 3 is three to four days across its three steps, most of it
 the negative test, the override refusal and the classification. Phase 4 is a day,
 and it is the one that decides whether this was worth doing. Phase 5 is a day.
-**Six to nine PRs and multi-week elapsed time**,
+**Eight PRs and multi-week elapsed time**,
 with the calendar dominated by the subscription, the quota and the review rounds
 rather than by code — which is the honest shape of "managed as IaC" for a cloud
 this repo has never deployed to.
@@ -1726,7 +1783,7 @@ spend".** Three separate gaps:
    against — would report an Azure request as free.
 
 **Therefore an Azure budget with alerts is a prerequisite for the credential
-going live, not a nicety** — which is why it sits in step 5, ahead of the real
+going live, not a nicety** — which is why it sits in step 6, ahead of the real
 `AZURE_*` values, rather than in phase 4 where this plan first put it. A provider
 that is dormant, unpriced in the gateway, and invisible to the only budget we
 have is a provider whose spend nobody would see until the invoice.
@@ -1739,7 +1796,7 @@ Listed together because they are the same question asked of three documents:
   template's list, and the validator accepts any provider name
   (`governance-desired-state.ts:823-841`, `:409-433`). This was missing from the
   first draft of this plan and is the most likely of the three to happen, because
-  an override is how somebody deliberately widens one person's access. Step 4
+  an override is how somebody deliberately widens one person's access. Step 5
   adds the refusal.
 - *`allow_all_providers`.* Not reconciled, so a human toggling it in the
   dashboard persists and would grant every managed key every configured provider
@@ -1791,9 +1848,9 @@ phase without an answer.
    carries coding traffic only, then the residency decision is a fact about
    today rather than a property, and the next caller to be pointed at it
    invalidates Global Standard silently. If the rule cannot be written down,
-   §4's exit path is mandatory before phase 4, and it is not one line (§4).
-   **Blocks phase 4, and the answer is a sentence in this document rather than a
-   code change.**
+   §4's exit path is mandatory before step 7, and it is not one line (§4).
+   **Blocks step 7 — the credential going live — and the answer is a sentence in
+   this document rather than a code change.**
 2. **Is an untested fallback worth maintaining, or is a documented
    switch-over runbook with a rehearsal the better shape?** The alternative is
    honest and cheaper: no Azure provider in the gateway, a runbook that says,
