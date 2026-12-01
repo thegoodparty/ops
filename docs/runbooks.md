@@ -57,8 +57,16 @@ sentence, and each code points at a different cause:
 | `membership-unavailable` | the cross-account read to the management account failed ("could not assume the directory role") | the `bifrost-vk-reader` trust in `deploy/components/bifrost-vk-reader.ts` and this function's role |
 | `gateway-unavailable` | the setup token could not be read ("could not read the setup token") | `BIFROST_SETUP_TOKEN` in the `bifrost/gateway` secret |
 | `desired-state-unavailable` | a governance document or `/bifrost/config` is absent or unreadable | `aws ssm get-parameter --name /bifrost/governance-overrides`; a bad *parse* is a red `deploy-workbench` run, not this alarm, so suspect a **deleted** parameter |
-| `config-unavailable` | the gateway's live config could not be read | the gateway call section below |
+| `config-unavailable` | the gateway's live config, or one served model's catalog row, could not be read | the gateway call section below |
 | `convergence-failed` | everything was read, and a write or the convergence itself failed | the gateway call section below, then `vk-janitor-core.ts` |
+| `pricing-sync-failed` | a `deploy-workbench` apply forced a pricing sync and the gateway refused it | the gateway call section below, then `POST /api/pricing/force-sync` by hand (`bifrost-gateway.md`, "Model metadata and pricing freshness") |
+| `pricing-bare-rows` | a model the workbench set serves has no pricing-catalog row even after a forced sync, so `/v1/models` lists it at a 128K window and $0. **The message names the model ids and the missing datasheet rows** | the datasheet first (`https://getbifrost.ai/datasheet`, and check for a stale CDN edge with a cache-busting query), then upstream's row for that id. Nothing in this repository can fix a missing row; remove the model from `config.json` if it is not coming back |
+
+`pricing-bare-rows` is the one code that fails a run for a state outside this
+repository, and the one that repeats every five minutes until it is resolved. It
+shares this alarm on purpose — the model is being served at the wrong price —
+so while it is red, read the message before assuming the reconciler is stuck on
+config.
 
 ### 2. The two causes that are not this alarm's fault
 

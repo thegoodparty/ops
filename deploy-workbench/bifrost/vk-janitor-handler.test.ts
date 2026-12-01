@@ -48,6 +48,16 @@ const key = (overrides: Partial<VirtualKey> & { name: string }): VirtualKey => (
   ...overrides,
 });
 
+/** One served model plus a client field, for a test about both halves. */
+const SERVED_ONE_MODEL_WITH_CLIENT = JSON.stringify({
+  client: { enable_logging: true },
+  providers: {
+    bedrock: {
+      keys: [{ name: "bedrock-task-role", models: ["global.amazon.ergo-1.0"] }],
+    },
+  },
+});
+
 /** One served model, so a freshness test says which id it is about. */
 const SERVED_ONE_MODEL = JSON.stringify({
   providers: {
@@ -738,6 +748,41 @@ describe("the janitor handler", () => {
       },
     ]);
     // And it comes before the failure line, which is the record of the throw.
+    assert.equal(logs.at(-1)?.reason, "pricing-bare-rows");
+  });
+
+  it("logs the config half before the freshness half can fail on a deploy", async () => {
+    // The same loss, one half later: `logConfig` used to run in `finishRun`,
+    // after the freshness half. A deploy that writes the config and then finds a
+    // bare model threw past it, so the sections it changed were named nowhere and
+    // the next run reads them as already converged.
+    const { handler, logs, configPuts } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL_WITH_CLIENT,
+      observedConfig: { client_config: { enable_logging: false } },
+      modelDetails: {},
+    });
+
+    await assert.rejects(
+      handler({ action: "reconcile", trigger: "deploy" }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+    );
+
+    assert.equal(configPuts.length, 1, "the config write happened before the throw");
+    // The summary line and the section line, and not the `not-present` skip
+    // lines, which carry a path rather than a section.
+    assert.deepEqual(
+      logs
+        .filter(
+          (entry) =>
+            entry.event === "bifrost-config-reconciler" &&
+            (entry.section !== undefined || entry.pricingSync !== undefined),
+        )
+        .map((entry) => entry.section ?? "summary"),
+      ["summary", "client"],
+    );
     assert.equal(logs.at(-1)?.reason, "pricing-bare-rows");
   });
 

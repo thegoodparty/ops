@@ -364,10 +364,17 @@ const runConfigConvergence = async (
       "could not read /bifrost/config",
     );
   }
-  return convergeConfig({
+  const result = await convergeConfig({
     gateway: deps.createConfigGateway(setupToken),
     desired: liveConfigDesiredState(text),
   });
+  // Logged here rather than in `finishRun`, for the reason `logRevocation` and
+  // `logConvergence` are: the sections it names have already been written to the
+  // gateway, and the freshness half after it can throw. A `changed` count lost to
+  // a later failure is a change nobody can see afterwards — the next tick reads
+  // the sections as converged.
+  logConfig(deps, result);
+  return result;
 };
 
 /**
@@ -414,7 +421,6 @@ const finishRun = (
   config: ConfigConvergenceResult,
   pricing: PricingRefreshResult,
 ): JanitorRun => {
-  logConfig(deps, config);
   logPricing(deps, pricing);
   const summary = summarizeRun({
     trigger,

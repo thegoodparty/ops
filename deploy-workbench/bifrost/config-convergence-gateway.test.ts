@@ -188,6 +188,75 @@ describe("the config gateway over real HTTP", () => {
     });
   });
 
+  /**
+   * `listModelDetails` is the only code that turns `GET /api/models/details`
+   * into rows, and the freshness half decides "bare" from what it returns. A
+   * wrong wrapper key or a dropped query parameter would make every served model
+   * read as bare, force a sync on every tick, and fail the run — while every
+   * test that fakes the adapter still passed. So it is exercised here, over real
+   * transport.
+   */
+  it("reads model details with the provider, the model id and the setup token", async () => {
+    reset([
+      {
+        status: 200,
+        body: {
+          models: [
+            {
+              name: "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
+              provider: "fireworks",
+              context_length: 1_048_576,
+              input_cost_per_token: 0.00000045,
+            },
+            { name: "worker-default", provider: "fireworks" },
+          ],
+          total: 2,
+        },
+      },
+    ]);
+
+    const rows = await gateway().listModelDetails(
+      "fireworks",
+      "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
+    );
+
+    assert.equal(requests[0].method, "GET");
+    const url = new URL(requests[0].url ?? "", "http://x");
+    assert.equal(url.pathname, "/api/models/details");
+    assert.equal(url.searchParams.get("provider"), "fireworks");
+    assert.equal(
+      url.searchParams.get("query"),
+      "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
+      "an id with slashes must survive as one parameter value",
+    );
+    assert.equal(url.searchParams.get("limit"), "20");
+    assert.equal(requests[0].headers["x-bifrost-setup-token"], "the-setup-token");
+    // The `models` wrapper is unwrapped and every row is returned as it came:
+    // picking the exact match is the caller's job, because the route's query is
+    // a fuzzy search.
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].name, "accounts/fireworks/models/deepseek-v4p1-flash-1017-us");
+    assert.equal(rows[1].name, "worker-default");
+  });
+
+  it("answers an empty list when the details body carries no models", async () => {
+    reset([{ status: 200, body: { total: 0 } }]);
+    assert.deepEqual(await gateway().listModelDetails("bedrock", "nothing"), []);
+  });
+
+  it("turns a refused details read into a status-only failure", async () => {
+    reset([{ status: 500, body: { error: "model catalog not available" } }]);
+    await assert.rejects(
+      gateway().listModelDetails("bedrock", "global.amazon.ergo-1.0"),
+      (error: unknown) => {
+        assert.ok(error instanceof GatewayFailure);
+        assert.equal(error.status, 500);
+        assert.ok(!error.message.includes("catalog"));
+        return true;
+      },
+    );
+  });
+
   it("converges end to end against a real server: one GET, one PUT, one sync, no fragment", async () => {
     // The whole loop over real transport, which is the only place the request
     // shapes and the diff meet. The stored config has a field the file does not

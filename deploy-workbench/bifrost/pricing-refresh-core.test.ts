@@ -348,6 +348,97 @@ describe("the refresh", () => {
     assert.equal(syncs.length, 1, "it tried before it gave up");
   });
 
+  /**
+   * `/api/models/details` is a *search*, and the grouped check must not read a
+   * near miss as "the row is there". Both directions, because the failure is
+   * asymmetric: an enriched near miss counted as the model's row hides a bare
+   * model and the tick never syncs, which is the incident happening silently.
+   */
+  it("does not accept a near miss as the model's own row", async () => {
+    const gateway: PricingRefreshGateway = {
+      listModelDetails: async () => [
+        // An enriched sibling — another Ergo version — returned first because
+        // the route matched fuzzily.
+        enriched("global.amazon.ergo-1.0-mini", "bedrock"),
+        bare("global.amazon.ergo-1.0", "bedrock"),
+      ],
+      forcePricingSync: async () => {},
+    };
+
+    await assert.rejects(
+      refreshPricing({
+        gateway,
+        models: [
+          {
+            provider: "bedrock",
+            id: "global.amazon.ergo-1.0",
+            source: "global.amazon.ergo-1.0",
+          },
+        ],
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+    );
+  });
+
+  it("finds the model's own row when it is not the first one returned", async () => {
+    let calls = 0;
+    const gateway: PricingRefreshGateway = {
+      listModelDetails: async (provider, query) => {
+        calls++;
+        // The bare check sees the exact row in second place; had it taken the
+        // first row, the model would have read as bare and been synced.
+        void provider;
+        void query;
+        return [
+          enriched("global.amazon.ergo-1.0-mini", "bedrock"),
+          enriched("global.amazon.ergo-1.0", "bedrock"),
+        ];
+      },
+      forcePricingSync: async () => {
+        throw new Error("should not be called");
+      },
+    };
+
+    const result = await refreshPricing({
+      gateway,
+      models: [
+        {
+          provider: "bedrock",
+          id: "global.amazon.ergo-1.0",
+          source: "global.amazon.ergo-1.0",
+        },
+      ],
+    });
+
+    assert.deepEqual(result, { bareBefore: 0, bareAfter: 0, synced: 0 });
+    assert.equal(calls, 1);
+  });
+
+  it("does not accept another provider's row of the same name", async () => {
+    const gateway: PricingRefreshGateway = {
+      listModelDetails: async () => [
+        enriched("global.amazon.ergo-1.0", "openai"),
+      ],
+      forcePricingSync: async () => {},
+    };
+
+    await assert.rejects(
+      refreshPricing({
+        gateway,
+        models: [
+          {
+            provider: "bedrock",
+            id: "global.amazon.ergo-1.0",
+            source: "global.amazon.ergo-1.0",
+          },
+        ],
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+    );
+  });
+
   it("fails the run on a refused catalog read, which is an outage not an answer", async () => {
     const { gateway } = harness({ failReadFor: "global.amazon.ergo-1.0" });
 
