@@ -12,8 +12,7 @@ import type { CheckoutFn, Result } from "./replay";
 import { runReplaySuite } from "./suite";
 
 // A small set of cases with a known right answer, scored on the outcome
-// alone. The pairwise suite asks "better or worse than main"; this one asks
-// "did it block what must be blocked, and approve what must be approved".
+// alone: did it block what must be blocked, and approve what must be approved?
 
 const DEFAULT_MANIFEST = join(__dirname, "expected", "manifest.json");
 
