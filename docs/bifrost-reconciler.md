@@ -312,8 +312,9 @@ refused. That is what left `global.amazon.ergo-1.0` at a 128K window and $0 in
 carries a **pricing refresh** (`bifrost/pricing-refresh-core.ts`): one forced
 `POST /api/pricing/force-sync` per run, then `GET /api/models/details` for every
 name the committed file serves, grouped by the datasheet row each name inherits,
-with a bare group failing the run. It runs on **both** triggers, which is a
-deliberate departure from decision 16's "one deploy" bound: that bound is about
+with a bare group reported into `bareAfter` rather than failing the run. It
+runs on **both** triggers, which is a deliberate departure from decision 16's
+"one deploy" bound: that bound is about
 rewriting a person's dashboard edit, and this is the opposite kind of work —
 converging the gateway to something outside the repository. The pull is
 unconditional on purpose: a conditional one could only discover a missing row,
@@ -529,9 +530,9 @@ reconciler applies itself.
   to delete is simply `unchanged`. The reconciler never edits the committed file.
 - **The summary counts it as its own section.** `metadata.applied`,
   `metadata.removed`, `metadata.drift` and `metadata.unchanged` in the run
-  summary, alongside `config.changed` and `pricing.bare`. `applied` and `removed`
-  are counts of targets, not fields; `unchanged` is the steady state for a model
-  upstream has not caught up with.
+  summary, alongside `config.changed` and `pricing.bareAfter`. `applied` and
+  `removed` are counts of targets, not fields; `unchanged` is the steady state
+  for a model upstream has not caught up with.
 - **Failure is loud.** `metadata-unavailable` for a refused read and
   `metadata-override-failed` for a refused write, a refused delete, or a stored
   override with no id to delete by. A model is served wrong until the override

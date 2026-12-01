@@ -82,14 +82,14 @@ export type ConfigLoopSummary = LoopSummary & {
  * The freshness half's summary: the models the workbench set serves that the
  * catalog could not describe, after this run's one forced sync.
  *
- * `outcome` is `converged` on every run that returns at all, because the only
- * other state is a bare row that survived the sync — and that throws
- * (`pricing-refresh-core.ts`), so it reaches a caller as a `FunctionError` with
- * the ids in it rather than as a count. Keeping the field means the three loops
- * read alike and the poll's `LOOP_FIELDS` check still means what it says.
+ * `outcome` is `converged` on every run that returns at all: a row that is still
+ * bare after the pull is reported through `bareAfter`, not thrown (decision 20),
+ * so it never reaches a caller as a `FunctionError`. Keeping the field means the
+ * three loops read alike and the poll's `LOOP_FIELDS` check still means what it
+ * says.
  *
- * `bare` is a count of served ids, which is what `/v1/models` shows, and it is 0
- * on every run that did not throw. `synced` counts forced datasheet pulls, and
+ * `bareAfter` is a count of served ids, which is what `/v1/models` shows, and it
+ * is 0 on a healthy run. `synced` counts forced datasheet pulls, and
  * the pull is unconditional now (a conditional one could never notice upstream
  * correcting a model that already looked right), so 0 has two causes: a deploy,
  * whose config half pulled the same datasheet seconds earlier, and a tick whose
