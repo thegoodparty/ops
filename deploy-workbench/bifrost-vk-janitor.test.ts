@@ -174,7 +174,11 @@ describe("the function, its schedule and its network", () => {
   it("declares one rule and one permission, and no duplicate statement id", () => {
     const rules = [...SOURCE.matchAll(/new aws\.cloudwatch\.EventRule\(/g)].length;
     const permissions = [...SOURCE.matchAll(/new aws\.lambda\.Permission\(/g)].length;
-    assert.equal(rules, 1, "one rule: revocation and both convergence halves share the five-minute tick");
+    assert.equal(
+      rules,
+      1,
+      "one rule: revocation, both convergence halves and the pricing refresh share the five-minute tick",
+    );
     assert.equal(
       permissions,
       1,
@@ -350,17 +354,21 @@ describe("the descriptions stay inside the limits the services enforce", () => {
    * rather than in a review.
    */
   it("still names every job and both triggers it was shortened to keep", () => {
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /^Deactivates Bifrost virtual keys/);
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /owner has left the Engineers group/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /^Deactivates Bifrost keys/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /departed Engineers/);
     // Governance convergence and config convergence, the two halves of the loop.
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /governance/);
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /live config/);
+    // And the freshness half, which is the one job that runs on the tick and
+    // not on the deploy: a description that named only the deploy-time work
+    // would be wrong about the schedule.
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /re-prices served models/);
     // The five-minute tick and the deploy's invoke, which are the two triggers.
     assert.match(
       VK_JANITOR_FUNCTION_DESCRIPTION,
       new RegExp(`every ${VK_JANITOR_INTERVAL_MINUTES} minutes`),
     );
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /on every workbench deploy/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /on each workbench deploy/);
     // The plan references stay, because they are what tells an operator which
     // design the sentence is true against.
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /docs\/bifrost-virtual-keys\.md/);

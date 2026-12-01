@@ -124,13 +124,28 @@ export type JanitorGateway = {
  * failed, and `convergence-failed` is a write the gateway refused. Both fail the
  * invocation, which is what turns "the file says one thing and the process does
  * another" into a red deploy rather than a log line nobody opened (decision 5).
+ *
+ * `pricing-bare-rows` is the freshness half's: a served model has no catalog
+ * entry even after a forced sync, so `/v1/models` lists it at a 128K window and
+ * $0. It is loud on purpose and it names the ids, because nothing upstream will
+ * fix it for us and the alternative is a wrong price on every request on that
+ * model.
+ *
+ * `pricing-sync-failed` is the config half's third: the model catalog refused
+ * `POST /api/pricing/force-sync`. It has its own code because it is the one
+ * config write whose failure leaves the *process's behaviour* correct and its
+ * accounting wrong — a stale datasheet is a model listed at a 128K window and $0
+ * with every request logged at $0 — so the run log has to be able to say which
+ * of the two it was without a reader fetching the gateway's log.
  */
 export type JanitorFailureCode =
   | "membership-unavailable"
   | "gateway-unavailable"
   | "desired-state-unavailable"
   | "config-unavailable"
-  | "convergence-failed";
+  | "convergence-failed"
+  | "pricing-sync-failed"
+  | "pricing-bare-rows";
 
 export class JanitorFailure extends Error {
   constructor(

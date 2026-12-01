@@ -157,10 +157,42 @@ describe("the config gateway over real HTTP", () => {
     });
   });
 
-  it("converges end to end against a real server: one GET, one PUT, no fragment", async () => {
+  it("forces a pricing sync with a POST and the setup token", async () => {
+    reset([{ status: 200, body: { status: "success", message: "pricing synced successfully" } }]);
+    await gateway().forcePricingSync();
+
+    assert.equal(
+      requests[0].method,
+      "POST",
+      "`POST /api/pricing/force-sync` at the pinned tag; a GET is a 404 on the route",
+    );
+    assert.equal(requests[0].url, "/api/pricing/force-sync");
+    assert.equal(requests[0].headers["x-bifrost-setup-token"], "the-setup-token");
+    assert.equal(requests[0].body, "", "the endpoint takes no input");
+  });
+
+  it("turns a refused force-sync into a status-only failure", async () => {
+    // The body is never read: it can carry the datasheet URL or an upstream
+    // error, and neither belongs in a lambda log line.
+    reset([
+      {
+        status: 500,
+        body: { error: "failed to force pricing sync: UNIQUE constraint on pricing" },
+      },
+    ]);
+    await assert.rejects(gateway().forcePricingSync(), (error: unknown) => {
+      assert.ok(error instanceof GatewayFailure);
+      assert.equal(error.status, 500);
+      assert.ok(!error.message.includes("UNIQUE"));
+      return true;
+    });
+  });
+
+  it("converges end to end against a real server: one GET, one PUT, one sync, no fragment", async () => {
     // The whole loop over real transport, which is the only place the request
     // shapes and the diff meet. The stored config has a field the file does not
-    // name; the body has to carry it back.
+    // name; the body has to carry it back, and the run ends with the one write
+    // that is not a diff.
     reset([
       {
         status: 200,
@@ -170,6 +202,7 @@ describe("the config gateway over real HTTP", () => {
         },
       },
       { status: 200, body: {} },
+      { status: 200, body: { status: "success" } },
     ]);
 
     const result = await convergeConfig({
@@ -180,7 +213,12 @@ describe("the config gateway over real HTTP", () => {
     });
 
     assert.equal(result.changed, 1);
-    assert.equal(requests.length, 2);
+    assert.deepEqual(result.pricingSync, { outcome: "synced" });
+    assert.equal(requests.length, 3);
+    assert.deepEqual(
+      requests.map((entry) => `${entry.method} ${entry.url}`),
+      ["GET /api/config", "PUT /api/config", "POST /api/pricing/force-sync"],
+    );
     const body = JSON.parse(requests[1].body);
     assert.deepEqual(body.client_config, {
       enable_logging: true,

@@ -8,6 +8,7 @@ import {
   type JanitorGateway,
 } from "./vk-janitor-core";
 import type { ConfigGateway } from "./config-convergence-core";
+import type { PricingRefreshGateway } from "./pricing-refresh-core";
 import { createJanitorHandler, type JanitorDeps } from "./vk-janitor-handler";
 import {
   decideInvokeAttempt,
@@ -47,6 +48,15 @@ const key = (overrides: Partial<VirtualKey> & { name: string }): VirtualKey => (
   ...overrides,
 });
 
+/** One served model, so a freshness test says which id it is about. */
+const SERVED_ONE_MODEL = JSON.stringify({
+  providers: {
+    bedrock: {
+      keys: [{ name: "bedrock-task-role", models: ["global.amazon.ergo-1.0"] }],
+    },
+  },
+});
+
 const harness = (options: {
   keys?: VirtualKey[];
   members?: readonly string[];
@@ -62,11 +72,16 @@ const harness = (options: {
   /** The gateway's own `GET /api/config` view. */
   observedConfig?: Record<string, unknown>;
   /** Replaces the whole config gateway, for a test about its writes. */
-  configGateway?: (base: ConfigGateway) => ConfigGateway;
+  configGateway?: (
+    base: ConfigGateway & PricingRefreshGateway,
+  ) => ConfigGateway & PricingRefreshGateway;
+  /** `GET /api/models/details` answers, keyed by `provider/id`. */
+  modelDetails?: Record<string, Array<Record<string, unknown>>>;
 }) => {
   const logs: Record<string, unknown>[] = [];
   const updates: Array<{ id: string; body: Record<string, unknown> }> = [];
   const configPuts: Array<Record<string, unknown>> = [];
+  let pricingSyncs = 0;
 
   const directory: MembershipDirectory = {
     getUserId: async (email) => options.userIds?.[email] ?? null,
@@ -93,7 +108,8 @@ const harness = (options: {
     options.configText ??
     JSON.stringify({ client: { enable_logging: true }, governance: { auth_config: {} } });
 
-  const baseConfigGateway: ConfigGateway = {
+  const modelDetails = options.modelDetails ?? {};
+  const baseConfigGateway: ConfigGateway & PricingRefreshGateway = {
     getConfig: async () => observedConfig,
     putConfig: async (body) => {
       configPuts.push(body);
@@ -102,6 +118,13 @@ const harness = (options: {
     putProvider: async () => {},
     listProviderKeys: async () => [],
     putProviderKey: async () => {},
+    forcePricingSync: async () => {
+      pricingSyncs++;
+    },
+    // Keyed by `provider/id`; a missing entry is the row the catalog does not
+    // have, which is what a bare model looks like from here.
+    listModelDetails: async (provider, query) =>
+      modelDetails[`${provider}/${query}`] ?? [],
   };
 
   const deps: JanitorDeps = {
@@ -145,6 +168,7 @@ const harness = (options: {
     logs,
     updates,
     configPuts,
+    pricingSyncs: () => pricingSyncs,
   };
 };
 
@@ -163,12 +187,15 @@ describe("the janitor handler", () => {
    *
    * `config.unchanged: 1` and `config.skipped: 2` are the harness's default file:
    * one client field that already matches, plus the two sections config
-   * convergence names and refuses ($schema, governance).
+   * convergence names and refuses ($schema, governance). `config.pricingSyncs`
+   * is 1 on every deploy, because the sync is an action rather than a diff, and
+   * 0 on a tick, which does not run the half at all.
    */
   const runSummary = (overrides: {
     revocation?: Record<string, unknown>;
     governance?: Record<string, unknown>;
     config?: Record<string, unknown>;
+    pricing?: Record<string, unknown>;
     outcome?: string;
     trigger?: string;
   } = {}) => ({
@@ -187,7 +214,15 @@ describe("the janitor handler", () => {
     // `trigger: "deploy"`.
     config:
       overrides.config ??
-      { outcome: "not-run", changed: 0, unchanged: 0, skipped: 0 },
+      { outcome: "not-run", changed: 0, unchanged: 0, skipped: 0, pricingSyncs: 0 },
+    // The freshness half runs on both triggers, and the harness's model set is
+    // the default file's: no providers, so nothing to check and nothing pulled.
+    pricing: overrides.pricing ?? {
+      outcome: "converged",
+      bareBefore: 0,
+      bareAfter: 0,
+      synced: 0,
+    },
   });
 
   const reconcilerSummary = (managedKeys: number, unchanged: number) => ({
@@ -508,8 +543,8 @@ describe("the janitor handler", () => {
    * text reaches the loop, a change to it is one `PUT`, and a refused write
    * fails the invocation so the deploy's poll cannot read it as converged.
    */
-  it("converges the gateway's live config from the parameter, in one write", async () => {
-    const { handler, logs, configPuts } = harness({
+  it("converges the gateway's live config from the parameter, in one write, then forces a sync", async () => {
+    const { handler, logs, configPuts, pricingSyncs } = harness({
       keys: [],
       members: ["user-1"],
       configText: JSON.stringify({ client: { enable_logging: true } }),
@@ -520,11 +555,21 @@ describe("the janitor handler", () => {
 
     assert.equal(result.config.outcome, "converged");
     assert.equal(result.config.changed, 1);
+    assert.deepEqual(result.config.pricingSync, { outcome: "synced" });
+    assert.equal(pricingSyncs(), 1, "one forced pricing sync per deploy");
     assert.deepEqual(configPuts, [
-      { client_config: { enable_logging: true } },
+      { client_config: { enable_logging: true }, framework_config: {} },
     ]);
-    // The per-section line comes before the run's summary, and it names the
-    // field rather than its value.
+    // The summary line, then the per-section lines, then the run's summary: they
+    // name fields rather than values.
+    assert.deepEqual(logs.at(-3), {
+      event: "bifrost-config-reconciler",
+      outcome: "converged",
+      changed: 1,
+      unchanged: 0,
+      skipped: 2,
+      pricingSync: "synced",
+    });
     assert.deepEqual(logs.at(-2), {
       event: "bifrost-config-reconciler",
       outcome: "converged",
@@ -535,7 +580,13 @@ describe("the janitor handler", () => {
       trigger: "deploy",
       revocation: { outcome: "ok", kept: 0, deactivated: 0, skipped: 0 },
       governance: { outcome: "converged", changed: 0, unchanged: 0, skipped: 0 },
-      config: { outcome: "converged", changed: 1, unchanged: 0, skipped: 2 },
+      config: {
+        outcome: "converged",
+        changed: 1,
+        unchanged: 0,
+        skipped: 2,
+        pricingSyncs: 1,
+      },
     }));
     assert.equal(result.summary.outcome, "converged");
     assert.equal(result.summary.trigger, "deploy");
@@ -564,14 +615,112 @@ describe("the janitor handler", () => {
     assert.deepEqual(configPuts, []);
     assert.equal(
       configGatewayBuilt,
-      0,
-      "the parameter is not even read, let alone written",
+      1,
+      "one build, and it is the freshness half's: the config half returned not-run without building a client, while the freshness half reads the same parameter and lists models on every trigger",
     );
     // A scheduled tick with nothing else to do is still `converged`: the config
     // half is not its job, which is exactly why the summary records `not-run`
     // rather than failing the tick.
     assert.equal(result.summary.outcome, "converged");
     assert.equal(result.summary.config.outcome, "not-run");
+  });
+
+  /**
+   * The freshness half, which runs on both triggers: a served model the catalog
+   * cannot describe is a 128K / $0 listing in gp-pi, and the deploy's own sync
+   * cannot cover a row that appears in the datasheet after the last apply.
+   */
+  it("checks the served models on a tick and pulls nothing when they are described", async () => {
+    const { handler, pricingSyncs, logs } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL,
+      modelDetails: {
+        "bedrock/global.amazon.ergo-1.0": [
+          {
+            name: "global.amazon.ergo-1.0",
+            provider: "bedrock",
+            context_length: 868_928,
+            max_input_tokens: 868_928,
+            max_output_tokens: 131_072,
+            input_cost_per_token: 0.000001,
+            output_cost_per_token: 0.000003,
+          },
+        ],
+      },
+    });
+
+    const result = await handler({ action: "reconcile", trigger: "schedule" });
+
+    assert.equal(result.pricing.bareBefore, 0);
+    assert.equal(result.pricing.synced, 0);
+    assert.equal(pricingSyncs(), 0, "a described catalog costs reads, not downloads");
+    assert.equal(result.summary.pricing.bareAfter, 0);
+    // Nothing to report on a healthy tick, so no line: this runs every five
+    // minutes.
+    assert.ok(!logs.some((entry) => entry.event === "bifrost-pricing-refresh"));
+  });
+
+  it("syncs from the tick when a served model is bare, and reports both counts", async () => {
+    let calls = 0;
+    const { handler, logs } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL,
+      configGateway: (base) => ({
+        ...base,
+        // The datasheet gains the row between the check and the sync, which is
+        // the whole window this step exists to close.
+        listModelDetails: async (provider, query) => {
+          calls++;
+          if (calls === 1) return [];
+          return [
+            {
+              name: query,
+              provider,
+              context_length: 868_928,
+              input_cost_per_token: 0.000001,
+            },
+          ];
+        },
+      }),
+    });
+
+    const result = await handler({ action: "reconcile", trigger: "schedule" });
+
+    assert.deepEqual(result.pricing, { bareBefore: 1, bareAfter: 0, synced: 1 });
+    assert.deepEqual(logs.at(-2), {
+      event: "bifrost-pricing-refresh",
+      outcome: "converged",
+      bareBefore: 1,
+      bareAfter: 0,
+      synced: 1,
+    });
+    assert.equal(result.summary.outcome, "converged");
+    assert.equal(result.summary.pricing.synced, 1);
+  });
+
+  it("fails the tick when a bare model survives its sync, naming the id", async () => {
+    const { handler, logs } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL,
+      modelDetails: {},
+    });
+
+    await assert.rejects(
+      handler({ action: "reconcile", trigger: "schedule" }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+    );
+    // The failure line names the code, and the thrown message names the id and
+    // the datasheet row — the two things somebody acting on it needs.
+    assert.deepEqual(logs.at(-1), {
+      event: "vk-janitor",
+      outcome: "failed",
+      reason: "pricing-bare-rows",
+      trigger: "schedule",
+    });
   });
 
   it("fails the invocation when the gateway refuses a config write", async () => {

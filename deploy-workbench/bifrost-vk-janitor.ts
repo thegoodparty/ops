@@ -182,11 +182,15 @@ export const VK_JANITOR_RESERVED_CONCURRENCY = 1;
  *
  * Accuracy is the other half of the constraint, and it is why the text is
  * trimmed to the vocabulary that carries the behaviour rather than to
- * initials: every job the function does is still named here, with the two
- * plan steps it comes from, because a description that fits by having stopped
- * describing something would be the wrong fix.
+ * initials: every job the function does is still named here — the revocation,
+ * the governance and config convergence, and the pricing refresh that closes the
+ * gap a deploy cannot — with the two plan steps it comes from, because a
+ * description that fits by having stopped describing something would be the
+ * wrong fix. The pricing half is what the third clause is: it is the only job
+ * that runs on the tick and not on the deploy, so a description that named only
+ * the deploy-time work would be wrong about the schedule.
  */
-export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost virtual keys whose owner has left the Engineers group and converges their governance and gateway live config, every ${VK_JANITOR_INTERVAL_MINUTES} minutes and on every workbench deploy (docs/bifrost-virtual-keys.md step 5, docs/bifrost-reconciler.md steps 3-4).`;
+export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost keys of departed Engineers, converges governance and live config, and re-prices served models when unpriced, every ${VK_JANITOR_INTERVAL_MINUTES} minutes and on each workbench deploy (docs/bifrost-virtual-keys.md step 5, docs/bifrost-reconciler.md steps 3-4).`;
 
 /**
  * The rule's own description, derived from the same interval so the two cannot
@@ -194,7 +198,7 @@ export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost virtual keys
  * trigger rather than the work, and it is exported for the same reason as the
  * one above: the length guard has to see the interpolated value.
  */
-export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys and the gateway's live config against the committed state every ${VK_JANITOR_INTERVAL_MINUTES} minutes.`;
+export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys, the gateway's live config and its model pricing every ${VK_JANITOR_INTERVAL_MINUTES} minutes.`;
 
 /**
  * The execution role's description, which is a separate string from the
@@ -203,7 +207,7 @@ export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys and 
  * sends; nothing reads it.
  */
 export const VK_JANITOR_ROLE_DESCRIPTION =
-  "Bifrost reconcile loop: deactivates virtual keys whose owner has left the Engineers group and converges every managed key to the committed governance (steps 5 of docs/bifrost-virtual-keys.md and 3 of docs/bifrost-reconciler.md).";
+  "Bifrost reconcile loop: deactivates virtual keys whose owner has left the Engineers group, converges every managed key to the committed governance, and refreshes model pricing for served models (steps 5 of docs/bifrost-virtual-keys.md, 3 and 4 of docs/bifrost-reconciler.md).";
 
 /**
  * The address the failure alarm emails. The same group alias the spend alerts
@@ -235,7 +239,7 @@ export const VK_JANITOR_ALARM_EVALUATION_PERIODS = 3;
  */
 export const VK_JANITOR_ALARM_NAME = `${VK_JANITOR_NAME}-not-converging`;
 export const VK_JANITOR_ALARM_DESCRIPTION =
-  `The Bifrost reconciler has failed ${VK_JANITOR_ALARM_EVALUATION_PERIODS} consecutive runs, so gateway config and virtual-key governance are drifting from the committed state. Answer: docs/runbooks.md, "The Bifrost reconciler is not converging".`;
+  `The Bifrost reconciler has failed ${VK_JANITOR_ALARM_EVALUATION_PERIODS} consecutive runs, so gateway config, virtual-key governance or model pricing is drifting from the committed state. Answer: docs/runbooks.md, "The Bifrost reconciler is not converging".`;
 
 /**
  * The non-secret configuration: the gateway's private address, the setup-token

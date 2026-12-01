@@ -87,6 +87,12 @@ import {
   type ConfigGateway,
 } from "./config-convergence-core";
 import {
+  refreshPricing,
+  servedModels,
+  type PricingRefreshGateway,
+  type PricingRefreshResult,
+} from "./pricing-refresh-core";
+import {
   reconcilerTrigger,
   summarizeRun,
   type ReconcilerSummary,
@@ -137,7 +143,9 @@ export type JanitorDeps = {
    * one, the config half reads and patches providers — and one object pretending
    * to be both would blur which loop may write what.
    */
-  createConfigGateway: (setupToken: string) => ConfigGateway;
+  createConfigGateway: (
+    setupToken: string,
+  ) => ConfigGateway & PricingRefreshGateway;
   /** One structured line per decision; never given a body or a key. */
   log: (entry: Record<string, unknown>) => void;
   /** Injectable so a test's retention deadline is deterministic. */
@@ -157,6 +165,13 @@ export type JanitorRun = {
   revocation: JanitorResult;
   governance: ReconcileResult;
   config: ConfigConvergenceResult;
+  /**
+   * The freshness half: the served models checked for bare catalog rows, and
+   * the forced sync when one was found. It runs on **both** triggers, unlike the
+   * config half — that is the point of it, since the row it is waiting for
+   * arrives between deploys.
+   */
+  pricing: PricingRefreshResult;
   /**
    * The one field a caller reads. It is what the deploy's poll asserts, and it
    * distinguishes "ran and converged" from "ran and did not converge" — the
@@ -207,6 +222,7 @@ export const createJanitorHandler =
     let revocation: JanitorResult;
     let governance: ReconcileResult;
     let config: ConfigConvergenceResult;
+    let pricing: PricingRefreshResult;
     try {
       let directory: MembershipDirectory;
       try {
@@ -259,7 +275,8 @@ export const createJanitorHandler =
         });
         governance = abortedReconcile();
         config = await runConfigConvergence(deps, setupToken, trigger);
-        return finishRun(deps, trigger, revocation, governance, config);
+        pricing = await runPricingRefresh(deps, setupToken);
+        return finishRun(deps, trigger, revocation, governance, config, pricing);
       }
       logRevocation(deps, revocation);
 
@@ -291,6 +308,7 @@ export const createJanitorHandler =
       });
 
       config = await runConfigConvergence(deps, setupToken, trigger);
+      pricing = await runPricingRefresh(deps, setupToken);
     } catch (error) {
       deps.log({
         event: "vk-janitor",
@@ -305,7 +323,7 @@ export const createJanitorHandler =
     }
 
     logConvergence(deps, governance);
-    return finishRun(deps, trigger, revocation, governance, config);
+    return finishRun(deps, trigger, revocation, governance, config, pricing);
   };
 
 /**
@@ -346,6 +364,41 @@ const runConfigConvergence = async (
   });
 };
 
+/**
+ * The freshness half: what the workbench set serves, whether the catalog can
+ * describe it, and one forced sync when it cannot.
+ *
+ * **On both triggers, unlike the config half.** Decision 16 bounds *config
+ * convergence* at one deploy, and a tick still has no business rewriting a
+ * person's dashboard edit. This is the opposite kind of work: it converges the
+ * gateway to something outside the repository (upstream's datasheet), it only
+ * writes when a served model has no catalog row, and the window it closes is the
+ * one a deploy cannot — a row that appears after the last apply.
+ *
+ * The model set is read from `/bifrost/config`, the same parameter the config
+ * half reads on a deploy. On a tick that is one extra `GetParameter`, which is
+ * what makes the check about *what this deployment serves* rather than about
+ * every unpriced model in the gateway's whole catalog.
+ */
+const runPricingRefresh = async (
+  deps: JanitorDeps,
+  setupToken: string,
+): Promise<PricingRefreshResult> => {
+  let text: string;
+  try {
+    text = await deps.readConfig();
+  } catch {
+    throw new JanitorFailure(
+      "desired-state-unavailable",
+      "could not read /bifrost/config",
+    );
+  }
+  return refreshPricing({
+    gateway: deps.createConfigGateway(setupToken),
+    models: servedModels(text),
+  });
+};
+
 /** The run's summary and its one log line, after both halves have returned. */
 const finishRun = (
   deps: JanitorDeps,
@@ -353,8 +406,10 @@ const finishRun = (
   revocation: JanitorResult,
   governance: ReconcileResult,
   config: ConfigConvergenceResult,
+  pricing: PricingRefreshResult,
 ): JanitorRun => {
   logConfig(deps, config);
+  logPricing(deps, pricing);
   const summary = summarizeRun({
     trigger,
     revocation: {
@@ -374,6 +429,17 @@ const finishRun = (
       changed: config.changed,
       unchanged: config.unchanged,
       skipped: config.skipped.length,
+      // The counted fact of the one write that is not a diff. A deploy forces
+      // exactly one pricing sync, so this is 1 on every deploy and 0 on a tick;
+      // a reader who sees a converged deploy with 0 here is looking at a run
+      // that did not force the sync it was supposed to.
+      pricingSyncs: config.pricingSync.outcome === "synced" ? 1 : 0,
+    },
+    pricing: {
+      outcome: "converged",
+      bareBefore: pricing.bareBefore,
+      bareAfter: pricing.bareAfter,
+      synced: pricing.synced,
     },
   });
   // One line, after the per-key lines: the summary a caller asserts and the one
@@ -382,7 +448,7 @@ const finishRun = (
   // A separate event name from the governance loop's summary lines above, which
   // are per-loop; this one is the run.
   deps.log({ event: "reconciler-run", ...summary });
-  return { revocation, governance, config, summary };
+  return { revocation, governance, config, pricing, summary };
 };
 
 /** The config half's summary and one line per section it changed. */
@@ -390,15 +456,17 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
   // A run with nothing to converge and nothing missing says so in the counts the
   // per-section lines would not reach; a steady stream of "changed" is the
   // fight worth looking at, so the summary is worth a line only when it is not
-  // the empty one.
+  // the empty one. The pricing sync is always worth the line on a deploy: it is
+  // the one write whose effect is invisible in the store the loop just read.
   const missing = result.skipped.filter((entry) => entry.reason === "not-present");
-  if (result.changed > 0 || missing.length > 0) {
+  if (result.changed > 0 || missing.length > 0 || result.pricingSync.outcome === "synced") {
     deps.log({
       event: "bifrost-config-reconciler",
       outcome: result.outcome,
       changed: result.changed,
       unchanged: result.unchanged,
       skipped: result.skipped.length,
+      pricingSync: result.pricingSync.outcome,
     });
   }
   for (const entry of result.applied) {
@@ -425,6 +493,26 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
       reason: entry.reason,
     });
   }
+};
+
+/**
+ * The freshness summary: how many served names were bare, and whether this run
+ * pulled a datasheet to fix them.
+ *
+ * Counts only, and the ids live in the failure message when there is one to
+ * name — a run that is still bare has thrown by the time it gets here. A healthy
+ * tick says nothing at all: this runs every five minutes, and a line per tick
+ * would bury the run log.
+ */
+const logPricing = (deps: JanitorDeps, result: PricingRefreshResult): void => {
+  if (result.bareBefore === 0 && result.synced === 0) return;
+  deps.log({
+    event: "bifrost-pricing-refresh",
+    outcome: "converged",
+    bareBefore: result.bareBefore,
+    bareAfter: result.bareAfter,
+    synced: result.synced,
+  });
 };
 
 /** A run's revocation summary and its per-key lines. */
@@ -666,11 +754,11 @@ export const createJanitorGateway = (args: {
 export const createConfigGateway = (args: {
   baseUrl: string;
   setupToken: string;
-}): ConfigGateway => {
+}): ConfigGateway & PricingRefreshGateway => {
   const base = args.baseUrl.replace(/\/+$/, "");
 
   const call = async (
-    method: "GET" | "PUT",
+    method: "GET" | "PUT" | "POST",
     path: string,
     body?: Record<string, unknown>,
   ): Promise<{ status: number; json: unknown }> => {
@@ -753,6 +841,31 @@ export const createConfigGateway = (args: {
         body,
       );
       if (status !== 200) throw new GatewayFailure(status);
+    },
+
+    forcePricingSync: async () => {
+      // `POST`, and a body the endpoint does not read: `forceSyncPricing` at the
+      // pinned tag takes no input and answers `{"status":"success","message":
+      // "pricing synced successfully"}`. Only the status is read, so a change to
+      // that body cannot break the loop.
+      const { status } = await call("POST", "/api/pricing/force-sync");
+      if (status !== 200) throw new GatewayFailure(status);
+    },
+
+    listModelDetails: async (provider, query) => {
+      // `GET /api/models/details` takes `provider`, a `query` it matches
+      // fuzzily, and a `limit` that defaults to 20. The query is the model's own
+      // id, so the row this asks for is the first exact match; the caller filters
+      // on name and provider because the match is fuzzy and a near miss must not
+      // read as "the catalog has this row".
+      const search = new URLSearchParams({ provider, query, limit: "20" });
+      const { status, json: payload } = await call(
+        "GET",
+        `/api/models/details?${search.toString()}`,
+      );
+      if (status !== 200) throw new GatewayFailure(status);
+      const models = record(payload).models;
+      return Array.isArray(models) ? models.map(record) : [];
     },
   };
 };

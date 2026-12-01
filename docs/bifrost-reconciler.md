@@ -112,6 +112,7 @@ line numbers moved; the facts did not.
 | Setting | Live | Where the proof is |
 |---|---|---|
 | Client config (logging, content logging, retention, auth-on-inference, CORS origins) | yes | `PUT /api/config` decodes only `client_config`, `framework_config` and `auth_config` (`transports/bifrost-http/handlers/config.go:312-339`), updates each field only when the raw body carried it (`:867`), and reloads the client config from the store before answering (`:940`) |
+| Framework pricing config (`pricing_sync_interval`, and the URLs beside it) | yes, through the same `PUT /api/config` | `framework_config` on the same body (`handlers/config.go:389-440`, `:1024-1144`), whose fields are pointers: an omitted one keeps its stored value, and a changed `pricing_sync_interval` persists the row and reloads the sync worker (`UpdateSyncConfig`). It has to be converged rather than left to the file because the **database row wins** over `config.json` (`ResolveFrameworkPricingConfig`, "DB > config.json > built-in defaults"), so a file edit alone is a silent no-op on a running store |
 | Provider metadata (base URL, headers, concurrency, proxy, prompt cache) | yes | `PUT /api/providers/{provider}`; `providerUpdatePayload` at `providers.go:188`, the rule at `:202-219` ("Omission means leave this alone"), route at `:251` |
 | Provider key models, blacklisted models, aliases, weight | yes | `PUT /api/providers/{provider}/keys/{key_id}` (`providers.go:252`); absent fields are preserved from the stored key by `decodeKeyUpdate` (`provider_keys.go:499-533`), which carries `aliases` at `:509`; aliases persist in the key row (`framework/configstore/tables/key.go:33`, reconstructed at `:1111-1119`) and the field is declared at `:134` |
 | Model catalog pricing and attributes | yes | `PUT /api/models/catalog` (`providers.go:265`), handler at `:1774-1794`, which reloads the pricing cache through `framework/modelcatalog/datasheet/cost.go:2467` |
@@ -298,6 +299,24 @@ computation:
 
 Same desired-state computation, two callers, and the minter is a third
 (decision 7).
+
+**Amendment, 2026-12-01: a third job, on both triggers.** The gateway's model
+metadata comes from a datasheet outside this repository, and a model the
+datasheet lacks is listed bare — no context window, no price — rather than
+refused. That is what left `global.amazon.ergo-1.0` at a 128K window and $0 in
+`gp-pi` for the day after it was added to the model set. So the reconciler also
+carries a **pricing refresh** (`bifrost/pricing-refresh-core.ts`): it reads
+`GET /api/models/details` for every name the committed file serves, grouped by
+the datasheet row each name inherits, and forces `POST /api/pricing/force-sync`
+only when a group is bare. It runs on **both** triggers, which is a deliberate
+departure from decision 16's "one deploy" bound: that bound is about rewriting a
+person's dashboard edit, and this is the opposite kind of work — converging the
+gateway to something outside the repository, with the only write being a refused
+or absent row. The deploy's forced sync stays, as the immediate path for a model
+*this* repository adds; the tick is the only path for a row *upstream* adds,
+which is the direction the incident ran in. The freshness ladder and its failure
+rules are in [`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and
+pricing freshness".
 
 **Two triggers, for two different bounds.** The governance loop is a schedule
 because a person's override should land without a deploy, and 5 minutes is a

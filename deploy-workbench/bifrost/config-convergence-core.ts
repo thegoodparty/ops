@@ -39,6 +39,17 @@
  * Every leaf `BIFROST_LIVE_PATHS` claims:
  *
  * - `client` → `PUT /api/config`, field by field, merged onto the server's view.
+ * - `framework.pricing` → the same `PUT /api/config`, as `framework_config`.
+ *   The file nests the block (`framework.pricing.pricing_sync_interval`) and
+ *   the admin API is flat (`framework_config.pricing_sync_interval`,
+ *   `TableFrameworkConfig` at the pinned tag), so the desired state is the
+ *   file's `framework.pricing` object and the comparison is against the flat
+ *   one. Both sections travel in **one** body: the route assigns several client
+ *   fields from the payload unconditionally, so a body carrying the framework
+ *   block without the client config would clear settings (`disable_content_logging`,
+ *   `allow_direct_keys` and `required_headers` among them), and two
+ *   sequential bodies built from one `GET` would have the second one write the
+ *   *stale* half of the first back. One read, one write, whatever moved.
  * - `providers.*.network_config`, `providers.*.prompt_cache` →
  *   `PUT /api/providers/{provider}`.
  * - `providers.*.keys[].name`, `.models`, `.aliases`, `.weight`,
@@ -46,6 +57,32 @@
  *   `PUT /api/providers/{provider}/keys/{key_id}`, matched by name.
  * - `$schema` is live and has no runtime effect, so it is named as skipped
  *   rather than pretended to be converged.
+ *
+ * ## The one write that is not a diff: the pricing sync
+ *
+ * `convergeConfig` ends with `POST /api/pricing/force-sync`, because the
+ * pricing datasheet is what makes a model's context window and its price right
+ * in `/v1/models`, and the gateway otherwise reads it at boot and then at most
+ * once per sync interval (`framework/modelcatalog/main.go`,
+ * `DefaultSyncInterval` = 24h at the pinned tag). A row added to the datasheet
+ * after a task booted used to wait a day, which is what left
+ * `bedrock/global.amazon.ergo-1.0` listed bare: a 128K window and $0 in gp-pi,
+ * and every request logged at $0, for up to a day after the model was in the
+ * workbench model set.
+ *
+ * It is unconditional on a deploy rather than diffed, because there is nothing
+ * to diff: the endpoint forces a fetch, and the gateway keeps no readable
+ * "what the datasheet says now" to compare against. It is therefore **not** in
+ * `changed` — a deploy with nothing to converge must still read `changed: 0` —
+ * and it is reported as its own field (`pricingSync`) and its own count
+ * (`pricingSyncs` in the summary). A refusal fails the invocation: a stale
+ * datasheet is wrong cost attribution, and at the pinned tag the endpoint has no
+ * benign error case (no lock, so no "a sync is already running"; a `503` only
+ * when the deployment has no config store, which this one always has). What a
+ * `200` cannot promise is freshness: `SyncFromURL` falls back to the rows
+ * already in the database and still answers success when the fetch fails, and
+ * the fetch itself carries no cache-buster — see `docs/bifrost-gateway.md`,
+ * "Model metadata and pricing freshness".
  *
  * `governance` is the refusal, and it is worth stating because the plan's split
  * table calls it live. It is live in the sense that `PUT /api/config` accepts
@@ -63,7 +100,7 @@
  * `GET /api/config` includes `auth_config` whenever the admin row exists, so the
  * echo that keeps the client config complete would otherwise carry the block
  * every deploy — writing the admin account from a convergence loop, with a
- * masked password of unknown meaning. `clientConfigBody` drops the key; see its
+ * masked password of unknown meaning. `configBody` drops the key; see its
  * comment. The refusal and the echo have to agree, or the loop does the thing it
  * says it will not.
  *
@@ -89,6 +126,7 @@ import { JanitorFailure } from "./vk-janitor-core";
  */
 export type ConfigSection =
   | "client"
+  | "framework"
   | `provider:${string}`
   | `key:${string}/${string}`;
 
@@ -121,10 +159,53 @@ export type ConfigConvergenceResult = {
   unchanged: number;
   applied: Array<{ section: ConfigSection; fields: string[] }>;
   skipped: Array<{ path: string; reason: ConfigSkipReason }>;
+  /**
+   * The pricing sync this run forced, or why it did not run one.
+   *
+   * Its own field rather than a `changed` entry because there is nothing to
+   * diff: the force-sync is an action the deploy takes every time, and folding
+   * it into `changed` would make a deploy with nothing to converge read
+   * `changed: 1` forever. The header says why it exists at all.
+   */
+  pricingSync: PricingSyncResult;
+};
+
+/**
+ * The deploy's forced pricing sync, in the only two states this loop can report.
+ *
+ * `not-run` is the scheduled tick's answer, the same way `outcome` is: this half
+ * runs on the deploy only. The tick's own pricing work is the freshness half
+ * (`pricing-refresh-core.ts`), which forces a sync only when a served model has
+ * no catalog row — the deploy's job is the model set this repository just
+ * changed, and the tick's is the row upstream published afterwards. A sync that
+ * was attempted and failed is not a state here: it throws, so a deploy cannot
+ * read a refused sync as a converged run.
+ */
+export type PricingSyncResult = {
+  outcome: "synced" | "not-run";
 };
 
 /** The live client config, as `config.json` declares it. */
 export type LiveClientConfig = Record<string, unknown>;
+
+/**
+ * The live framework config, flattened from the file's `framework.pricing`.
+ *
+ * The nesting differs between the two shapes and the difference is not
+ * cosmetic: `config.json` carries `framework: { pricing: { ... } }`
+ * (`transports/config.schema.json`, `pricing_config`), while `GET` and `PUT
+ * /api/config` carry the same fields flat under `framework_config`
+ * (`TableFrameworkConfig` at the pinned tag). The desired state is therefore
+ * the file's `pricing` object, and the wire body is that object merged onto the
+ * flat `framework_config` the gateway reports.
+ *
+ * Today the file names one field, `pricing_sync_interval`. The others
+ * (`pricing_url`, `model_parameters_url`, the MCP library pair,
+ * `live_models_sync_interval`) are left to the gateway's defaults, and a field
+ * the file does not name is not drift this loop fights — the same rule the
+ * client config follows.
+ */
+export type LiveFrameworkConfig = Record<string, unknown>;
 
 export type LiveProviderConfig = {
   provider: string;
@@ -152,6 +233,7 @@ export type LiveProviderKey = {
 /** The whole desired state this loop converges. */
 export type ConfigDesiredState = {
   client?: LiveClientConfig;
+  framework?: LiveFrameworkConfig;
   providers: LiveProviderConfig[];
   keys: LiveProviderKey[];
   skipped: Array<{ path: string; reason: ConfigSkipReason }>;
@@ -183,6 +265,15 @@ export type ConfigGateway = {
     keyId: string,
     body: Record<string, unknown>,
   ) => Promise<void>;
+  /**
+   * `POST /api/pricing/force-sync`: the one unconditional write in this module.
+   *
+   * No argument and no return value, because the pinned endpoint takes neither:
+   * it forces the fetch and answers `{"status":"success"}` on success. A non-2xx
+   * throws, and `convergeConfig` turns that into a failed invocation rather than
+   * a reported one (`pricingSync` in this file's header says why).
+   */
+  forcePricingSync: () => Promise<void>;
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -281,6 +372,12 @@ export const liveConfigDesiredState = (
     skipped: [...UNCONVERGED_LIVE_SECTIONS],
   };
   if (isPlainObject(config.client)) desired.client = clientFields(config.client);
+  // The file nests it under `pricing`; the admin API does not. See
+  // `LiveFrameworkConfig`.
+  const framework = record(config.framework);
+  if (isPlainObject(framework.pricing)) {
+    desired.framework = clientFields(framework.pricing);
+  }
   return desired;
 };
 
@@ -310,6 +407,34 @@ const sameValue = (a: unknown, b: unknown): boolean => {
  */
 export const differingClientFields = (
   desired: LiveClientConfig,
+  observed: unknown,
+): string[] => {
+  const observedConfig = record(observed);
+  return Object.keys(desired)
+    .filter((field) => !sameValue(desired[field], observedConfig[field]))
+    .sort();
+};
+
+/**
+ * The framework fields the file names that the gateway reports differently.
+ *
+ * The same rule as the client config, and the same shape: only what the file
+ * names is compared, so the gateway's own defaults for the fields it does not
+ * (`pricing_url`, `model_parameters_url`, the MCP library pair,
+ * `live_models_sync_interval`) are not drift this loop fights. Where the two
+ * differ is the nesting: the file's `framework.pricing` is already flat here
+ * (`LiveFrameworkConfig`), and the comparison is against the flat
+ * `framework_config` the admin API reports.
+ *
+ * One field matters today and it is the whole point of the section:
+ * `pricing_sync_interval`, which the gateway reads at boot and then never
+ * re-reads from the file — the database row wins (`ResolveFrameworkPricingConfig`
+ * at the pinned tag, "DB > config.json > built-in defaults"), so the file alone
+ * is a silent no-op on a running gateway. That is why this section is converged
+ * rather than left to the boot path.
+ */
+export const differingFrameworkFields = (
+  desired: LiveFrameworkConfig,
   observed: unknown,
 ): string[] => {
   const observedConfig = record(observed);
@@ -476,11 +601,18 @@ export const differingKeyFields = (
 
 /**
  * The `PUT /api/config` body: the server's own view with the file's live client
- * fields overlaid.
+ * and framework fields overlaid.
  *
- * Never a fragment. See the header: the handler assigns several client fields
- * unconditionally, so a body carrying only what `config.json` names would clear
- * everything else the store holds.
+ * Never a fragment, and **one body for both sections**. See the header: the
+ * handler assigns several client fields unconditionally, so a body carrying only
+ * what `config.json` names would clear everything else the store holds — and that
+ * is true of a body carrying only `framework_config` too, which is why the
+ * framework half is not a second, smaller request. Both sections' comparisons run
+ * against one `GET`, so they also have to travel together: two bodies built from
+ * the same read would have the second write the first one's stale half back.
+ *
+ * A section the file does not declare is still echoed, unchanged: that is the
+ * difference between "the file says nothing" and "the file says empty".
  *
  * **`auth_config` is dropped, and it is the one key that is not an echo.**
  * `GET /api/config` includes `auth_config` whenever the admin row exists
@@ -504,14 +636,21 @@ export const differingKeyFields = (
  * claiming a store with no admin row. That is a human decision behind the setup
  * token, not a convergence.
  */
-export const clientConfigBody = (
+export const configBody = (
   observedConfig: Record<string, unknown>,
-  desired: LiveClientConfig,
+  desired: { client?: LiveClientConfig; framework?: LiveFrameworkConfig },
 ): Record<string, unknown> => {
   const { auth_config: _authConfig, ...rest } = observedConfig;
+  // Both sections are always carried, whether or not the file names them:
+  // a spread of `undefined` is a no-op, and the point of the echo is that the
+  // body is complete rather than minimal.
   return {
     ...rest,
-    client_config: { ...record(observedConfig.client_config), ...desired },
+    client_config: { ...record(observedConfig.client_config), ...desired.client },
+    framework_config: {
+      ...record(observedConfig.framework_config),
+      ...desired.framework,
+    },
   };
 };
 
@@ -577,6 +716,7 @@ export const configConvergenceNotRun = (): ConfigConvergenceResult => ({
   unchanged: 0,
   applied: [],
   skipped: [],
+  pricingSync: { outcome: "not-run" },
 });
 
 /**
@@ -587,6 +727,16 @@ export const configConvergenceNotRun = (): ConfigConvergenceResult => ({
  * rather than continuing: a gateway that just refused a `PUT` is not a gateway
  * to carry on converging against, which is the same rule both halves of
  * `vk-janitor-core.ts` apply.
+ *
+ * The two `PUT /api/config` sections are the one exception to "a write per
+ * section": they share one read and one body, because the route takes the whole
+ * client and framework config as values and two bodies from one read would undo
+ * each other (`configBody`). They are still counted, and reported, per section.
+ *
+ * The pricing sync comes last and is not a diff: it is the write that makes the
+ * model metadata the just-converged configuration names actually priced, so a
+ * model added to the file in this apply is in the catalog before the run
+ * returns.
  */
 export const convergeConfig = async (args: {
   gateway: ConfigGateway;
@@ -599,13 +749,14 @@ export const convergeConfig = async (args: {
     unchanged: 0,
     applied: [],
     skipped: [...desired.skipped],
+    pricingSync: { outcome: "not-run" },
   };
 
   const fail = (what: string): never => {
     throw new JanitorFailure("convergence-failed", what);
   };
 
-  if (desired.client) {
+  if (desired.client || desired.framework) {
     let observed: Record<string, unknown>;
     try {
       observed = await gateway.getConfig();
@@ -615,17 +766,28 @@ export const convergeConfig = async (args: {
         "could not read the gateway's config",
       );
     }
-    const fields = differingClientFields(desired.client, observed.client_config);
-    if (fields.length === 0) {
-      result.unchanged++;
+    const clientFields = desired.client
+      ? differingClientFields(desired.client, observed.client_config)
+      : [];
+    const frameworkFields = desired.framework
+      ? differingFrameworkFields(desired.framework, observed.framework_config)
+      : [];
+    if (clientFields.length === 0 && frameworkFields.length === 0) {
+      result.unchanged += (desired.client ? 1 : 0) + (desired.framework ? 1 : 0);
     } else {
       try {
-        await gateway.putConfig(clientConfigBody(observed, desired.client));
+        await gateway.putConfig(configBody(observed, desired));
       } catch {
-        fail("could not apply the live client config");
+        fail("could not apply the live client or framework config");
       }
-      result.applied.push({ section: "client", fields });
-      result.changed++;
+      if (clientFields.length > 0) {
+        result.applied.push({ section: "client", fields: clientFields });
+        result.changed++;
+      }
+      if (frameworkFields.length > 0) {
+        result.applied.push({ section: "framework", fields: frameworkFields });
+        result.changed++;
+      }
     }
   }
 
@@ -722,6 +884,21 @@ export const convergeConfig = async (args: {
     });
     result.changed++;
   }
+
+  // The one unconditional write, and the reason this loop exists for pricing at
+  // all: the gateway reads the datasheet at boot and then at most once per sync
+  // interval, so a model row published after the task booted is otherwise
+  // missing for a day — listed bare, at a 128K window and $0. See this file's
+  // header for why a refusal fails the run rather than being reported.
+  try {
+    await gateway.forcePricingSync();
+  } catch {
+    throw new JanitorFailure(
+      "pricing-sync-failed",
+      "could not force a pricing sync",
+    );
+  }
+  result.pricingSync = { outcome: "synced" };
 
   return result;
 };

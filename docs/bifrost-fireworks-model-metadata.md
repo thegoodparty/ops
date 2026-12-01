@@ -258,9 +258,19 @@ file move together.
   template on create only, so a key minted before this deploys can neither list
   nor call them. Key refresh is being handled separately.
 - **It depends on the datasheet.** If upstream drops or renames the
-  `models/...-us` row, the entry lists bare again and costs $0. Only a live
-  `/v1/models` check can see that. The clean fix is a datasheet row for the
-  router id on their side; then the alias can go.
+  `models/...-us` row, the entry lists bare again and costs $0 — and so do
+  `worker-default` and `coordinator-default`, because the row all three inherit
+  is the missing one. Only a live `/v1/models` check can see that, and the clean
+  fix is a datasheet row for the router id on their side; then the alias can go.
+  What changed on 2026-12-01 is *when* something looks: the gateway now syncs at
+  boot, on every `deploy-workbench` apply, within one five-minute janitor tick of
+  a served model going bare, and at most hourly otherwise
+  ([`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and pricing
+  freshness"). The tick reads `GET /api/models/details` per served name, groups
+  the three Fireworks names by their shared row, and fails the run naming the ids
+  when the group is still bare after a forced sync — so a dropped row is a red
+  reconciler within five minutes rather than a silent 128K / $0. It still cannot
+  fix it: nothing here can make upstream publish a row.
 - **Overrides patch cost only** (`patchPricing`, `datasheet/overrides.go:471`).
   There is still no config key for context or output limits.
 - **A tag bump would not help.** `transports/v2.4.0` changes the Fireworks
