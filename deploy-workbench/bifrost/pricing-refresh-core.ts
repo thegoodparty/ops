@@ -20,9 +20,12 @@
  * 1. at boot, from the injected file;
  * 2. at every `deploy-workbench` apply, from the reconciler's forced sync;
  * 3. within one janitor tick (5 minutes) of a datasheet row appearing, from
- *    this module — **only when a served model is bare**, because 288 datasheet
- *    pulls a day is not a price worth paying for a check that costs one small
- *    read per model;
+ *    this module — **only when a served model is bare**. That condition is true
+ *    on every tick while a row is missing upstream, so the gap costs a 5.1 MB
+ *    datasheet pull every five minutes (up to 288 a day, some 1.5 GB of gateway
+ *    egress), and it is bounded by the `bifrost-vk-janitor-pricing-bare` alarm
+ *    at thirty minutes, not by `Errors`. Accepted because the alternative is the
+ *    gateway's own hourly worker, which is up to a day of $0 requests;
  * 4. at most an hour by the gateway's own interval, for everything else.
  *
  * ## What "bare" means, and why it is grouped

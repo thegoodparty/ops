@@ -1149,10 +1149,13 @@ and reads the model set from `/bifrost/config`; it now also reads
 `GET /api/models/details` for each served name and, when one has no context
 window and no price, forces one sync, re-reads, and reports the counts as
 `pricing.bareBefore` / `pricing.bareAfter` in the run summary
-(`bifrost/pricing-refresh-core.ts`). It does **not** force a sync on every tick:
-288 datasheet pulls a day (the datasheet is 5.1 MB, measured 2026-12-01) is not
-a price worth paying for a check that costs one small read per model, so the pull
-is conditional on the bare check.
+(`bifrost/pricing-refresh-core.ts`). The pull is conditional on the bare check,
+not rare because of it: while a row is missing upstream the condition holds on
+every tick, so the gap forces a 5.1 MB datasheet pull every five minutes (up to
+288 a day, some 1.5 GB of egress, measured 2026-12-01). That state is bounded by
+the thirty-minute `bifrost-vk-janitor-pricing-bare` alarm rather than by
+`Errors`, and it is accepted because the alternative is the gateway's own hourly
+sync worker, which is up to a day of $0 requests.
 
 Names that inherit their metadata are one group. `config.json` serves three
 Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two

@@ -103,11 +103,16 @@ and line numbers the table was read at; the image is now pinned at `v2.4.0`
 re-walked at it. What was re-checked at `v2.4.0` is that every route the
 reconciler calls still exists with the same shape (`PUT /api/config`,
 `PUT /api/providers/{provider}`, `PUT /api/providers/{provider}/keys/{key_id}`,
-`PUT /api/models/catalog`, `PUT /api/governance/virtual-keys/{vk_id}`, and
-`GET /api/governance/virtual-keys`), and that the two omissions the loop relies
-on still hold: `network_config` is assigned unconditionally on a provider
-update, and `prompt_cache` is still one of the "only when carried" blocks. The
-line numbers moved; the facts did not.
+`PUT /api/models/catalog`, `PUT /api/governance/virtual-keys/{vk_id}`,
+`GET /api/governance/virtual-keys`, and `POST /api/pricing/force-sync`, the
+last called from `bifrost/config-convergence-core.ts` and
+`bifrost/vk-janitor-handler.ts`), and that the two omissions the loop relies on
+still hold: `network_config` is assigned unconditionally on a provider update,
+and `prompt_cache` is still one of the "only when carried" blocks. The
+force-sync method is pinned rather than assumed:
+`deploy-workbench/bifrost/config-convergence-gateway.test.ts:160` asserts the
+`POST` and records that a `GET` on that path is a 404 at the pin. The line
+numbers moved; the facts did not.
 
 | Setting | Live | Where the proof is |
 |---|---|---|
