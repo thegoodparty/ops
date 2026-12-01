@@ -700,6 +700,47 @@ describe("the janitor handler", () => {
     assert.equal(result.summary.pricing.synced, 1);
   });
 
+  it("logs the governance change before a later half fails, so it is not lost", async () => {
+    // `logConvergence` used to sit after the try, which was fine while
+    // governance was the last half to write. It is not any more: a pricing
+    // failure threw past it, and the per-key line naming what governance just
+    // changed was never written — and the next tick finds those keys converged
+    // and calls them `unchanged`, so the names never appear again. Logged
+    // immediately, as `logRevocation` is.
+    const { handler, logs } = harness({
+      keys: [key({ name: "jeff@goodparty.org" })],
+      members: ["user-1"],
+      userIds: { "jeff@goodparty.org": "user-1" },
+      overrides: {
+        "jeff@goodparty.org": { budgets: [{ max_limit: 250, reset_duration: "1M" }] },
+      },
+      configText: SERVED_ONE_MODEL,
+      // No catalog row and no datasheet to find one in: the freshness half
+      // throws after governance has written.
+      modelDetails: {},
+    });
+
+    await assert.rejects(
+      handler({ action: "reconcile", trigger: "schedule" }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+    );
+
+    const governance = logs.filter(
+      (entry) => entry.event === "vk-reconciler" && entry.name === "jeff@goodparty.org",
+    );
+    assert.deepEqual(governance, [
+      {
+        event: "vk-reconciler",
+        outcome: "converged",
+        name: "jeff@goodparty.org",
+        fields: ["budgets"],
+      },
+    ]);
+    // And it comes before the failure line, which is the record of the throw.
+    assert.equal(logs.at(-1)?.reason, "pricing-bare-rows");
+  });
+
   it("fails the tick when a bare model survives its sync, naming the id", async () => {
     const { handler, logs } = harness({
       keys: [],

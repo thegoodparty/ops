@@ -306,6 +306,13 @@ export const createJanitorHandler =
         template: governanceDocuments.template,
         overrides: governanceDocuments.overrides,
       });
+      // Logged the moment it returns, for the same reason `logRevocation` is:
+      // the governance loop has already written to the gateway, and the halves
+      // after it can throw. A per-key line lost to a later failure is a change
+      // nobody can see afterwards — the next tick finds those keys already
+      // converged and counts them as `unchanged`, so the names never appear
+      // again.
+      logConvergence(deps, governance);
 
       config = await runConfigConvergence(deps, setupToken, trigger);
       pricing = await runPricingRefresh(deps, setupToken);
@@ -322,7 +329,6 @@ export const createJanitorHandler =
       throw error;
     }
 
-    logConvergence(deps, governance);
     return finishRun(deps, trigger, revocation, governance, config, pricing);
   };
 
