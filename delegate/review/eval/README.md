@@ -37,13 +37,13 @@ The `hill-climb` skill (`.claude/skills/hill-climb/`) is the agent version of th
 
 ## Other ways to run it
 
-- **`delegate eval` on a PR** (next section): CI runs the full expected-result suite against main, holdout included, plus a pairwise judge on `scenarios.json`. Use it once, on the PR, as the final check.
+- **`delegate eval` on a PR** (next section): CI runs the full expected-result suite against main, holdout included, plus a pairwise judge on `scenarios.json`. Use it once, on the PR, as the final check. **`delegate eval expected`** runs the expected-result half only, and skips every pairwise job.
 - **`review:expect`**: the replay and scoring engine under all of the above, for one checkout at a time.
 - **`review:eval replay` and `judge`**: pairwise comparison of two result sets by a model judge, on recorded production reviews.
 
 ## From a PR
 
-Comment `delegate eval` on any ops PR to run the `core` suite, or `delegate eval <suite>` (for example `delegate eval re-review`) to run another suite from `scenarios.json`. The workflow:
+Comment `delegate eval` on any ops PR to run the `core` suite, or `delegate eval <suite>` (for example `delegate eval re-review`) to run another suite from `scenarios.json`. Comment `delegate eval expected` to run the expected-result jobs alone, with every pairwise job skipped. The workflow:
 
 1. Loads the suite's scenarios from `scenarios.json`, where each entry names a record file under `scenarios/`, so every eval runs the same cases and none of them needs the bucket. If your PR changes `scenarios.json`, its copy and its record files are used.
 2. Replays every scenario twice per side in parallel (`--replays 2`): two replays with main's agent code and two with your PR head's.
@@ -166,7 +166,7 @@ Replay runs the gate in `enforce` for a repo on `gating.ts`'s adoption list, whi
 
 An outcome case may also carry `consistency` as a diagnostic. When it does, the model's answer has to be right as well, and the result line reports both (`approved; planConsistency: consistent`), which is how a wrong outcome is attributed to the model rather than to the gate.
 
-Every `delegate eval` comment also runs this suite as parallel jobs and posts the result as its own PR comment. Two jobs replay: `expected-main` replays main's agent on the cases (from the cache when main's replay inputs are unchanged), and `expected-pr` replays the PR head's agent (`--mode replay`) on the same cases. A third job, `expected-score`, scores and gates both with main's code (`--mode gate`), so a PR can't change what it is graded on, and posts the gate report. The report has a "Main runs passed" column per case. The same baseline is written to `report.json` (by `--mode score`) as `cases[].main = { runs, completed, runsPassed, unfinished }`, for tooling that wants the per-case data without parsing the markdown. `runs` is how many runs each case should have; a run that errored or never happened counts toward `unfinished`, not toward `runsPassed` or a failure, and the markdown reads `2/2 (1 of 3 runs unfinished)`. Its cache suite is `expected-<tree of expected/>`, so editing a case never reuses an answer to the old one.
+Every `delegate eval` comment also runs this suite as parallel jobs and posts the result as its own PR comment. `delegate eval expected` runs only these jobs, skipping the pairwise half entirely; the reaction cleanup still runs. Two jobs replay: `expected-main` replays main's agent on the cases (from the cache when main's replay inputs are unchanged), and `expected-pr` replays the PR head's agent (`--mode replay`) on the same cases. A third job, `expected-score`, scores and gates both with main's code (`--mode gate`), so a PR can't change what it is graded on, and posts the gate report. The report has a "Main runs passed" column per case. The same baseline is written to `report.json` (by `--mode score`) as `cases[].main = { runs, completed, runsPassed, unfinished }`, for tooling that wants the per-case data without parsing the markdown. `runs` is how many runs each case should have; a run that errored or never happened counts toward `unfinished`, not toward `runsPassed` or a failure, and the markdown reads `2/2 (1 of 3 runs unfinished)`. Its cache suite is `expected-<tree of expected/>`, so editing a case never reuses an answer to the old one.
 
 ```sh
 npm run review:expect -- [--runs 3] [--concurrency 5] [--case <id>] [--split tune|holdout] [--out ./eval-expected] [--work-dir /tmp/review-expect] [--baseline <main-results-dir> --baseline-variant <label>]

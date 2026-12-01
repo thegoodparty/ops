@@ -67,7 +67,7 @@ jobs:
           elif printf '%s' "$rest" | grep -qE '^[a-z0-9-]+$'; then
             suite=$rest
           else
-            echo "::error::Unrecognized trigger. Comment 'delegate eval' or 'delegate eval <suite>'."
+            echo "::error::Unrecognized trigger. Comment 'delegate eval', 'delegate eval <suite>' or 'delegate eval expected'."
             exit 1
           fi
           echo "suite=${suite}" >> "$GITHUB_OUTPUT"
@@ -158,7 +158,7 @@ jobs:
         run: |
           reason="prepare failed before any replay job started. See the run log for the failing step."
           if [ "$PARSE" = "failure" ]; then
-            reason="the trigger did not parse. Comment 'delegate eval' or 'delegate eval <suite>', where the suite matches ^[a-z0-9-]+\$."
+            reason="the trigger did not parse. Comment 'delegate eval', 'delegate eval <suite>' (where the suite matches ^[a-z0-9-]+\$), or 'delegate eval expected'."
           elif [ "$SETTINGS" = "failure" ]; then
             reason="the workflow is not configured: missing ${SETTINGS_MISSING}. See delegate/review/eval/README.md."
           elif [ "$FORK" = "true" ]; then
@@ -177,6 +177,7 @@ jobs:
   # which main's code reads as data. The cache is written by the
   # pairwise-cache-push job below.
   pairwise-main:
+    if: needs.prepare.outputs.suite != 'expected'
     permissions:
       contents: read
       id-token: write
@@ -295,6 +296,7 @@ jobs:
 
   # The PR head's side. Executes the PR's code, with the read-only eval role.
   pairwise-pr:
+    if: needs.prepare.outputs.suite != 'expected'
     permissions:
       contents: read
       id-token: write
