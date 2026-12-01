@@ -172,8 +172,10 @@ a later tag. It holds:
   `BIFROST_LIVE_PATHS` for that reason — an edit that neither rolled the task nor
   converged would apply nowhere. The deploy also forces one
   `POST /api/pricing/force-sync` per apply, and the five-minute janitor tick
-  forces another only when a model the set serves has no catalog row, which is
-  the path a row upstream publishes after the last deploy takes. Ladder,
+  forces one on every run, which is the path a row upstream publishes or corrects
+  after the last deploy takes. The tick's pull and its per-model catalog reads
+  share one deadline (`PRICING_REFRESH_BUDGET_MS`, 45s), so a slow gateway is a
+  named failure inside the Lambda's 120s instead of a platform kill. Ladder,
   failure rules and the residual risks:
   [`docs/bifrost-gateway.md`](../../docs/bifrost-gateway.md), "Model metadata and
   pricing freshness".
