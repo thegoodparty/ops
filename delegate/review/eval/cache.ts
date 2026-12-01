@@ -15,9 +15,9 @@ const CACHE_ROOT = "eval-cache/main";
 // loaders that glob *.json never read it.
 export const PULLED_MARKER = ".cache-pulled";
 
-// `flat` is the pairwise layout (<dir>/<caseId>.json, one result per case);
-// `runs` is the expected suite's (<dir>/<caseId>/run-<n>.json). Remotely both
-// are <suite>/<caseId>/run-<n>.json, with the single pairwise result as run-1.
+// `flat` is a plain per-case layout (<dir>/<caseId>.json, one result per
+// case); `runs` is the expected suite's (<dir>/<caseId>/run-<n>.json). Remotely
+// both are <suite>/<caseId>/run-<n>.json, with the single flat result as run-1.
 export type CacheLayout = "flat" | "runs";
 
 // The agent, the framework and review code it runs through, and the pinned

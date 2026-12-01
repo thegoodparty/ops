@@ -15,7 +15,7 @@ import { agentEnv } from "../run";
 // something: the review prompt for every recorded bundle, hashed, pinned to
 // the value the code produced *before* the contract changed.
 //
-// What it compares, precisely: for each case in `eval/scenarios.json`, the
+// What it compares, precisely: for each case in `eval/expected/manifest.json`, the
 // post-mortem selection prompt (also model input, and also built by this tree)
 // and the review prompt, in the shape a replay builds them — post-mortems
 // selected, a diff too large for the first message moved to a file — with the
@@ -35,8 +35,8 @@ import { agentEnv } from "../run";
 //
 // and then read the diff, because a hash moving is a prompt moving. Without a
 // regenerate path this table would fail every future PR that touches the
-// reviewer's prompt or adds a scenario, with no way to say "yes, on purpose"
-// short of hand-editing 33 rows — which is how a pin becomes a rubber stamp.
+// reviewer's prompt or adds a case, with no way to say "yes, on purpose" short
+// of hand-editing every row — which is how a pin becomes a rubber stamp.
 type Golden = Record<string, { review: string; chars: number; selector: string }>;
 
 const GOLDEN_PATH = join(__dirname, "prompt-golden.json");
@@ -47,14 +47,14 @@ const GOLDEN: Golden = (
 // Set only by the regeneration command above; never in CI.
 const UPDATING = process.env.UPDATE_GOLDEN === "1";
 
-const SCENARIOS = join(__dirname, "scenarios");
+const EXPECTED = join(__dirname, "expected");
 
 // The post-mortem folder is frozen here, at the bytes the hashes below were
 // computed from, rather than read from `delegate/review/postmortems/`.
 //
 // Reading the live folder made this test fail on content rather than on code:
 // the selector prompt lists every lesson in the folder, so the weekly sync that
-// adds a post-mortem — or any edit to one — moved all 33 hashes and turned
+// adds a post-mortem — or any edit to one — moved every hash and turned
 // `npm test` red for a PR that changed no code at all. That is ops#549's
 // shape, and it would have made the sync PR the thing that broke the suite.
 // A fixture is the same trick `reviewPromptFor` already uses for the model's
@@ -69,11 +69,8 @@ const normalise = (text: string): string =>
 const digest = (text: string): string =>
   createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-const reviewPromptFor = async (id: string) => {
-  const record = JSON.parse(
-    readFileSync(join(SCENARIOS, `${id}.record.json`), "utf-8"),
-  ) as { bundle: unknown };
-  const bundle = BundleSchema.parse(record.bundle);
+const reviewPromptFor = async (c: { id: string; bundle: string }) => {
+  const bundle = BundleSchema.parse(JSON.parse(readFileSync(join(EXPECTED, c.bundle), "utf-8")));
   // The post-mortems a case is shown are chosen by a model call, so the pass is
   // given a deterministic stand-in that keeps nothing. Its prompt is still the
   // pass's own prompt, which is why it is hashed rather than skipped: the
@@ -107,25 +104,26 @@ test("the post-mortem selector's config is what its prompt assumes", () => {
   assert.equal(POSTMORTEM_SELECTOR.maxTurns, 2);
 });
 
-const manifestIds = (): string[] =>
+const manifestCases = (): { id: string; bundle: string }[] =>
   [
-    ...new Set(
+    ...new Map(
       (
-        JSON.parse(
-          readFileSync(join(__dirname, "..", "..", "review", "eval", "scenarios.json"), "utf-8"),
-        ) as { id: string }[]
-      ).map((c) => c.id),
-    ),
-  ].sort();
+        JSON.parse(readFileSync(join(EXPECTED, "manifest.json"), "utf-8")) as { id: string; bundle: string }[]
+      ).map((c) => [c.id, { id: c.id, bundle: c.bundle }]),
+    ).values(),
+  ].sort((a, b) => a.id.localeCompare(b.id));
+
+const manifestIds = (): string[] => manifestCases().map((c) => c.id);
 
 test("every recorded bundle builds the prompts it built before the contract changed", async () => {
   // With UPDATE_GOLDEN=1 this rewrites the file instead of asserting, so a PR
   // that changes a prompt on purpose has a way to record it. It recomputes
-  // every case, including ones not yet pinned, so adding a scenario and
+  // every case, including ones not yet pinned, so adding a case and
   // regenerating is one step.
   const computed: Golden = {};
-  for (const id of manifestIds()) {
-    const { prompt, selectorPrompts } = await reviewPromptFor(id);
+  for (const c of manifestCases()) {
+    const id = c.id;
+    const { prompt, selectorPrompts } = await reviewPromptFor(c);
     // The stand-in never picks anything, so every case takes exactly one call;
     // the second prompt is only built when something was picked.
     assert.equal(selectorPrompts.length, 1, `${id}: selection prompt count changed`);
@@ -146,7 +144,7 @@ test("every recorded bundle builds the prompts it built before the contract chan
     return;
   }
 
-  // The pinned table must cover exactly the manifest: a new scenario with no
+  // The pinned table must cover exactly the manifest: a new case with no
   // pinned row would otherwise be silently unasserted.
   assert.deepEqual(Object.keys(GOLDEN).sort(), manifestIds());
 

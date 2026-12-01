@@ -37,22 +37,20 @@ The `hill-climb` skill (`.claude/skills/hill-climb/`) is the agent version of th
 
 ## Other ways to run it
 
-- **`delegate eval` on a PR** (next section): CI runs the full expected-result suite against main, holdout included, plus a pairwise judge on `scenarios.json`. Use it once, on the PR, as the final check.
+- **`delegate eval` on a PR** (next section): CI replays the full expected-result suite against main, holdout included, and posts the gate as a PR comment. Use it once, on the PR, as the final check.
 - **`review:expect`**: the replay and scoring engine under all of the above, for one checkout at a time.
-- **`review:eval replay` and `judge`**: pairwise comparison of two result sets by a model judge, on recorded production reviews.
 
 ## From a PR
 
-Comment `delegate eval` on any ops PR to run the `core` suite, or `delegate eval <suite>` (for example `delegate eval re-review`) to run another suite from `scenarios.json`. The workflow:
+Comment `delegate eval` on any ops PR, with nothing after it. The workflow:
 
-1. Loads the suite's scenarios from `scenarios.json`, where each entry names a record file under `scenarios/`, so every eval runs the same cases and none of them needs the bucket. If your PR changes `scenarios.json`, its copy and its record files are used.
-2. Replays every scenario twice per side in parallel (`--replays 2`): two replays with main's agent code and two with your PR head's.
-3. Judges the two sides pairwise and posts a single comment to the PR with three verdicts: **Quality (tune)** and **Quality (holdout)** (each Better / Worse / Can't tell, from the sign test over that split's judged cases) and **Cost** (Better / Worse / Same, average cost per review before and after; under 10% change is Same). The holdout line shows only the verdict and counts. The drop-down lists tune cases only; every raw result and the full report, holdout cases included, are on the workflow run as artifacts.
-4. Uploads the full eval directory as a workflow artifact (`delegate-eval-<sha7>`).
+1. Replays every case in `expected/manifest.json`, tune and holdout alike, three times per side.
+2. Scores and gates both sides with main's code, so a PR cannot change the cases or the scoring it is graded on, and posts the gate report as a single PR comment.
+3. Uploads every result, main's and the PR's, as a workflow artifact (`delegate-eval-expected-<sha7>`).
 
-**Cost and time:** each replay is a full `claude-opus-5-5` agent run at roughly $1.50, and each side runs every case twice, so the PR side costs about $3 per case. Main's side is cached, so it costs that only after a change to main's agents, framework or review code. The 23-case `core` suite takes about 30 minutes and costs around $69 for the PR side (and the same again for an uncached main) plus a few dollars for judging.
+**Cost and time:** each replay is a full `claude-opus-5-5` agent run at roughly $1.50. Main's side is cached, so it costs that only after a change to main's agents, framework or review code.
 
-**Scenarios:** each entry in `scenarios.json` names an `id`, a `suite`, the `record` file holding the production `ReviewRecord`, and what it `tests`. The report names cases by `id`. `core` is a mix of first reviews and re-reviews across repos, with real bugs production caught or missed and false findings authors refuted. `re-review` covers prior-finding handling.
+**Cases:** each entry in `expected/manifest.json` names an `id`, a `bundle` file holding the PR's input, what is `expected` of the review, and what the case `tests`.
 
 **Repo settings the workflow needs:**
 
@@ -74,81 +72,28 @@ The workflow only runs for comments from users with `OWNER`, `MEMBER`, or `COLLA
 
 ### How replays are scheduled
 
-`suites/expected.eval.ts` and `suites/pairwise.eval.ts` are plain Vitest files: each declares its cases and registers one `test.concurrent` per uncached (case, run), and `suite.ts` only starts Vitest with the run configuration in the environment. `--concurrency` caps the whole pool. CI and local runs default to 4 for pairwise and 5 for expected-result replays. `npm test` checks that a replay launched from a Vitest worker reaches the provider, with no model credentials and no model call. To try 25 under real load, set the `DELEGATE_REPLAY_CONCURRENCY` Actions variable to `25` for a trial run. Check replay wall time, checkout failures, and provider throttling before keeping it. Delete the variable to restore both defaults.
+`suites/expected.eval.ts` is a plain Vitest file: it declares its cases and registers one `test.concurrent` per uncached (case, run), and `suite.ts` only starts Vitest with the run configuration in the environment. `--concurrency` caps the whole pool. CI and local runs default to 5. `npm test` checks that a replay launched from a Vitest worker reaches the provider, with no model credentials and no model call. To try 25 under real load, set the `DELEGATE_REPLAY_CONCURRENCY` Actions variable to `25` for a trial run. Check replay wall time, checkout failures, and provider throttling before keeping it. Delete the variable to restore the default.
 
-To list what would replay without calling a model, use `review:eval -- replay --dry-run` or `review:expect -- --mode replay --dry-run true`, plus your normal flags. An errored replay still writes a result; scoring decides how to count it.
+To list what would replay without calling a model, use `review:expect -- --mode replay --dry-run true`, plus your normal flags. An errored replay still writes a result; scoring decides how to count it.
 
 ### Replay from a variant
 
-```sh
-npm run review:eval -- replay \
-  --cases ./eval-cases \
-  --out ./results-main \
-  --variant main \
-  --replays 2 \
-  --concurrency 3 \
-  --work-dir /tmp/review-eval
-```
-
-For each case, clones the target repo at `bundle.headSha`, runs the agent through the same review pass production runs (`reviewPass` in `delegate/review/run.ts`: post-mortem selection, the prompt, parsing, anchor placement, `decide`), and writes a `Result` JSON per replay (`--replays`, default 1). What a replay does not do is production's alone: it never posts, holds no lock, writes no record to S3, and offers no repair turn, so a schema mismatch there is a failed run rather than a second attempt. Skips a replay that already has a readable result file, even if the review failed (use `--force` to re-run), so a case with one of two replays done replays only the second. Runs are independent: nothing waits on another run of the same case, so the pool is as wide as `--concurrency`.
+`review:expect -- --mode replay` is the only replay entry point; see [Expected-result suite](#expected-result-suite) below. It clones the target repo for each case at `bundle.headSha`, runs the agent through the same review pass production runs (`reviewPass` in `delegate/review/run.ts`: post-mortem selection, the prompt, parsing, anchor placement, `decide`), and writes a `Result` JSON per run. What a replay does not do is production's alone: it never posts, holds no lock, writes no record to S3, and offers no repair turn, so a schema mismatch there is a failed run rather than a second attempt. A run slot that already has a readable, cacheable result is skipped.
 
 Each replay is a full agent run — budget roughly $1–5 per case depending on diff size.
 
 ### Cache main's results
 
-`delegate eval` replays main on every run, which is half its cost. Main's results are cached in `s3://delegate-reviews/eval-cache/main/<replayKey>/<suite>/<caseId>/run-<n>.json`, where `<replayKey>` is `cache key`: a hash of the git tree ids of `delegate/agents`, `delegate/framework`, `delegate/review` and `package-lock.json` on main, which is everything main's replay executes. Unrelated merges keep the cache warm; a change to any of those starts a fresh full replay (an eval-code edit under `delegate/review` costs a replay, never a stale baseline). Pairwise stores each replay as `run-<n>`, so a case has `run-1` and `run-2`.
+`delegate eval` replays main on every run, which is half its cost. Main's results are cached in `s3://delegate-reviews/eval-cache/main/<replayKey>/<suite>/<caseId>/run-<n>.json`, where `<replayKey>` is `cache key`: a hash of the git tree ids of `delegate/agents`, `delegate/framework`, `delegate/review`, `delegate/pricing` and `package-lock.json` on main, which is everything main's replay executes. Unrelated merges keep the cache warm; a change to any of those starts a fresh full replay (an eval-code edit under `delegate/review` costs a replay, never a stale baseline). The expected suite stores each replay as `run-<n>`, so a case has `run-1`, `run-2` and `run-3`.
 
 ```sh
-npm run review:eval -- cache pull --suite core --layout runs --key "$(npm run -s review:eval -- cache key)" --out ./results-main
+npm run review:eval -- cache pull --suite expected-<tree> --layout runs --key "$(npm run -s review:eval -- cache key)" --out ./eval-expected-main
 # replay as usual into the same directory: a run with a reusable result is not registered
-npm run review:eval -- cache push --suite core --layout runs --key "$(npm run -s review:eval -- cache key)" --out ./results-main
+npm run review:eval -- cache push --suite expected-<tree> --layout runs --key "$(npm run -s review:eval -- cache key)" --out ./eval-expected-main
 ```
 
-`--layout runs` is for `<case>/run-<n>.json` directories, which is what both the pairwise and the expected suites use; the default `flat` is one `<case>.json` per case. Push uploads only results that pull did not bring down, skips any that errored or reported `failed` (retried next eval, in both layouts), and never overwrites a key. A partly finished case caches the runs that completed and retries the rest. The eval role every job in `delegate-eval.yml` assumes is read-only. The cache is written by a second role, `github-actions-delegate-eval-cache-push`, which can only `PutObject` under `eval-cache/*` and only with `If-None-Match` (S3 refuses an overwrite). Its trust accepts only the reusable workflow `delegate-eval-cache-push.yml`; a job in a called workflow presents that file as its `job_workflow_ref`, so no job in `delegate-eval.yml` can assume it, PR-code jobs included. That workflow runs only main's code and uploads the artifact a main-only replay job produced, by the id that job reports: if PR code got to the artifact name first, the replay job's own upload fails, it reports no id and nothing is pushed. Scenario cases are keyed by the recorded run id, which a scenario's record file carries and a case's id never changes, so a cached result cannot go stale against its case. The pairwise comment's cost columns come from each result's recorded cost, so a cached main side still shows what it originally cost; the saving is in the workflow log, where the replay step prints `Replaying 0 run(s); N already had results`.
+`--layout runs` is for `<case>/run-<n>.json` directories, which is what the expected suite uses; the default `flat` is one `<case>.json` per case. Push uploads only results that pull did not bring down, skips any that errored or reported `failed` (retried next eval, in both layouts), and never overwrites a key. A partly finished case caches the runs that completed and retries the rest. The eval role every job in `delegate-eval.yml` assumes is read-only. The cache is written by a second role, `github-actions-delegate-eval-cache-push`, which can only `PutObject` under `eval-cache/*` and only with `If-None-Match` (S3 refuses an overwrite). Its trust accepts only the reusable workflow `delegate-eval-cache-push.yml`; a job in a called workflow presents that file as its `job_workflow_ref`, so no job in `delegate-eval.yml` can assume it, PR-code jobs included. That workflow runs only main's code and uploads the artifact a main-only replay job produced, by the id that job reports: if PR code got to the artifact name first, the replay job's own upload fails, it reports no id and nothing is pushed. A case's id never changes, so a cached result cannot go stale against its case; the saving is in the workflow log, where the replay step prints `Replaying 0 run(s); N already had results`.
 
-### Judge two sets of results
-
-```sh
-npm run review:eval -- judge \
-  --cases ./eval-cases \
-  --a ./results-main \
-  --b ./results-branch \
-  --label-a main \
-  --label-b branch \
-  --passes 4 \
-  --out report.md
-```
-
-Compares result pairs using a blind pairwise judge (`claude-sonnet-5-5` by default, not the agent's opus model, to blunt self-preference). Replay k of one side is judged only against replay k of the other, `--passes` times each with alternating order, so two replays per side give eight judgments per case. A majority of those mapped winners across both pairs determines the per-case verdict; pairs that disagree cancel into no decision. With `--manifest`, the report splits tune from holdout. Writes the markdown report to `--out`; it is never printed, because it lists holdout cases and job logs are readable.
-
-## Worked example — comparing main vs a branch
-
-```sh
-# 1. Materialize the pairwise suite's cases as record files
-npm run review:eval -- cases scenarios \
-  --manifest delegate/review/eval/scenarios.json \
-  --out ./eval-cases --suite core
-
-# 2. Replay from main
-git worktree add ../review-eval-main main
-cd ../review-eval-main
-npm run review:eval -- replay --cases ./eval-cases --out ./results-main --variant main
-
-# 3. Replay from your branch
-cd ../review-eval-branch   # worktree at your branch
-npm run review:eval -- replay --cases ./eval-cases --out ./results-branch --variant my-branch
-
-# 4. Judge from either worktree
-npm run review:eval -- judge \
-  --cases ./eval-cases \
-  --a ./results-main \
-  --b ./results-branch \
-  --label-a main \
-  --label-b my-branch \
-  --out report.md
-
-cat report.md
-```
 
 ## Expected-result suite
 
@@ -166,7 +111,7 @@ Replay runs the gate in `enforce` for a repo on `gating.ts`'s adoption list, whi
 
 An outcome case may also carry `consistency` as a diagnostic. When it does, the model's answer has to be right as well, and the result line reports both (`approved; planConsistency: consistent`), which is how a wrong outcome is attributed to the model rather than to the gate.
 
-Every `delegate eval` comment also runs this suite as parallel jobs and posts the result as its own PR comment. Two jobs replay: `expected-main` replays main's agent on the cases (from the cache when main's replay inputs are unchanged), and `expected-pr` replays the PR head's agent (`--mode replay`) on the same cases. A third job, `expected-score`, scores and gates both with main's code (`--mode gate`), so a PR can't change what it is graded on, and posts the gate report. The report has a "Main runs passed" column per case. The same baseline is written to `report.json` (by `--mode score`) as `cases[].main = { runs, completed, runsPassed, unfinished }`, for tooling that wants the per-case data without parsing the markdown. `runs` is how many runs each case should have; a run that errored or never happened counts toward `unfinished`, not toward `runsPassed` or a failure, and the markdown reads `2/2 (1 of 3 runs unfinished)`. Its cache suite is `expected-<tree of expected/>`, so editing a case never reuses an answer to the old one.
+Every `delegate eval` comment runs this suite as parallel jobs and posts the result as its own PR comment. Two jobs replay: `expected-main` replays main's agent on the cases (from the cache when main's replay inputs are unchanged), and `expected-pr` replays the PR head's agent (`--mode replay`) on the same cases. A third job, `expected-score`, scores and gates both with main's code (`--mode gate`), so a PR can't change what it is graded on, and posts the gate report. The report has a "Main runs passed" column per case. The same baseline is written to `report.json` (by `--mode score`) as `cases[].main = { runs, completed, runsPassed, unfinished }`, for tooling that wants the per-case data without parsing the markdown. `runs` is how many runs each case should have; a run that errored or never happened counts toward `unfinished`, not toward `runsPassed` or a failure, and the markdown reads `2/2 (1 of 3 runs unfinished)`. Its cache suite is `expected-<tree of expected/>`, so editing a case never reuses an answer to the old one.
 
 ```sh
 npm run review:expect -- [--runs 3] [--concurrency 5] [--case <id>] [--split tune|holdout] [--out ./eval-expected] [--work-dir /tmp/review-expect] [--baseline <main-results-dir> --baseline-variant <label>]
@@ -191,7 +136,7 @@ A case that no prompt change can pass does not belong in the manifest. It goes t
 
 The suite asks what today's reviewer does with a fixed change, so replay always selects from every post-mortem in `delegate/review/postmortems/` in the checkout, whatever the date of the case, recorded or simulated. Before selection, and so before the review sees them, replay strips identifiers from each post-mortem's text (`redactIdentifiers` in `postmortems.ts`): PR references (`#2977`, `omni #2977`, `thegoodparty/omni#2977`, `PR 2977`) become "a PR", GitHub links to pulls, commits and compares become "(link)", and commit shas become "(commit)". A post-mortem written about a case would otherwise name its PR and fix, and work as an answer key. Production reviews see post-mortems as written. The review prompt carries no PR number either, in production or replay.
 
-Every case, and every scenario in `scenarios.json`, carries three required labels: `split` (`tune` or `holdout`; holdout cases are never shown to whoever tunes the prompt), `source` (`simulated`, `production-caught`, `production-missed` or `refuted`) and `kind` (`bug`, `false-finding`, `scale` or `architecture`). No filter means every case. `--split` narrows `review:expect`, `cases scenarios` and, with `--manifest`, `replay`.
+Every case carries three required labels: `split` (`tune` or `holdout`; holdout cases are never shown to whoever tunes the prompt), `source` (`simulated`, `production-caught`, `production-missed` or `refuted`) and `kind` (`bug`, `false-finding`, `scale` or `architecture`). No filter means every case. `--split` narrows `review:expect` and `review:arms`.
 
 A case is a `bundle` file next to the manifest. A bundle whose `source` is `simulated` is a PR whose head commit does not exist on GitHub: the replay checks out `baseSha`, applies the bundle's diff and commits it with a fixed author and date, which reproduces the bundle's `headSha` exactly. To add one, make the change on a detached checkout of `baseSha`, commit it with the env in `SYNTHETIC_COMMIT_ENV` (`expect.ts`) and the bundle's title as the message, and record that sha and `git diff <base> HEAD` in the bundle.
 
@@ -226,17 +171,5 @@ Most hits are noise (about 3.5 good missed-bug cases per 100 approvals), and man
 
 ## Cost expectations
 
-- **Replay**: each replay is a full `claude-opus-5-5` agent run. Budget $1–5 per replay, two per side per case in `delegate eval`.
-- **Judge**: each pass is a short `claude-sonnet-5-5` call (one structured verdict). Budget a few cents per pass.
+- **Replay**: each replay is a full `claude-opus-5-5` agent run. Budget $1–5 per replay; `delegate eval` runs each case three times on each side.
 - **Block judge**: one short `claude-sonnet-5-5` call per run that blocked on a block case, main's and the candidate's, cached beside the run. Budget a few cents per call.
-
-## Statistical interpretation
-
-The report includes a two-sided binomial sign test (p=0.5, ties and unstable verdicts excluded), computed per split. Rule of thumb:
-
-- 12 cases → 10+ wins one way is p<0.05
-- 24 cases → 18+ wins one way is p<0.05
-- 20 cases → 15+ wins one way is p<0.05
-- 50 cases → 31+ wins one way is p<0.05
-
-A p-value below 0.05 gives reasonable confidence the variant difference is real rather than noise. Fewer than 10 non-tie cases is usually not enough to conclude anything.

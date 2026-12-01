@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runAgent } from "../../framework/agent";
 import { replayToolGuard as replayGuard } from "../guards";
@@ -76,30 +76,6 @@ export interface Result {
   // The post-mortems the replay was shown, as on a production record.
   postmortems?: { file: string; lessons: string[] }[];
 }
-
-// caseId -> replay number -> result.
-export type RunResults = Map<string, Map<number, Result>>;
-
-// A replay dir holds <caseId>/run-<n>.json. A loose <caseId>.json (what
-// `results from-cases` writes) counts as run 1.
-export const loadRunResults = (dir: string): RunResults => {
-  const runs: RunResults = new Map();
-  const add = (path: string, run: number) => {
-    const result = JSON.parse(readFileSync(path, "utf-8")) as Result;
-    runs.set(result.caseId, (runs.get(result.caseId) ?? new Map()).set(run, result));
-  };
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      for (const f of readdirSync(join(dir, entry.name))) {
-        const m = /^run-(\d+)\.json$/.exec(f);
-        if (m) add(join(dir, entry.name, f), Number(m[1]));
-      }
-    } else if (entry.name.endsWith(".json")) {
-      add(join(dir, entry.name), 1);
-    }
-  }
-  return runs;
-};
 
 const lastObjectWith = (text: string, key: string): Record<string, unknown> | undefined => {
   const hits = extractJsonObjects(text).filter(
@@ -271,18 +247,6 @@ export const replayGating = (bundle: Bundle): GatingResult | undefined => {
         : undefined,
   });
 };
-
-export const resultFromRecord = (record: ReviewRecord): Result => ({
-  caseId: record.runId,
-  repo: record.repo,
-  prNumber: record.prNumber,
-  headSha: record.headSha,
-  variant: `prod-${record.agentVersion.slice(0, 7)}`,
-  output: record.output,
-  error: record.error,
-  costUsd: record.costUsd,
-  wallTimeMs: record.wallTimeMs,
-});
 
 export type RunAgentImpl = ReviewRun;
 
