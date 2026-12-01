@@ -24,7 +24,7 @@ const RUN_ENV = "DELEGATE_EVAL_RUN";
 
 export const readReplayRun = (): ReplayRun => {
   const raw = process.env[RUN_ENV];
-  if (!raw) throw new Error("Run replay suites through review:expect or review:eval replay");
+  if (!raw) throw new Error("Run replay suites through review:expect or review:arms");
   return JSON.parse(raw) as ReplayRun;
 };
 

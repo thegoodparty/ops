@@ -8,7 +8,7 @@ instead of the live folder.
 **Do not sync these.** They are a fixture, not a second copy to keep current.
 The selector prompt lists every lesson in the folder it is given, so reading
 the live folder made the golden test fail on *content* rather than on code: the
-weekly post-mortem sync, or any edit to one, moved all 33 hashes and turned
+weekly post-mortem sync, or any edit to one, moved every hash and turned
 `npm test` red for a PR that changed no code. That is ops#549's shape.
 
 With the fixture frozen, only a change to the prompt-building code moves a

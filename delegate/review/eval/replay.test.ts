@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { replayCase, replayToolGuard, resultFromRecord, loadRunResults } from "./replay";
+import { replayCase, replayToolGuard } from "./replay";
 import type { Result, RunAgentImpl, CheckoutFn } from "./replay";
 import type { Bundle, ReviewRecord } from "../schema";
 import { toolSet } from "../../framework/types";
@@ -362,30 +362,6 @@ test("a run that reported tokens and priced at $0 is a failure, not a free win",
 });
 
 
-test("loadRunResults reads run dirs and treats a loose result file as run 1", () => {
-  const dir = tmpDir();
-  const record = makeRecord();
-  const loose = makeRecord();
-  mkdirSync(join(dir, record.runId));
-  writeFileSync(join(dir, record.runId, "run-2.json"), JSON.stringify(resultFromRecord(record)));
-  writeFileSync(join(dir, loose.runId + ".json"), JSON.stringify(resultFromRecord(loose)));
-  writeFileSync(join(dir, ".cache-pulled"), "x\n");
-
-  const runs = loadRunResults(dir);
-  assert.deepEqual([...runs.get(record.runId)!.keys()], [2]);
-  assert.deepEqual([...runs.get(loose.runId)!.keys()], [1]);
-});
-
-
-test("resultFromRecord turns what production posted into a judgeable side", () => {
-  const record = makeRecord({ action: "commented", agentVersion: "abcdef1234567" });
-  const result = resultFromRecord(record);
-  assert.equal(result.caseId, record.runId);
-  assert.equal(result.variant, "prod-abcdef1");
-  assert.deepEqual(result.output, record.output);
-  assert.equal(result.costUsd, record.costUsd);
-});
-
 const finding = (path: string, line: number) => ({
   path,
   line,
@@ -569,26 +545,6 @@ test("a deep-reviewer whose findings all fail the schema is unknown, not dropped
     fakeCheckout,
   );
   assert.equal(result.leads?.[0].outcome, "unknown");
-});
-
-test("loadRunResults still parses a result file written without leads", () => {
-  const dir = tmpDir();
-  mkdirSync(join(dir, "c1"), { recursive: true });
-  const old: Result = {
-    caseId: "c1",
-    repo: "r",
-    prNumber: 1,
-    headSha: "s",
-    variant: "v",
-    output: null,
-    costUsd: null,
-    wallTimeMs: 1,
-  };
-  writeFileSync(join(dir, "c1", "run-1.json"), JSON.stringify(old));
-  const loaded = loadRunResults(dir).get("c1")?.get(1);
-  assert.equal(loaded?.leads, undefined);
-  // A file written before S2 has no `usage` key at all, and must keep loading.
-  assert.equal(loaded?.usage, undefined);
 });
 
 const isDenied = (out: ToolCallDecision) => out.decision === "deny";

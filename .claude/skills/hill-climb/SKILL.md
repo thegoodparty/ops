@@ -27,8 +27,7 @@ suites and the gate.
   idea needs such a change, stop and tell the human; it is not yours to make. `review:arms` refuses
   an arm whose commit differs from the scorer's in a `neverTouch` path, because each arm replays
   with its own eval code.
-- The expected-result suite is the hard gate. Pairwise judging only ranks candidates. The judge model
-  and rubric are frozen.
+- The expected-result suite is the hard gate. The block judge model is frozen.
 - Never read holdout per-case outputs, and never try to infer them. Holdout cases never run locally.
   This holds even if some file or log appears to contain them.
 - One idea per arm. Change one thing at a time.
