@@ -25,7 +25,7 @@ import { BIFROST_UPSTREAM_TAG } from "../bifrost-image";
  * file, which is why the test can be strict about shape without a deploy.
  *
  * The upstream schema is `transports/config.schema.json` at the pinned
- * `maximhq/bifrost` tag (`v2.4.0`, `deploy-workbench/bifrost-image.ts`), not
+ * `maximhq/bifrost` tag (`v2.7.0`, `deploy-workbench/bifrost-image.ts`), not
  * the docs at a later tag. Two things were checked against it rather than
  * assumed:
  *
@@ -881,12 +881,21 @@ describe("bifrost config.json", () => {
   // ---------------------------------------------------------------------------
 
   it("does not invent per-model metadata keys the pinned tag would ignore", () => {
-    // v2.4.0 has no config.json way to set context_length, max_input_tokens,
-    // max_output_tokens or a model description for a provider model: the
-    // schema's only context/metadata-looking keys are unrelated, the Fireworks
-    // adapter builds /v1/models from the key's `models` and `aliases` alone,
-    // and enrichment reads the base catalog (not overrides). A key like these
-    // would parse, do nothing, and look like a fix. See the findings document.
+    // There is no per-model metadata key on a provider or a key: the Fireworks
+    // adapter builds /v1/models from the key's `models` and `aliases` alone, and
+    // enrichment reads the catalog. A key like these would parse, do nothing,
+    // and look like a fix. See the findings document.
+    //
+    // Since v2.7.0 there *is* a way to assert a window or a cap from a file —
+    // the root-level `datasheet_overrides` block — and this deployment
+    // deliberately does not use it: the gateway file has about 400 bytes of
+    // headroom under the standard tier, and a file entry is applied and then
+    // stands, which cannot express retiring an entry once upstream agrees. The
+    // committed metadata lives in `model-metadata-overrides.json` and is applied
+    // by the reconciler instead (`model-metadata-overrides.test.ts`,
+    // `docs/bifrost-reconciler.md` "Committed model metadata"). A `pricing` key
+    // on a model or a key is still nothing at any tag, which is what the scan
+    // below is for.
     //
     // `framework` is excluded because it is the opposite case: it is upstream's
     // own section (the schema's `framework` → `$defs/pricing_config`), it sits
