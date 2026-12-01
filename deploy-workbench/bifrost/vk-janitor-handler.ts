@@ -1128,8 +1128,11 @@ export const createConfigGateway = (args: {
 export const createMetadataGateway = (args: {
   baseUrl: string;
   setupToken: string;
+  /** Overridable so a test can prove the abort without waiting a minute. */
+  requestTimeoutMs?: number;
 }): ModelMetadataGateway => {
   const base = args.baseUrl.replace(/\/+$/, "");
+  const timeoutMs = args.requestTimeoutMs ?? GATEWAY_REQUEST_TIMEOUT_MS;
 
   const call = async (
     method: "GET" | "PUT" | "DELETE",
@@ -1143,6 +1146,11 @@ export const createMetadataGateway = (args: {
         ...(body ? { "content-type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      // The same bound the config client uses, for the same reason: this half
+      // runs on every tick and before the pricing refresh, so a stalled call
+      // would hold the whole invocation until the Lambda's 120s kill -- a failed
+      // run that pages three in a row -- and the halves after it would never run.
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     let parsed: unknown;

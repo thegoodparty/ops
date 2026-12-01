@@ -98,14 +98,18 @@ restart remains, and "What this is not" says so.
 
 Established from the source at `transports/v2.3.2` (git tag
 `transports/v2.3.2`, commit `a05ea20`), not from the docs. Those are the tags
-and line numbers the table was read at; the image is now pinned at `v2.4.0`
-(`deploy-workbench/bifrost-image.ts`), and the citations below have **not** been
-re-walked at it. What was re-checked at `v2.4.0` is that every route the
-reconciler calls still exists with the same shape (`PUT /api/config`,
-`PUT /api/providers/{provider}`, `PUT /api/providers/{provider}/keys/{key_id}`,
-`PUT /api/models/catalog`, `PUT /api/governance/virtual-keys/{vk_id}`, and
-`GET /api/governance/virtual-keys`), and that the two omissions the loop relies
-on still hold: `network_config` is assigned unconditionally on a provider
+and line numbers the table was read at; the image is pinned at `v2.7.0` since
+2026-12-01 (`deploy-workbench/bifrost-image.ts`, and that file records the
+migration review the bump needed), and the citations below have **not** been
+re-walked at it. What was re-checked at `v2.4.0`, and again at `v2.7.0`, is that
+every route the reconciler calls still exists with the same shape:
+`PUT /api/config`, `PUT /api/providers/{provider}`,
+`PUT /api/providers/{provider}/keys/{key_id}`, `PUT /api/models/catalog`,
+`POST /api/pricing/force-sync`, `PUT /api/governance/virtual-keys/{vk_id}`,
+`GET /api/governance/virtual-keys`, and — new in the 2.6 line —
+`GET /api/models/datasheet/entry` with `PUT`/`DELETE` on
+`/api/models/datasheet/overrides`. The two omissions the loop relies on still
+hold at `v2.7.0`: `network_config` is assigned unconditionally on a provider
 update, and `prompt_cache` is still one of the "only when carried" blocks. The
 line numbers moved; the facts did not.
 

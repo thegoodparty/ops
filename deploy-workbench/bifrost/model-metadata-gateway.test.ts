@@ -4,7 +4,10 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { GatewayFailure } from "./vk-mint-core";
-import { createMetadataGateway } from "./vk-janitor-handler";
+import {
+  createMetadataGateway,
+  GATEWAY_REQUEST_TIMEOUT_MS,
+} from "./vk-janitor-handler";
 
 /**
  * The metadata half's gateway adapter, against real transport rather than a mock
@@ -153,5 +156,42 @@ describe("the metadata gateway over real HTTP", () => {
       "absent",
       "already gone is the outcome the caller wanted, not a failed run",
     );
+  });
+
+  it("bounds a stalled datasheet call instead of waiting for the Lambda's timeout", async () => {
+    // This half runs on every tick and before the pricing refresh, so a call
+    // that never answers would hold the whole invocation until the function's
+    // 120s kill -- a failed run, which pages three in a row -- and the halves
+    // after it would never run. The same bound the config client applies.
+    const hanging = http.createServer(() => {
+      // Never responds. Kept open until the client gives up.
+    });
+    await new Promise<void>((resolve) => hanging.listen(0, "127.0.0.1", resolve));
+    const address = hanging.address() as AddressInfo;
+    try {
+      const started = Date.now();
+      await assert.rejects(
+        () =>
+          createMetadataGateway({
+            baseUrl: `http://127.0.0.1:${address.port}`,
+            setupToken: "the-setup-token",
+            requestTimeoutMs: 50,
+          }).getDatasheetEntry("bedrock", "m", "chat"),
+        (error: unknown) => error instanceof Error,
+      );
+      assert.ok(
+        Date.now() - started < 5_000,
+        "the call was abandoned by the client, not by the test",
+      );
+    } finally {
+      hanging.closeAllConnections();
+      await new Promise<void>((resolve) => hanging.close(() => resolve()));
+    }
+  });
+
+  it("shares one timeout constant with the config client", () => {
+    // Two clients, one bound: a second number would drift, and the reasoning
+    // (the gateway's own 60s datasheet-fetch bound) is the same for both.
+    assert.equal(GATEWAY_REQUEST_TIMEOUT_MS, 60_000);
   });
 });
