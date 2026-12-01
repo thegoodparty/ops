@@ -6,7 +6,7 @@ import {
   checkModelMetadataOverrides,
   formatModelMetadataProblems,
   modelMetadataParameterValue,
-} from "./bifrost/model-metadata-overrides";
+} from "./bifrost/model-metadata";
 
 /**
  * The committed model metadata, published as an SSM parameter.
@@ -17,7 +17,7 @@ import {
  * who reads it and what it drives. The governance documents are the desired
  * state of *virtual keys*; this one is the desired state of *model metadata*, and
  * the reconciler applies it to the gateway's datasheet table rather than to a
- * key (`bifrost/model-metadata-overrides.ts`).
+ * key (`bifrost/model-metadata.ts`).
  *
  * ## Why its own parameter
  *

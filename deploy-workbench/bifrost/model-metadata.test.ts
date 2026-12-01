@@ -13,7 +13,7 @@ import {
   type DatasheetEntryView,
   type ModelMetadataEntry,
   type ModelMetadataGateway,
-} from "./model-metadata-overrides";
+} from "./model-metadata";
 import { JanitorFailure } from "./vk-janitor-core";
 import { MODEL_METADATA_OVERRIDES_PATH } from "../model-metadata-parameters";
 
@@ -50,6 +50,16 @@ const document = (entries: Array<Record<string, unknown>>): string =>
     // about its absence builds its entry by hand.
     entries: entries.map((raw) => ({ reason: "test", ...raw })),
   });
+
+/** One valid document entry, so only the field under test varies. */
+const VALID_ENTRY = {
+  provider: "bedrock",
+  model: "global.amazon.ergo-1.0",
+  mode: "chat",
+  is_custom: true,
+  reason: "Bedrock model card",
+  pricing_patch: { context_length: 1_000_000 },
+};
 
 /** A written entry, as the fake gateway records it. */
 type Written = Parameters<ModelMetadataGateway["saveOverride"]>[0];
@@ -179,6 +189,20 @@ describe("the committed document", () => {
 
     assert.deepEqual(problems.map((problem) => problem.path), ["entries[1]"]);
     assert.match(problems[0].message, /same \(provider, model, mode\) target/);
+  });
+
+  it('refuses a "|" in any of the three identifiers, mode included', () => {
+    // Bifrost builds its override identity by joining provider, model and mode
+    // with "|", and refuses any of them containing the separator. A mode that
+    // slipped through would `400` on every apply and every tick.
+    const problems = checkModelMetadataOverrides(
+      JSON.stringify({
+        entries: [{ ...VALID_ENTRY, mode: "chat|responses" }],
+      }),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), ["entries[0].mode"]);
+    assert.match(problems[0].message, /must not contain/);
   });
 
   it("requires an explicit entries array, so a typo is not read as empty", () => {

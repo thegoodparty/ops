@@ -473,6 +473,34 @@ describe("the refresh", () => {
     assert.equal(result.bareAfter, 1, "another provider's row is not this model's");
   });
 
+  it("does not pull a second time when the caller already did", async () => {
+    // A deploy's config half ends with the same `POST`, seconds earlier. A second
+    // fetch would read the same bytes and could make two halves of one run
+    // report different catalog states. The bare row it reports is still reported,
+    // and still not thrown.
+    const { gateway, syncs } = harness({ rows: [] });
+
+    const result = await refreshPricing({
+      gateway,
+      models: [
+        {
+          provider: "bedrock",
+          id: "global.amazon.ergo-1.0",
+          source: "global.amazon.ergo-1.0",
+        },
+      ],
+      alreadySynced: true,
+    });
+
+    assert.equal(syncs.length, 0, "the config half already pulled");
+    assert.deepEqual(result, {
+      bareAfter: 1,
+      synced: 0,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
+  });
+
   it("fails the run on a refused catalog read, which is an outage not an answer", async () => {
     const { gateway } = harness({ failReadFor: "global.amazon.ergo-1.0" });
 

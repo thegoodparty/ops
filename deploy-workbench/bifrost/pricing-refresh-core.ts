@@ -76,6 +76,11 @@
  * (`config-unavailable`), because that is a gateway outage rather than an answer
  * about the catalog.
  *
+ * With the committed model metadata in place (`model-metadata.ts`) a bare row
+ * that survives the pull means neither upstream **nor** this deployment describes
+ * the model, which is exactly the state an entry in
+ * `model-metadata-overrides.json` is for.
+ *
  * ## One sync per run, and what bounds it
  *
  * The pull is this module's job only when nothing else in the run has already
@@ -145,9 +150,11 @@ export type PricingRefreshGateway = {
  * count of 0 is the healthy case.
  *
  * `synced` is a count in the same style as `changed`: 1 is a run that forced its
- * datasheet fetch, 0 is one the gateway refused. It is 1 on every run that gets
- * that far, which is the point of rung 3 — so a converged run reporting
- * `synced: 0` says the pull did not happen, not that nothing needed pulling.
+ * datasheet fetch, 0 is one that did not. Two cases reach 0 and they mean
+ * different things, which is why the caller's `alreadySynced` matters to the
+ * message the bare-row failure builds: a deploy's config half has already pulled
+ * the same datasheet (`alreadySynced`), while a tick that reports 0 had its pull
+ * refused.
  */
 export type PricingRefreshResult = {
   /** How many served ids the catalog could not describe after this run's pull. */

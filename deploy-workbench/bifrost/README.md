@@ -45,7 +45,7 @@ files that belong in review:
   is described upstream until something says otherwise. Published as its own SSM
   `String`, `/bifrost/model-metadata-overrides`, by
   `model-metadata-parameters.ts`.
-- `model-metadata-overrides.ts` — the document's validation and the reconcile
+- `model-metadata.ts` — the document's validation and the reconcile
   loop, with no AWS SDK and no `fetch` in it. It applies each entry with
   `PUT /api/models/datasheet/overrides`, deletes it once upstream carries the
   same values, and reports a disagreement as drift rather than silently winning.

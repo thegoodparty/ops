@@ -1214,7 +1214,7 @@ knows itself, from a committed file, and retires them when upstream carries them
   `max_output_tokens` and the cost fields. Empty is the correct state, and it is
   the state today.
 - **When it is applied.** On every deploy-workbench convergence and on every
-  five-minute janitor tick, by `deploy-workbench/bifrost/model-metadata-overrides.ts`
+  five-minute janitor tick, by `deploy-workbench/bifrost/model-metadata.ts`
   over the datasheet override routes below. A deploy is the moment a model enters
   the set; a tick is the moment upstream catches up.
 - **How it retires.** The reconciler reads the gateway's own view of the entry

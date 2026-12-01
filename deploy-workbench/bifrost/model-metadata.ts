@@ -72,8 +72,8 @@
  * same view for a human, and `docs/bifrost-reconciler.md` says how to read it.
  *
  * Nothing here knows about AWS, `fetch` or a clock: the gateway is an
- * interface, so `model-metadata-overrides.test.ts` drives it with a fake and
- * `model-metadata-overrides-gateway.test.ts` drives the real adapter over HTTP.
+ * interface, so `model-metadata.test.ts` drives it with a fake and
+ * `model-metadata-gateway.test.ts` drives the real adapter over HTTP.
  */
 
 import { JanitorFailure } from "./vk-janitor-core";
@@ -254,9 +254,11 @@ export const checkModelMetadataOverrides = (
         });
         continue;
       }
-      if ((field === "provider" || field === "model") && value.includes("|")) {
-        // Bifrost refuses a '|' in any of the three: it is the separator its
-        // override identity is built from (`ParseEntryOverride`).
+      if (value.includes("|")) {
+        // Bifrost refuses a '|' in all three, not just the first two: it is the
+        // separator its override identity is built from (`ParseEntryOverride`),
+        // so a mode with one in it passes validation here and is a `400` on
+        // every apply and every tick.
         problems.push({
           path: `${path}.${field}`,
           message: 'must not contain "|"',

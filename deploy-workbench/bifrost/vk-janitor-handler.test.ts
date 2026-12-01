@@ -12,7 +12,7 @@ import type { PricingRefreshGateway } from "./pricing-refresh-core";
 import type {
   DatasheetEntryView,
   ModelMetadataGateway,
-} from "./model-metadata-overrides";
+} from "./model-metadata";
 import { createJanitorHandler, type JanitorDeps } from "./vk-janitor-handler";
 import {
   decideInvokeAttempt,
@@ -621,7 +621,6 @@ describe("the janitor handler", () => {
     ]);
     // The summary line, then the per-section lines, then the run's summary: they
     // name fields rather than values.
-    console.error(JSON.stringify(logs, null, 1));
     assert.deepEqual(logs.at(-3), {
       event: "bifrost-config-reconciler",
       outcome: "converged",

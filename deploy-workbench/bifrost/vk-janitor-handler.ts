@@ -98,7 +98,7 @@ import {
   type DatasheetEntryView,
   type ModelMetadataGateway,
   type ModelMetadataResult,
-} from "./model-metadata-overrides";
+} from "./model-metadata";
 import {
   reconcilerTrigger,
   summarizeRun,
@@ -156,7 +156,7 @@ export type JanitorDeps = {
   /**
    * Reads `/bifrost/model-metadata-overrides`, the committed document the
    * metadata half applies. Text, like `readConfig`, because the parse and the
-   * document's shape belong to `model-metadata-overrides.ts`.
+   * document's shape belong to `model-metadata.ts`.
    */
   readModelMetadata: () => Promise<string>;
   /**

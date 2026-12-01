@@ -626,7 +626,7 @@ export const bifrostGovernanceOverridesParameterName =
 // `String` parameter from one committed file. The reconciler applies each entry
 // to the running gateway as a datasheet entry override, on every deploy and on
 // every tick, and retires it when upstream carries the same values
-// (`bifrost/model-metadata-overrides.ts`).
+// (`bifrost/model-metadata.ts`).
 //
 // It is its own parameter rather than a section of `config.json` because the
 // gateway file is 3,689 bytes against a 4,096-byte tier, and because Bifrost's

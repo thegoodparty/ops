@@ -89,10 +89,11 @@ export type ConfigLoopSummary = LoopSummary & {
  * read alike and the poll's `LOOP_FIELDS` check still means what it says.
  *
  * `bare` is a count of served ids, which is what `/v1/models` shows, and it is 0
- * on every run that did not throw. `synced` counts forced datasheet pulls: it is
- * 1 on every run that got that far, because the pull is unconditional now (a
- * conditional one could never notice upstream correcting a model that already
- * looked right), and 0 only when the gateway refused it.
+ * on every run that did not throw. `synced` counts forced datasheet pulls, and
+ * the pull is unconditional now (a conditional one could never notice upstream
+ * correcting a model that already looked right), so 0 has two causes: a deploy,
+ * whose config half pulled the same datasheet seconds earlier, and a tick whose
+ * pull the gateway refused. `config.pricingSyncs` is what separates them.
  */
 export type PricingSummary = {
   outcome: "converged";

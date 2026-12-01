@@ -504,7 +504,7 @@ reconciler applies itself.
   boot (`loadDatasheetOverridesFromFile`) and a file entry then stands until the
   file changes. That cannot express retiring an entry when upstream agrees, and
   the gateway file has about 400 bytes of headroom under a 4 KiB tier anyway.
-- **The loop.** `bifrost/model-metadata-overrides.ts`, one
+- **The loop.** `bifrost/model-metadata.ts`, one
   `GET /api/models/datasheet/entry?provider=&model=&mode=` per entry, then
   exactly one of: `PUT /api/models/datasheet/overrides` (apply), `DELETE
   /api/models/datasheet/overrides/{id}` (retire), or nothing.

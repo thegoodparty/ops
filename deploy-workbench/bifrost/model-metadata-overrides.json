@@ -1,6 +1,6 @@
 {
   "$comment": [
-    "Model metadata this deployment asserts itself, for a model the gateway serves and Bifrost's pricing datasheet cannot describe yet. The reconciler applies each entry as a datasheet entry override on every deploy and on every five-minute janitor run (deploy-workbench/bifrost/model-metadata-overrides.ts, docs/bifrost-reconciler.md).",
+    "Model metadata this deployment asserts itself, for a model the gateway serves and Bifrost's pricing datasheet cannot describe yet. The reconciler applies each entry as a datasheet entry override on every deploy and on every five-minute janitor run (deploy-workbench/bifrost/model-metadata.ts, docs/bifrost-reconciler.md).",
     "",
     "Why it exists: /v1/models is what a coding harness reads to learn a model's context window and its price, and both come from Bifrost's datasheet. A model with no datasheet row is listed bare, the harness falls back to 128K and $0, and every request on it logs at $0. That is the 2026-12-01 global.amazon.ergo-1.0 incident. The freshness ladder makes the gateway read the datasheet at boot, at every deploy and every five minutes; this file covers the case no amount of freshness covers, where the row does not exist upstream yet.",
     "",

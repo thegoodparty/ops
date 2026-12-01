@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import {
   MODEL_METADATA_OVERRIDES_PARAMETER_NAME,
@@ -13,7 +14,7 @@ import {
   formatModelMetadataProblems,
   METADATA_PRICING_FIELDS,
   modelMetadataParameterValue,
-} from "./bifrost/model-metadata-overrides";
+} from "./bifrost/model-metadata";
 import { BIFROST_CONFIG_PARAMETER_NAME, BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES } from "./ecs";
 import { GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES } from "./governance-parameters";
 
@@ -50,6 +51,37 @@ describe("the model metadata parameter", () => {
   it("is named in the /bifrost family, beside the gateway file and governance", () => {
     assert.equal(MODEL_METADATA_OVERRIDES_PARAMETER_NAME, "/bifrost/model-metadata-overrides");
     assert.ok(BIFROST_CONFIG_PARAMETER_NAME.startsWith("/bifrost/"));
+  });
+
+  it("does not let the document shadow the module that reads it", () => {
+    // Node's resolver tries `.js` then `.json` before ts-node's `.ts` hook, so a
+    // module whose basename matches a sibling `.json` file resolves to the
+    // document. That is not theoretical: with the module named
+    // `bifrost/model-metadata-overrides.ts`, the Pulumi preview loaded
+    // `model-metadata-overrides.json` and failed with
+    // "checkModelMetadataOverrides is not a function", while `tsx` (which prefers
+    // `.ts`) ran the tests green. The module is `bifrost/model-metadata.ts` for
+    // that reason, and this assertion keeps it from being renamed back.
+    const moduleDir = path.join(__dirname, "bifrost");
+    const jsonSiblings = fs
+      .readdirSync(moduleDir)
+      .filter((file) => file.endsWith(".json"));
+    assert.deepEqual(jsonSiblings.sort(), [
+      "config.json",
+      "governance-overrides.json",
+      "model-metadata-overrides.json",
+      "vk-mint-template.json",
+    ]);
+    const moduleNames = fs
+      .readdirSync(moduleDir)
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .map((file) => file.replace(/\.ts$/, ""));
+    for (const name of moduleNames) {
+      assert.ok(
+        !jsonSiblings.includes(`${name}.json`),
+        `${moduleDir}/${name}.ts is shadowed by ${name}.json under Node's resolver; rename one of them`,
+      );
+    }
   });
 
   it("reads the committed file, which validates", () => {
