@@ -823,6 +823,51 @@ describe("the janitor handler", () => {
     assert.equal(logs.at(-1)?.reason, "config-unavailable");
   });
 
+  it("logs the config half before a refused pricing sync, which the deploy fails on", async () => {
+    // The same loss inside one half: `convergeConfig` writes the sections and
+    // then forces the sync, so a refused sync threw past the log of what it had
+    // just written, and the retry found those sections converged and called them
+    // `unchanged` -- their names never appeared in any log. The sync failure is
+    // reported on the result now, the log runs, and the throw follows it.
+    const { handler, logs, configPuts } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL_WITH_CLIENT,
+      observedConfig: { client_config: { enable_logging: false } },
+      configGateway: (base) => ({
+        ...base,
+        forcePricingSync: async () => {
+          throw new Error("503");
+        },
+      }),
+    });
+
+    await assert.rejects(
+      handler({ action: "reconcile", trigger: "deploy" }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-sync-failed",
+    );
+
+    assert.equal(configPuts.length, 1, "the config write happened before the throw");
+    // The summary line and the section line, and not the `not-present` skip
+    // lines, which carry a path rather than a section.
+    assert.deepEqual(
+      logs
+        .filter(
+          (entry) =>
+            entry.event === "bifrost-config-reconciler" &&
+            (entry.section !== undefined || entry.pricingSync !== undefined),
+        )
+        .map((entry) => entry.section ?? "summary"),
+      ["summary", "client"],
+    );
+    // The summary is the record of the refusal, written before the throw.
+    const summary = logs.find((entry) => entry.pricingSync !== undefined);
+    assert.equal(summary?.pricingSync, "failed");
+    assert.equal(summary?.outcome, "converged", "the sections did converge");
+    assert.equal(logs.at(-1)?.reason, "pricing-sync-failed");
+  });
+
   it("reports a bare model on the tick instead of failing the invocation", async () => {
     // The behaviour change and its reason: a bare row is a gap in upstream's
     // table, and throwing it held the janitor's single `Errors` alarm in ALARM,

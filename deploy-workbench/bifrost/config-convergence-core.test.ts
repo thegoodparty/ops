@@ -680,22 +680,25 @@ describe("the loop", () => {
     );
   });
 
-  it("fails the run when the pricing sync is refused", async () => {
+  it("reports a refused pricing sync on the result, so the caller can log first", async () => {
     // A stale datasheet is wrong cost attribution and a bare model entry in
     // `/v1/models`, so a refused sync is a failed invocation rather than a
     // reported one. At the pinned tag there is no benign failure to confuse
     // this with: the endpoint has no lock and therefore no "a sync is already
     // running", and it only answers `503` when there is no config store at all.
+    //
+    // It is reported rather than thrown here, because the sections this loop
+    // already wrote are logged by the caller: the throw lives there, after
+    // `logConfig`, so a deploy that changed config and then had its sync refused
+    // still names what it wrote (the review's finding on this PR).
     const { gateway, pricingSyncs } = harness({ failSync: true });
 
-    await assert.rejects(
-      convergeConfig({
-        gateway,
-        desired: liveConfigDesiredState(clientOnly()),
-      }),
-      (error: unknown) =>
-        error instanceof JanitorFailure && error.code === "pricing-sync-failed",
-    );
+    const result = await convergeConfig({
+      gateway,
+      desired: liveConfigDesiredState(clientOnly()),
+    });
+
+    assert.deepEqual(result.pricingSync, { outcome: "failed" });
     assert.equal(pricingSyncs(), 0);
   });
 

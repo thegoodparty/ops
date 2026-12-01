@@ -383,6 +383,16 @@ const runConfigConvergence = async (
   // a later failure is a change nobody can see afterwards — the next tick reads
   // the sections as converged.
   logConfig(deps, result);
+  // The one failure this loop reports instead of throwing, so that the log above
+  // happens first: the sections were written before the sync was attempted, and
+  // a refused sync must not be the reason their names never appear (finding on
+  // this PR; `PricingSyncResult` in `config-convergence-core.ts`).
+  if (result.pricingSync.outcome === "failed") {
+    throw new JanitorFailure(
+      "pricing-sync-failed",
+      "could not force a pricing sync",
+    );
+  }
   return result;
 };
 
@@ -478,9 +488,11 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
   // per-section lines would not reach; a steady stream of "changed" is the
   // fight worth looking at, so the summary is worth a line only when it is not
   // the empty one. The pricing sync is always worth the line on a deploy: it is
-  // the one write whose effect is invisible in the store the loop just read.
+  // the one write whose effect is invisible in the store the loop just read, and
+  // `failed` is the whole record of a refused sync, which the caller throws on
+  // after this returns.
   const missing = result.skipped.filter((entry) => entry.reason === "not-present");
-  if (result.changed > 0 || missing.length > 0 || result.pricingSync.outcome === "synced") {
+  if (result.changed > 0 || missing.length > 0 || result.pricingSync.outcome !== "not-run") {
     deps.log({
       event: "bifrost-config-reconciler",
       outcome: result.outcome,

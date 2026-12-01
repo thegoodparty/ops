@@ -267,10 +267,12 @@ file move together.
   a served model going bare, and at most hourly otherwise
   ([`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and pricing
   freshness"). The tick reads `GET /api/models/details` per served name, groups
-  the three Fireworks names by their shared row, and fails the run naming the ids
-  when the group is still bare after a forced sync — so a dropped row is a red
-  reconciler within five minutes rather than a silent 128K / $0. It still cannot
-  fix it: nothing here can make upstream publish a row.
+  the three Fireworks names by their shared row, and reports the ids when the
+  group is still bare after a forced sync — so a dropped row is a red alarm
+  within five minutes rather than a silent 128K / $0. The run converges and its
+  `bifrost-pricing-bare` marker line is what the alarm counts, because a gap in
+  someone else's table is not this reconciler throwing. It still cannot fix it:
+  nothing here can make upstream publish a row.
 - **Overrides patch cost only** (`patchPricing`, `datasheet/overrides.go:471`).
   There is still no config key for context or output limits.
 - **A tag bump would not help.** `transports/v2.4.0` changes the Fireworks

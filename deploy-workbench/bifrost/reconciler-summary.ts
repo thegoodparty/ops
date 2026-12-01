@@ -84,10 +84,11 @@ export type ConfigLoopSummary = LoopSummary & {
  * catalog could not describe, before and after its one forced sync.
  *
  * `outcome` is `converged` on every run that returns at all, because the only
- * other state is a bare row that survived the sync — and that throws
- * (`pricing-refresh-core.ts`), so it reaches a caller as a `FunctionError` with
- * the ids in it rather than as a count. Keeping the field means the three loops
- * read alike and the poll's `LOOP_FIELDS` check still means what it says.
+ * other state is a bare row that survived the sync — and that is reported, not
+ * thrown (`pricing-refresh-core.ts`): the run converges with `bareAfter`, and
+ * the alarm counts the `bifrost-pricing-bare` marker line. Keeping the field
+ * means the three loops read alike and the poll's `LOOP_FIELDS` check still
+ * means what it says.
  *
  * `bareBefore` and `bareAfter` are counts of served ids, which is what
  * `/v1/models` shows; `synced` counts forced datasheet pulls, and 0 is the

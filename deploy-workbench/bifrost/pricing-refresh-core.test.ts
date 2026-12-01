@@ -26,8 +26,12 @@ import { JanitorFailure } from "./vk-janitor-core";
  *    downloads a day is the thing the conditional exists to avoid.
  * 4. A refused sync is reported, not thrown: a datasheet without the row yet is
  *    upstream lag, and the re-read is what decides.
- * 5. A bare row that survives the sync fails the run and names the ids, because
- *    the gateway will keep serving a 128K / $0 listing until somebody acts.
+ * 5. A bare row that survives the sync is reported with the ids and the missing
+ *    rows, not thrown: the run converges, and its `bifrost-pricing-bare` marker
+ *    line is what the alarm counts. Throwing it was the shape the review
+ *    rejected — a permanent gap in upstream's table would hold the reconciler's
+ *    single `Errors` alarm in ALARM and a real failure behind it would tell
+ *    nobody.
  */
 
 /** A details row as `GET /api/models/details` returns one with metadata. */
