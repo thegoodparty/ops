@@ -1,0 +1,553 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import {
+  checkModelMetadataOverrides,
+  formatModelMetadataProblems,
+  METADATA_PRICING_FIELDS,
+  modelMetadataEntries,
+  modelMetadataParameterValue,
+  reconcileModelMetadata,
+  type DatasheetEntryView,
+  type ModelMetadataEntry,
+  type ModelMetadataGateway,
+} from "./model-metadata-overrides";
+import { JanitorFailure } from "./vk-janitor-core";
+import { MODEL_METADATA_OVERRIDES_PATH } from "../model-metadata-parameters";
+
+/**
+ * The committed model metadata: the document's own rules, and the lifecycle that
+ * makes it temporary.
+ *
+ * Three behaviours carry the whole feature and each is asserted below: an entry
+ * is applied when upstream cannot describe the model, deleted when upstream can
+ * and agrees, and reported as drift when upstream can and disagrees.
+ */
+
+const entry = (
+  overrides: Partial<ModelMetadataEntry> = {},
+): ModelMetadataEntry => ({
+  provider: "bedrock",
+  model: "global.amazon.ergo-1.0",
+  mode: "chat",
+  is_custom: true,
+  pricing_patch: {
+    context_length: 1_000_000,
+    max_output_tokens: 131_072,
+    input_cost_per_token: 0.000001,
+  },
+  ...overrides,
+});
+
+const document = (entries: Array<Record<string, unknown>>): string =>
+  JSON.stringify({
+    // `$comment` is documentation and is stripped before publication; a
+    // document with it must validate.
+    $comment: ["why this file exists"],
+    // Every entry carries a reason, which the document requires; a test that is
+    // about its absence builds its entry by hand.
+    entries: entries.map((raw) => ({ reason: "test", ...raw })),
+  });
+
+/** A written entry, as the fake gateway records it. */
+type Written = Parameters<ModelMetadataGateway["saveOverride"]>[0];
+
+const harness = (options: {
+  views?: Record<string, DatasheetEntryView | null>;
+  readError?: boolean;
+  writeError?: boolean;
+  deleteError?: boolean;
+}) => {
+  const views = options.views ?? {};
+  const written: Written[] = [];
+  const deleted: string[] = [];
+  const reads: string[] = [];
+
+  const gateway: ModelMetadataGateway = {
+    getDatasheetEntry: async (provider, model, mode) => {
+      const key = `${provider}/${model}/${mode}`;
+      reads.push(key);
+      if (options.readError) throw new Error("503");
+      return views[key] ?? null;
+    },
+    saveOverride: async (body) => {
+      if (options.writeError) throw new Error("400");
+      written.push(body);
+    },
+    deleteOverride: async (id) => {
+      if (options.deleteError) throw new Error("500");
+      deleted.push(id);
+      return "deleted";
+    },
+  };
+
+  return { gateway, written, deleted, reads };
+};
+
+describe("the committed document", () => {
+  it("is valid, and is empty", () => {
+    // The empty state is the correct one: every model the workbench set serves
+    // is described by upstream's datasheet until something says otherwise.
+    const text = fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8");
+
+    assert.deepEqual(checkModelMetadataOverrides(text), []);
+    assert.deepEqual(modelMetadataEntries(text), []);
+    // And the published parameter value is tiny, which is why a metadata
+    // assertion per model fits without touching the gateway's own 4 KiB file.
+    assert.equal(modelMetadataParameterValue(text), '{"entries":[]}');
+  });
+
+  it("refuses a field that is not part of the shape, at the path that caused it", () => {
+    const problems = checkModelMetadataOverrides(
+      document([{ ...entry(), context_length: 1_000_000 }]),
+    );
+
+    assert.equal(problems.length, 1);
+    assert.equal(problems[0].path, "entries[0].context_length");
+    assert.match(problems[0].message, /is not a field of an entry/);
+  });
+
+  it("refuses a pricing field the gateway would not patch", () => {
+    // The closed list is the wall against a typo that parses, does nothing and
+    // looks like a fix.
+    const problems = checkModelMetadataOverrides(
+      document([{ ...entry(), pricing_patch: { context_window: 1_000_000 } }]),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "entries[0].pricing_patch.context_window",
+    ]);
+    assert.match(
+      formatModelMetadataProblems(problems),
+      /not a field this document may assert \(context_length/,
+    );
+    assert.deepEqual([...METADATA_PRICING_FIELDS].slice(0, 3), [
+      "context_length",
+      "max_input_tokens",
+      "max_output_tokens",
+    ]);
+  });
+
+  it("refuses a token count that is not whole, and a cost that is not positive", () => {
+    const problems = checkModelMetadataOverrides(
+      document([
+        {
+          ...entry(),
+          pricing_patch: {
+            context_length: 1_000_000.5,
+            input_cost_per_token: 0,
+          },
+        },
+      ]),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "entries[0].pricing_patch.context_length",
+      "entries[0].pricing_patch.input_cost_per_token",
+    ]);
+  });
+
+  it("requires is_custom and a reason, which are what a reviewer reads", () => {
+    const problems = checkModelMetadataOverrides(
+      JSON.stringify({
+        entries: [
+          {
+            provider: "bedrock",
+            model: "global.amazon.ergo-1.0",
+            mode: "chat",
+            pricing_patch: { context_length: 1_000_000 },
+          },
+        ],
+      }),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "entries[0].is_custom",
+      "entries[0].reason",
+    ]);
+  });
+
+  it("refuses two entries for one target, because the second would silently win", () => {
+    const problems = checkModelMetadataOverrides(
+      document([
+        { ...entry(), reason: "a" },
+        { ...entry(), provider: "Bedrock", reason: "b" },
+      ]),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), ["entries[1]"]);
+    assert.match(problems[0].message, /same \(provider, model, mode\) target/);
+  });
+
+  it("requires an explicit entries array, so a typo is not read as empty", () => {
+    const problems = checkModelMetadataOverrides(JSON.stringify({ entriesx: [] }));
+
+    assert.deepEqual(problems.map((problem) => problem.path), ["entriesx", "entries"]);
+  });
+
+  it("publishes the document without its documentation", () => {
+    // `$comment` and each entry's `reason` are for the reviewer reading git; the
+    // parameter is bytes, and no consumer reads them.
+    const published = modelMetadataParameterValue(
+      document([{ ...entry(), reason: "Bedrock model card" }]),
+    );
+
+    assert.equal(published.includes("why this file exists"), false);
+    assert.equal(published.includes("Bedrock model card"), false);
+    assert.deepEqual(JSON.parse(published), {
+      entries: [
+        {
+          provider: "bedrock",
+          model: "global.amazon.ergo-1.0",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: {
+            context_length: 1_000_000,
+            max_output_tokens: 131_072,
+            input_cost_per_token: 0.000001,
+          },
+        },
+      ],
+    });
+  });
+});
+
+describe("the reconcile", () => {
+  it("applies an entry upstream cannot describe", async () => {
+    // The new-model case the whole mechanism exists for: no row upstream, no
+    // override stored, so the gateway is told the window, the cap and the price.
+    const { gateway, written, deleted } = harness({ views: {} });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      entries: [entry()],
+    });
+
+    assert.deepEqual(written, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        is_custom: true,
+        pricing_patch: {
+          context_length: 1_000_000,
+          max_output_tokens: 131_072,
+          input_cost_per_token: 0.000001,
+        },
+      },
+    ]);
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(result, {
+      outcome: "converged",
+      applied: [
+        {
+          provider: "bedrock",
+          model: "global.amazon.ergo-1.0",
+          mode: "chat",
+          fields: [
+            "context_length",
+            "input_cost_per_token",
+            "max_output_tokens",
+          ],
+        },
+      ],
+      removed: [],
+      drift: [],
+      unchanged: 0,
+    });
+  });
+
+  it("deletes the override once upstream carries the same values", async () => {
+    // Upstream adopting: the row is there and says what we said, so our
+    // assertion retires and upstream is the source again.
+    const { gateway, written, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: {
+            context_length: 1_000_000,
+            max_output_tokens: 131_072,
+            input_cost_per_token: 0.000001,
+          },
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: entry().pricing_patch,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      entries: [entry()],
+    });
+
+    assert.deepEqual(deleted, ["override-1"]);
+    assert.deepEqual(written, [], "upstream agrees, so nothing is written");
+    assert.equal(result.removed.length, 1);
+    assert.deepEqual(result.removed[0].fields, [
+      "context_length",
+      "input_cost_per_token",
+      "max_output_tokens",
+    ]);
+    assert.equal(result.applied.length, 0);
+  });
+
+  it("keeps ours and reports drift when upstream disagrees", async () => {
+    // Ours is deliberate, so it wins; the report is what lets a person drop the
+    // entry in a review. The reconciler never edits the committed file.
+    const { gateway, written, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: {
+            context_length: 868_928,
+            max_output_tokens: 131_072,
+            input_cost_per_token: 0.000001,
+          },
+          overrides: [],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      entries: [entry()],
+    });
+
+    assert.deepEqual(deleted, []);
+    assert.equal(written.length, 1, "ours is applied over upstream's row");
+    assert.deepEqual(result.drift, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        fields: ["context_length"],
+      },
+    ]);
+    assert.equal(result.applied.length, 1);
+  });
+
+  it("counts a stored, identical override as unchanged and writes nothing", async () => {
+    // The steady state for a model upstream has not caught up with: the entry
+    // stays in the file, the gateway holds it, and every tick costs one read.
+    const { gateway, written, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: null,
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: entry().pricing_patch,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      entries: [entry()],
+    });
+
+    assert.deepEqual(written, []);
+    assert.deepEqual(deleted, []);
+    assert.equal(result.unchanged, 1);
+    assert.deepEqual(result.applied, []);
+  });
+
+  it("rewrites an override somebody edited in the UI", async () => {
+    // The file is the source: a UI edit stands until the file says otherwise,
+    // and the file saying the same thing is a change the loop owns.
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: null,
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: { context_length: 128_000 },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      entries: [entry()],
+    });
+
+    assert.equal(written.length, 1);
+    assert.equal(result.unchanged, 0);
+    assert.equal(result.applied.length, 1);
+  });
+
+  it("does not delete a mode-wide override that belongs to somebody else", async () => {
+    // `ListDatasheetEntries` reports a mode-wide override against every mode of
+    // its row. Deleting it because upstream agrees with *our* entry would be
+    // this loop editing an assertion it does not own.
+    const { gateway, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: {
+            context_length: 1_000_000,
+            max_output_tokens: 131_072,
+            input_cost_per_token: 0.000001,
+          },
+          overrides: [
+            {
+              id: "somebody-elses",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "",
+              is_custom: false,
+              pricing_patch: { input_cost_per_token: 0.000002 },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      entries: [entry()],
+    });
+
+    assert.deepEqual(deleted, [], "not ours to delete");
+    // Nothing of ours was stored, so the target reads as already adopted rather
+    // than as a deletion this run did not make.
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.unchanged, 1);
+  });
+
+  it("fails the run on a refused read, a refused write and a refused delete", async () => {
+    // The three loud failures. A model is served wrong until the override lands,
+    // which is the reason this half exists, so none of them is reported only.
+    await assert.rejects(
+      reconcileModelMetadata({
+        gateway: harness({ readError: true }).gateway,
+        entries: [entry()],
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "metadata-unavailable",
+    );
+
+    await assert.rejects(
+      reconcileModelMetadata({
+        gateway: harness({ writeError: true }).gateway,
+        entries: [entry()],
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure &&
+        error.code === "metadata-override-failed" &&
+        /global\.amazon\.ergo-1\.0/.test(error.message),
+    );
+
+    await assert.rejects(
+      reconcileModelMetadata({
+        gateway: harness({
+          deleteError: true,
+          views: {
+            "bedrock/global.amazon.ergo-1.0/chat": {
+              upstream: {
+                context_length: 1_000_000,
+                max_output_tokens: 131_072,
+                input_cost_per_token: 0.000001,
+              },
+              overrides: [
+                {
+                  id: "override-1",
+                  provider: "bedrock",
+                  model: "global.amazon.ergo-1.0",
+                  mode: "chat",
+                },
+              ],
+            },
+          },
+        }).gateway,
+        entries: [entry()],
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure &&
+        error.code === "metadata-override-failed" &&
+        /retire/.test(error.message),
+    );
+  });
+
+  it("fails rather than silently keeping an override it cannot name", async () => {
+    // Without an id the delete route cannot be called, and a stored override the
+    // loop cannot retire is a wrong model nobody is being told about.
+    await assert.rejects(
+      reconcileModelMetadata({
+        gateway: harness({
+          views: {
+            "bedrock/global.amazon.ergo-1.0/chat": {
+              upstream: {
+                context_length: 1_000_000,
+                max_output_tokens: 131_072,
+                input_cost_per_token: 0.000001,
+              },
+              overrides: [
+                {
+                  provider: "bedrock",
+                  model: "global.amazon.ergo-1.0",
+                  mode: "chat",
+                },
+              ],
+            },
+          },
+        }).gateway,
+        entries: [entry()],
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && /no id/.test(error.message),
+    );
+  });
+
+  it("fails when an entry claims upstream has a row that upstream does not have", async () => {
+    // `is_custom: false` with no upstream row is a patch Bifrost stores and
+    // applies to nothing: the model stays bare and the freshness half fails one
+    // stage later with a message about the catalog rather than about this file.
+    // Named here instead, because the fix is one boolean in the document.
+    const { gateway, written } = harness({ views: {} });
+
+    await assert.rejects(
+      reconcileModelMetadata({ gateway, entries: [entry({ is_custom: false })] }),
+      (error: unknown) =>
+        error instanceof JanitorFailure &&
+        error.code === "metadata-override-failed" &&
+        /is_custom: true/.test(error.message),
+    );
+    assert.deepEqual(written, [], "nothing is stored for a patch that cannot apply");
+  });
+
+  it("does one read per entry and nothing when the document is empty", async () => {
+    const { gateway, reads } = harness({ views: {} });
+
+    const result = await reconcileModelMetadata({ gateway, entries: [] });
+
+    assert.deepEqual(reads, []);
+    assert.deepEqual(result, {
+      outcome: "converged",
+      applied: [],
+      removed: [],
+      drift: [],
+      unchanged: 0,
+    });
+  });
+});

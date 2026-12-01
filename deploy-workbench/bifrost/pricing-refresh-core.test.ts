@@ -13,7 +13,7 @@ import { JanitorFailure } from "./vk-janitor-core";
 
 /**
  * The freshness half: what the workbench set serves, which of those rows the
- * catalog cannot describe, and the one forced sync when one is bare.
+ * catalog cannot describe, and the one forced sync every run makes.
  *
  * The acceptance criteria this file pins, one per group below:
  *
@@ -22,11 +22,12 @@ import { JanitorFailure } from "./vk-janitor-core";
  *    gp-pi renders as 128K / $0.
  * 2. The three Fireworks rows that share one datasheet row are **one group**, so
  *    the two role aliases — bare by design — do not report as a fault forever.
- * 3. A healthy run pulls nothing: the check is reads, and 288 datasheet
- *    downloads a day is the thing the conditional exists to avoid.
- * 4. A refused sync is reported, not thrown: a datasheet without the row yet is
- *    upstream lag, and the re-read is what decides.
- * 5. A bare row that survives the sync fails the run and names the ids, because
+ * 3. Every run pulls the datasheet exactly once (and not at all when the caller
+ *    already did), because a conditional pull could only ever find a missing row
+ *    and never an upstream correction to one that already looks right.
+ * 4. A refused sync is reported, not thrown: an unreachable datasheet is not
+ *    evidence that our metadata is wrong, and the read after it decides.
+ * 5. A bare row that survives the pull fails the run and names the ids, because
  *    the gateway will keep serving a 128K / $0 listing until somebody acts.
  */
 
@@ -253,10 +254,12 @@ describe("what counts as bare", () => {
 describe("the refresh", () => {
   const fireworksAndBedrock = (): ServedModel[] => servedModels(CONFIG);
 
-  it("pulls nothing when every served model is described", async () => {
-    // The healthy five-minute tick. This is the answer to "288 datasheet pulls a
-    // day": the check is five small reads, and the download only happens when a
-    // row is missing.
+  it("pulls once even when every served model is described", async () => {
+    // The healthy five-minute tick, and the change this half made on
+    // 2026-12-01: the pull is unconditional, because a conditional one can only
+    // discover a missing row and never an upstream price correction on a row
+    // that already exists. The cost is a datasheet fetch per tick; the check
+    // after it is what turns the fetch into a verdict.
     const { gateway, syncs, reads } = harness({
       rows: fireworksAndBedrock().map((model) =>
         enriched(model.id, model.provider),
@@ -269,25 +272,47 @@ describe("the refresh", () => {
     });
 
     assert.deepEqual(result, {
-      bareBefore: 0,
+      bareAfter: 0,
+      synced: 1,
+      ids: [],
+      sources: [],
+    });
+    assert.equal(syncs.length, 1, "one pull per run");
+    assert.equal(reads(), 5, "one read per listed name, after the pull");
+  });
+
+  it("does not pull a second time when the caller already did", async () => {
+    // A deploy's config half ends with the same `POST`, seconds earlier. A
+    // second fetch would read the same bytes and could make two halves of one
+    // run report different catalog states.
+    const { gateway, syncs } = harness({
+      rows: [enriched("m", "bedrock")],
+    });
+
+    const result = await refreshPricing({
+      gateway,
+      models: [{ provider: "bedrock", id: "m", source: "m" }],
+      alreadySynced: true,
+    });
+
+    assert.deepEqual(result, {
       bareAfter: 0,
       synced: 0,
       ids: [],
       sources: [],
     });
     assert.equal(syncs.length, 0);
-    assert.equal(reads(), 5, "one read per listed name, and no write");
   });
 
-  it("syncs once when a row is bare, and reports both counts", async () => {
-    // The gateway's own sequence: the catalog has no row for the model, the
-    // forced sync fetches the datasheet that now has one, and the second read
-    // finds it. That is the Ergo incident with the sync in the right place.
-    let call = 0;
+  it("reads the catalog after its own sync, and fails when the row is still missing", async () => {
+    // The gateway's own sequence: the pull fetches a datasheet that has no row
+    // for the model, and the one read after it finds nothing. That is the Ergo
+    // incident with the sync in the right place and the row genuinely absent.
+    let reads = 0;
     const gateway: PricingRefreshGateway = {
-      listModelDetails: async (provider, query) => {
-        call++;
-        return call === 1 ? [] : [enriched(query, provider)];
+      listModelDetails: async () => {
+        reads++;
+        return [];
       },
       forcePricingSync: async () => {},
     };
@@ -303,27 +328,18 @@ describe("the refresh", () => {
       ],
     });
 
-    assert.deepEqual(result, {
-      bareBefore: 1,
-      bareAfter: 0,
-      synced: 1,
-      ids: [],
-      sources: [],
-    });
-    assert.equal(call, 2, "one read to find it, one to prove the sync fixed it");
+    assert.equal(result.bareAfter, 1, "reported, not thrown");
+    assert.deepEqual(result.ids, ["global.amazon.ergo-1.0"]);
+    assert.equal(reads, 1, "one read, after the pull: not a check before and after");
   });
 
-  it("reports a refused sync rather than throwing it", async () => {
-    // A datasheet without the row yet is upstream lag. The sync failing is news,
-    // but the re-read is what decides whether the deployment is serving a bare
-    // row — and here it is not, so the run converges and names the sync it
-    // managed without.
-    let call = 0;
+  it("reports a refused sync rather than throwing it, and the read decides", async () => {
+    // An unreachable datasheet is not evidence that our metadata is wrong. The
+    // sync failing is reported (`synced: 0`), and the read after it is what
+    // decides whether the deployment is serving a bare row — here it is not, so
+    // the run converges and says the pull did not happen.
     const gateway: PricingRefreshGateway = {
-      listModelDetails: async (provider, query) => {
-        call++;
-        return call <= 1 ? [] : [enriched(query, provider)];
-      },
+      listModelDetails: async (provider, query) => [enriched(query, provider)],
       forcePricingSync: async () => {
         throw new Error("500");
       },
@@ -335,7 +351,6 @@ describe("the refresh", () => {
     });
 
     assert.deepEqual(result, {
-      bareBefore: 1,
       bareAfter: 0,
       synced: 0,
       ids: [],
@@ -343,13 +358,12 @@ describe("the refresh", () => {
     });
   });
 
-  it("reports a bare row that survives the sync, and does not throw", async () => {
-    // A row upstream has not published is not this function's failure: nothing
-    // here can make the datasheet carry it, and a thrown error on every tick
-    // would hold the janitor's single `Errors` alarm in ALARM, masking a real
-    // governance or revocation failure behind it. So the run converges, names
-    // the ids and the missing rows, and a metric filter on the line is what
-    // raises the alarm (`bifrost-vk-janitor.ts`).
+  it("reports a bare row that survives the sync, naming the ids", async () => {
+    // Reported, not thrown: the gateway keeps listing the model at a 128K window
+    // and $0, which is a gap in upstream's table rather than a failed run. The
+    // ids and the missing rows travel in the result so the handler can log them
+    // and a metric filter can alarm on them (decision 20 of
+    // `docs/bifrost-reconciler.md`).
     const { gateway, syncs } = harness({ rows: [] });
 
     const result = await refreshPricing({
@@ -360,33 +374,12 @@ describe("the refresh", () => {
     });
 
     assert.deepEqual(result, {
-      bareBefore: 1,
       bareAfter: 1,
       synced: 1,
       ids: ["global.amazon.ergo-1.0"],
       sources: ["global.amazon.ergo-1.0"],
     });
-    assert.equal(syncs.length, 1, "it still tried the sync before reporting");
-  });
-
-  it("names every served id that inherits one missing row", async () => {
-    // The three Fireworks names over one datasheet row: the report has to name
-    // what `/v1/models` shows *and* the row whose absence caused it.
-    const { gateway } = harness({ rows: [] });
-
-    const result = await refreshPricing({
-      gateway,
-      models: fireworksAndBedrock(),
-    });
-
-    // The committed file serves two Bedrock ids and three Fireworks names over
-    // one row; with nothing in the catalog every one of them is bare, and the
-    // three Fireworks names share one source.
-    assert.equal(result.bareAfter, result.ids.length);
-    assert.ok(result.ids.includes("worker-default"));
-    assert.ok(result.ids.includes("coordinator-default"));
-    assert.ok(result.ids.includes("accounts/fireworks/models/deepseek-v4p1-flash-1017-us"));
-    assert.ok(result.sources.includes("accounts/fireworks/models/deepseek-v4p1-flash-1017-us"));
+    assert.equal(syncs.length, 1, "it pulled before it reported");
   });
 
   /**
@@ -416,6 +409,7 @@ describe("the refresh", () => {
         },
       ],
     });
+
     assert.equal(result.bareAfter, 1, "a near miss is not the model's row");
   });
 
@@ -424,8 +418,9 @@ describe("the refresh", () => {
     const gateway: PricingRefreshGateway = {
       listModelDetails: async (provider, query) => {
         calls++;
-        // The bare check sees the exact row in second place; had it taken the
-        // first row, the model would have read as bare and been synced.
+        // The bare check sees the exact row in second place, after an enriched
+        // near miss; had it taken the first row, the model would have read as
+        // bare and failed the run.
         void provider;
         void query;
         return [
@@ -433,9 +428,7 @@ describe("the refresh", () => {
           enriched("global.amazon.ergo-1.0", "bedrock"),
         ];
       },
-      forcePricingSync: async () => {
-        throw new Error("should not be called");
-      },
+      forcePricingSync: async () => {},
     };
 
     const result = await refreshPricing({
@@ -450,9 +443,8 @@ describe("the refresh", () => {
     });
 
     assert.deepEqual(result, {
-      bareBefore: 0,
       bareAfter: 0,
-      synced: 0,
+      synced: 1,
       ids: [],
       sources: [],
     });
@@ -477,6 +469,7 @@ describe("the refresh", () => {
         },
       ],
     });
+
     assert.equal(result.bareAfter, 1, "another provider's row is not this model's");
   });
 

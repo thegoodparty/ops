@@ -1,29 +1,38 @@
 /**
- * Pricing freshness: the models the workbench set serves, checked for the bare
- * rows Bifrost lists when its datasheet has no entry for them, and a forced
- * sync when one is found.
+ * Pricing freshness: one forced datasheet sync per run, then the check that the
+ * models the workbench set serves are no longer listed bare.
  *
- * ## Why this is not the deploy's sync
+ * ## Why every run forces a sync
  *
- * The deploy already forces one sync (`config-convergence-core.ts`) and that is
+ * The deploy already forces one sync (`config-convergence-core.ts`), and that is
  * the immediate path for a change this repository makes: add a model to
  * `config.json`, the apply converges it and the same run reloads the datasheet.
- * What it cannot cover is a model the datasheet gained *after* the last apply,
- * which is the direction the incident ran in. The gateway's own interval is the
- * other half, and at the pinned tag it is clamped: `pricing_sync_interval` below
- * `MinimumPricingSyncIntervalSec` (3600) is refused by `PUT /api/config` and
- * clamped by `ResolveFrameworkPricingConfig`, and the sync worker's tick is an
- * hour anyway ("the actual frequency = max(syncWorkerTickerPeriod,
- * SyncInterval)"). So the freshness ladder has four rungs and this module is the
- * third:
+ * What no deploy can cover is upstream moving under a model that is already
+ * served — a price correction, a new context window, a row published for a model
+ * this repository added last week. The gateway's own interval is no help: at the
+ * pinned tag `MinimumPricingSyncIntervalSec` (3600) refuses anything smaller on
+ * `PUT /api/config`, the sync worker's own ticker is 5 minutes but the effective
+ * frequency is `max(syncWorkerTickerPeriod, SyncInterval)`, and the unset
+ * default is 24 hours (`DefaultSyncInterval`). So the freshness ladder has four
+ * rungs and this module owns the third:
  *
  * 1. at boot, from the injected file;
  * 2. at every `deploy-workbench` apply, from the reconciler's forced sync;
- * 3. within one janitor tick (5 minutes) of a datasheet row appearing, from
- *    this module — **only when a served model is bare**, because 288 datasheet
- *    pulls a day is not a price worth paying for a check that costs one small
- *    read per model;
- * 4. at most an hour by the gateway's own interval, for everything else.
+ * 3. at every janitor tick (5 minutes), from this module: **one forced sync,
+ *    unconditionally**;
+ * 4. at most an hour by the gateway's own interval, which only matters if the
+ *    janitor is off.
+ *
+ * Rung 3 used to be conditional — one pull only when a served model was bare —
+ * on the argument that 288 datasheet pulls a day is not a price worth paying.
+ * That argument is reversed deliberately: a conditional pull can only ever
+ * *discover* a missing row, never notice that upstream corrected a price on a
+ * model that already had one, and "a model is wrong until the next deploy" is
+ * the thing this whole ladder exists to remove. The datasheet is tens of
+ * megabytes, so the cost is real; it is accepted, because the alternative is
+ * being wrong for up to an hour after upstream moves. The bare check stays
+ * because a pull that silently changed nothing is exactly the failure the
+ * 2026-12-01 incident was, and the check is what turns a pull into a verdict.
  *
  * ## What "bare" means, and why it is grouped
  *
@@ -49,25 +58,39 @@
  *
  * ## Report, and never throw for the catalog's own state
  *
- * Neither a refused sync nor a row that is still bare is thrown. The reason is
- * the one this whole step exists for — an upstream datasheet that has not
- * published a row yet is lag, not our breakage, and a tick that went red for it
- * would be red for a fact nobody here can change in the gateway's favour.
+ * Neither a refused sync nor a row that is still bare is thrown. A datasheet the
+ * gateway cannot reach is not evidence that our metadata is wrong, and a row
+ * upstream has not published is a gap in someone else's table — neither is a
+ * failure of this function, and a tick that went red for either would be red for
+ * a fact nobody here can change.
  *
- * It is also a masking bug, which is why this changed. A permanently missing
- * upstream row used to throw on every tick, and the janitor's `Errors` alarm
- * counts three consecutive failing runs: one model the datasheet does not
- * describe would hold that alarm in ALARM forever, so a later governance or
- * revocation failure -- the things that alarm is *for* -- would send no new
- * notification. A persistent gap in someone else's table is its own alarm, not
- * a thrown failure of the reconciler.
+ * Throwing the bare row was also a masking bug, which is why it changed: the
+ * janitor's `Errors` alarm counts three consecutive failing runs, so one model
+ * the datasheet does not describe held that alarm in ALARM forever and a later
+ * governance or revocation failure sent no new notification. A persistent gap is
+ * its own alarm now: the run converges, the handler logs `bareAfter` with the
+ * affected ids and the missing rows, and a metric filter on that line raises
+ * `bifrost-vk-janitor-pricing-bare` (decision 20 of `docs/bifrost-reconciler.md`).
  *
- * So the run converges, reports `bareAfter` with every affected served id and
- * the datasheet rows whose absence caused it, and a metric filter on the
- * `bifrost-pricing-refresh` line raises a separate alarm
- * (`bifrost-vk-janitor.ts`, "the model-pricing alarm"). The one thing that still
- * throws is a refused catalog *read* (`config-unavailable`), because that is a
- * gateway outage and not an answer about the catalog.
+ * The one thing that still throws is a refused catalog *read*
+ * (`config-unavailable`), because that is a gateway outage rather than an answer
+ * about the catalog.
+ *
+ * ## One sync per run, and what bounds it
+ *
+ * The pull is this module's job only when nothing else in the run has already
+ * done it. A deploy's config half forces one (`config-convergence-core.ts`) and
+ * this module passes `alreadySynced`, so a deploy fetches once and a tick
+ * fetches once; two fetches in one run would be paying for the same bytes twice.
+ *
+ * `reservedConcurrentExecutions: 1` on the function means two ticks cannot
+ * overlap, so the tick path is one sync at a time by construction. A deploy's
+ * invoke can collide with a tick, and the gateway offers nothing to skip on: at
+ * the pinned tag `POST /api/pricing/force-sync` takes no lock
+ * (`ForceReloadPricing` calls `runPricingSync` and then reloads the overrides),
+ * so two invocations that both ask for a sync both fetch, and neither is told
+ * the other is running. The bound is therefore ours rather than the gateway's:
+ * at most one force-sync per invocation.
  *
  * Nothing here knows about AWS, `fetch` or a clock: the gateway is an interface,
  * so `pricing-refresh-core.test.ts` drives it with a fake.
@@ -116,26 +139,38 @@ export type PricingRefreshGateway = {
 /**
  * One run's answer about pricing freshness.
  *
- * `bareBefore` and `bareAfter` are counts of served **ids** rather than of
- * groups, because that is what a person sees in `/v1/models` and what the
- * failure message names. A group of three alias rows missing one upstream row
- * therefore reads as 3.
+ * `bare` is a count of served **ids** rather than of groups, because that is
+ * what a person sees in `/v1/models` and what the failure message names. A group
+ * of three alias rows missing one upstream row therefore reads as 3, and a bare
+ * count of 0 is the healthy case.
  *
- * `synced` is a count in the same style as `changed`: 0 is the common, healthy
- * case (nothing was bare, so nothing was pulled), and 1 is a run that forced a
- * datasheet fetch.
+ * `synced` is a count in the same style as `changed`: 1 is a run that forced its
+ * datasheet fetch, 0 is one the gateway refused. It is 1 on every run that gets
+ * that far, which is the point of rung 3 — so a converged run reporting
+ * `synced: 0` says the pull did not happen, not that nothing needed pulling.
  */
 export type PricingRefreshResult = {
-  bareBefore: number;
+  /** How many served ids the catalog could not describe after this run's pull. */
   bareAfter: number;
+  /**
+   * How many datasheet pulls this run forced: 1 when it pulled, 0 when the
+   * caller's config half had already pulled the same datasheet seconds earlier.
+   *
+   * A refused pull is not a third value; it is `synced: 0` with `bareAfter` read
+   * afterwards, which is why the failure message (there is none any more) and the
+   * log line both say which of the two happened rather than inferring it here.
+   */
   synced: number;
   /**
-   * The served ids that are still bare after the sync, and the datasheet rows
-   * whose absence made them bare. Empty when the run is healthy.
+   * The served ids that are still bare, and the datasheet rows whose absence
+   * made them bare. Empty when the run is healthy.
    *
-   * Here rather than only in a thrown message because the run now converges: the
-   * ids are what an operator reads in the log line, and the sources are what
-   * tells them whether to ask upstream for a row or to stop serving the model.
+   * Here rather than in a thrown message because the run converges: a row
+   * upstream has not published is a gap in someone else's table, so failing the
+   * invocation would hold the janitor's single `Errors` alarm in ALARM and mask a
+   * real convergence failure behind it. The ids are what an operator reads in the
+   * log line, and `bareAfter` is what the metric filter matches
+   * (`bifrost-vk-janitor.ts`).
    */
   ids: string[];
   sources: string[];
@@ -257,75 +292,88 @@ export const bareModels = (
 };
 
 /**
- * The check, the sync, and the check again.
+ * The sync, then the check.
  *
- * A run with nothing bare does **no** write: that is the answer to "288 datasheet
- * pulls a day", and it is why the cheap read comes first. A run that finds a
- * bare row forces one sync, re-reads, and reports both counts.
+ * One forced sync per run, then one read, then the verdict. The order is the
+ * whole change from the conditional version: a pull that only happens when
+ * something already looks broken can never pick up a correction to a model that
+ * looks fine, and picking those up is what rung 3 is for.
  *
- * A refused sync is reported rather than thrown (`synced: 0`), and the re-read
- * decides: if the row is there afterwards the run converged and the sync it
- * managed without is named in the counts; if it is not, the run fails below.
- * A refused *read* throws `config-unavailable`, because that is an outage rather
- * than an answer about the catalog, and it is the same code the config half uses.
+ * A refused sync is reported rather than thrown (`synced: 0`) and the read still
+ * decides, because an unreachable datasheet is not evidence that our metadata is
+ * wrong. A bare row after the pull is reported too (`bareAfter`, `ids`,
+ * `sources`), for the reason the header gives. A refused *read* throws
+ * `config-unavailable`, because that is an outage rather than an answer about the
+ * catalog, and it is the same code the config half uses.
  */
 export const refreshPricing = async (args: {
   gateway: PricingRefreshGateway;
   models: readonly ServedModel[];
+  /**
+   * Whether the caller has already forced a sync in this run.
+   *
+   * True on a deploy, whose config half ends with the same `POST` seconds
+   * earlier (`config-convergence-core.ts`). Skipping it here is not an
+   * optimisation to save one fetch: a second pull in the same run would read the
+   * same datasheet and, if it disagreed with the first, would make the two
+   * halves of one run report different catalog states.
+   */
+  alreadySynced?: boolean;
 }): Promise<PricingRefreshResult> => {
-  const { gateway, models } = args;
+  const { gateway, models, alreadySynced = false } = args;
 
-  const read = async (): Promise<Map<string, Record<string, unknown> | undefined>> => {
-    const byModel = new Map<string, Record<string, unknown> | undefined>();
+  const read = async (): Promise<Array<Record<string, unknown>>> => {
+    const rows: Array<Record<string, unknown>> = [];
     for (const model of models) {
-      const key = `${model.provider}\u0000${model.id}`;
-      if (byModel.has(key)) continue;
-      let rows: Array<Record<string, unknown>>;
       try {
-        rows = await gateway.listModelDetails(model.provider, model.id);
+        rows.push(...(await gateway.listModelDetails(model.provider, model.id)));
       } catch {
         throw new JanitorFailure(
           "config-unavailable",
           `could not read the model catalog (${model.provider}/${model.id})`,
         );
       }
-      byModel.set(
-        key,
-        rows.find(
-          (row) =>
-            row.name === model.id && row.provider === model.provider,
-        ),
-      );
     }
-    return byModel;
+    return rows;
   };
-
-  const before = bareModels(models, await read()).ids;
-  if (before.length === 0) {
-    return { bareBefore: 0, bareAfter: 0, synced: 0, ids: [], sources: [] };
-  }
 
   let synced = 0;
   try {
-    await gateway.forcePricingSync();
-    synced = 1;
+    if (!alreadySynced) {
+      await gateway.forcePricingSync();
+      synced = 1;
+    }
   } catch {
-    // Reported, not thrown. See the header: a datasheet without the row yet is
-    // lag, and the re-read below is what decides whether anything is wrong.
+    // Reported, not thrown. See the header: a datasheet the gateway cannot
+    // reach is not evidence that anything in this deployment is wrong, and the
+    // read below is what decides whether a served model is actually bare.
   }
 
-  const after = bareModels(models, await read());
-  // Reported, not thrown, and for the reason the header gives: a row upstream
-  // has not published is not a failure of this function, and throwing it would
-  // hold the janitor's `Errors` alarm in ALARM so that a real convergence
-  // failure behind it pages nobody. The ids and the missing rows travel in the
-  // result, the handler logs them, and a metric filter on that line is the
-  // alarm.
+  const rows = await read();
+  const byModel = new Map<string, Record<string, unknown> | undefined>();
+  for (const model of models) {
+    const key = `${model.provider}\u0000${model.id}`;
+    if (byModel.has(key)) continue;
+    byModel.set(
+      key,
+      rows.find(
+        (row) => row.name === model.id && row.provider === model.provider,
+      ),
+    );
+  }
+
+  const bare = bareModels(models, byModel);
+  // Reported, not thrown, and never a `JanitorFailure`: a row upstream has not
+  // published is not a failure of this function, and throwing it would hold the
+  // janitor's single `Errors` alarm in ALARM for as long as the gap lasted, so a
+  // governance or revocation failure behind it would notify nobody. The ids and
+  // the missing rows travel in the result, the handler logs them, and a metric
+  // filter on that line is the alarm (`bifrost-vk-janitor.ts`,
+  // `VK_JANITOR_PRICING_ALARM_NAME`).
   return {
-    bareBefore: before.length,
-    bareAfter: after.ids.length,
+    bareAfter: bare.ids.length,
     synced,
-    ids: after.ids,
-    sources: after.sources,
+    ids: bare.ids,
+    sources: bare.sources,
   };
 };

@@ -56,13 +56,16 @@ sentence, and each code points at a different cause:
 |---|---|---|
 | `membership-unavailable` | the cross-account read to the management account failed ("could not assume the directory role") | the `bifrost-vk-reader` trust in `deploy/components/bifrost-vk-reader.ts` and this function's role |
 | `gateway-unavailable` | the setup token could not be read ("could not read the setup token") | `BIFROST_SETUP_TOKEN` in the `bifrost/gateway` secret |
-| `desired-state-unavailable` | a governance document or `/bifrost/config` is absent or unreadable | `aws ssm get-parameter --name /bifrost/governance-overrides`; a bad *parse* is a red `deploy-workbench` run, not this alarm, so suspect a **deleted** parameter |
+| `desired-state-unavailable` | a governance document, `/bifrost/config` or `/bifrost/model-metadata-overrides` is absent or unreadable | `aws ssm get-parameter --name /bifrost/governance-overrides` (and `... --name /bifrost/model-metadata-overrides`); a bad *parse* is a red `deploy-workbench` run, not this alarm, so suspect a **deleted** parameter |
 | `config-unavailable` | the gateway's live config, or one served model's catalog row, could not be read | the gateway call section below |
 | `convergence-failed` | everything was read, and a write or the convergence itself failed | the gateway call section below, then `vk-janitor-core.ts` |
 | `pricing-sync-failed` | a `deploy-workbench` apply forced a pricing sync and the gateway refused it | the gateway call section below, then `POST /api/pricing/force-sync` by hand (`bifrost-gateway.md`, "Model metadata and pricing freshness") |
-A bare pricing row is **not** in that table any more: it is a state outside this
-repository, so it no longer fails the run and no longer holds this alarm open. It
-has its own alarm, below.
+| `metadata-unavailable` | a committed model-metadata entry's datasheet row could not be read | the gateway call section below; the model and the route are in the reconciler log line |
+| `metadata-override-failed` | a `PUT` or `DELETE` on `/api/models/datasheet/overrides` was refused, so a model is still served without the values this deployment asserts. **The message names the model** | check the image is `v2.7.0` or later (`deploy-workbench/bifrost-image.ts`; the route does not exist below `v2.6.0`), then the gateway call section below. `GET /api/models/datasheet?overridden_only=true` shows what the gateway holds |
+
+A bare pricing row is **not** in that table: it is a state outside this
+repository, so it does not fail the run and does not hold this alarm open. It has
+its own alarm, below.
 
 ### 2. The two causes that are not this alarm's fault
 

@@ -93,6 +93,13 @@ import {
   type PricingRefreshResult,
 } from "./pricing-refresh-core";
 import {
+  modelMetadataEntries,
+  reconcileModelMetadata,
+  type DatasheetEntryView,
+  type ModelMetadataGateway,
+  type ModelMetadataResult,
+} from "./model-metadata-overrides";
+import {
   reconcilerTrigger,
   summarizeRun,
   type ReconcilerSummary,
@@ -146,6 +153,23 @@ export type JanitorDeps = {
   createConfigGateway: (
     setupToken: string,
   ) => ConfigGateway & PricingRefreshGateway;
+  /**
+   * Reads `/bifrost/model-metadata-overrides`, the committed document the
+   * metadata half applies. Text, like `readConfig`, because the parse and the
+   * document's shape belong to `model-metadata-overrides.ts`.
+   */
+  readModelMetadata: () => Promise<string>;
+  /**
+   * The metadata half's gateway client: the datasheet entry routes, over the
+   * same base URL and token.
+   *
+   * A third interface rather than a third method on `createConfigGateway`, for
+   * the reason that one is separate from `createGateway`: this half reads and
+   * writes a different route family (the datasheet, not the process
+   * configuration), and one object pretending to be all three would blur which
+   * loop may write what.
+   */
+  createMetadataGateway: (setupToken: string) => ModelMetadataGateway;
   /** One structured line per decision; never given a body or a key. */
   log: (entry: Record<string, unknown>) => void;
   /** Injectable so a test's retention deadline is deterministic. */
@@ -173,6 +197,14 @@ export type JanitorRun = {
    */
   pricing: PricingRefreshResult;
   /**
+   * The model-metadata half: what the committed document asserted, what upstream
+   * adopted, and where upstream disagrees. It runs on **both** triggers, like
+   * the freshness half and unlike the config half, because the two moments that
+   * matter are a deploy (a model just entered the set) and any tick (upstream
+   * just published or corrected the row).
+   */
+  metadata: ModelMetadataResult;
+  /**
    * The one field a caller reads. It is what the deploy's poll asserts, and it
    * distinguishes "ran and converged" from "ran and did not converge" — the
    * third state, "never ran", is the caller's own (a throttle it never got past)
@@ -184,24 +216,34 @@ export type JanitorRun = {
 /**
  * The handler, with its AWS and Bifrost dependencies injected.
  *
- * Two jobs, in a fixed order, on one set of reads:
+ * Five jobs, in a fixed order, on one set of reads:
  *
  * 1. **Revocation** (step 5 of `docs/bifrost-virtual-keys.md`): the loop that
  *    deactivates a key whose owner has left `Engineers`.
  * 2. **Governance convergence** (step 3 of `docs/bifrost-reconciler.md`): the
  *    diff-and-apply loop that brings every existing managed key to template
  *    plus override.
- *
  * 3. **Config convergence** (step 4 of `docs/bifrost-reconciler.md`): the same
  *    diff-and-apply shape over the live subset of `config.json`, which is the
  *    half the deploy's invoke exists to run.
+ * 4. **Model metadata** (`docs/bifrost-reconciler.md`, "Committed model
+ *    metadata"): apply the committed window, output cap and price assertions as
+ *    datasheet entry overrides, and retire each one upstream has caught up with.
+ * 5. **Pricing freshness**: one forced datasheet pull, then the check that every
+ *    served model is described.
  *
  * Revocation first because it is the fail-closed half: a run that has just
  * deactivated a departed owner's key must not then converge that key's
  * governance, and running the other way round would spend a `PUT` on a key
- * about to be deactivated. Neither loop mints, so nothing here grants access.
- * Config convergence comes last because it does not depend on the rest and a
- * failure in it must not leave governance half-written.
+ * about to be deactivated. None of the loops mints, so nothing here grants
+ * access. Config convergence comes after governance because it does not depend
+ * on the rest and a failure in it must not leave governance half-written.
+ *
+ * The two model halves are last and in that order deliberately. Metadata runs
+ * before the freshness check, so the check sees the rows this run just asserted:
+ * with an override in place a model the datasheet cannot describe is no longer
+ * bare, and a bare row that survives both is a real fault rather than a model
+ * somebody meant to assert.
  *
  * A run that reaches the gateway but fails a read logs one `failed` line and
  * rethrows, so the invocation fails and step 6's alarm can count it. A run that
@@ -223,6 +265,7 @@ export const createJanitorHandler =
     let governance: ReconcileResult;
     let config: ConfigConvergenceResult;
     let pricing: PricingRefreshResult;
+    let metadata: ModelMetadataResult;
     try {
       let directory: MembershipDirectory;
       try {
@@ -275,8 +318,21 @@ export const createJanitorHandler =
         });
         governance = abortedReconcile();
         config = await runConfigConvergence(deps, setupToken, trigger);
-        pricing = await runPricingRefresh(deps, setupToken);
-        return finishRun(deps, trigger, revocation, governance, config, pricing);
+        metadata = await runModelMetadata(deps, setupToken);
+        pricing = await runPricingRefresh(
+          deps,
+          setupToken,
+          config.pricingSync.outcome === "synced",
+        );
+        return finishRun(
+          deps,
+          trigger,
+          revocation,
+          governance,
+          config,
+          metadata,
+          pricing,
+        );
       }
       logRevocation(deps, revocation);
 
@@ -315,7 +371,12 @@ export const createJanitorHandler =
       logConvergence(deps, governance);
 
       config = await runConfigConvergence(deps, setupToken, trigger);
-      pricing = await runPricingRefresh(deps, setupToken);
+      metadata = await runModelMetadata(deps, setupToken);
+      pricing = await runPricingRefresh(
+        deps,
+        setupToken,
+        config.pricingSync.outcome === "synced",
+      );
     } catch (error) {
       deps.log({
         event: "vk-janitor",
@@ -329,7 +390,15 @@ export const createJanitorHandler =
       throw error;
     }
 
-    return finishRun(deps, trigger, revocation, governance, config, pricing);
+    return finishRun(
+      deps,
+      trigger,
+      revocation,
+      governance,
+      config,
+      metadata,
+      pricing,
+    );
   };
 
 /**
@@ -396,6 +465,7 @@ const runConfigConvergence = async (
 const runPricingRefresh = async (
   deps: JanitorDeps,
   setupToken: string,
+  alreadySynced: boolean,
 ): Promise<PricingRefreshResult> => {
   let text: string;
   try {
@@ -406,22 +476,96 @@ const runPricingRefresh = async (
       "could not read /bifrost/config",
     );
   }
-  return refreshPricing({
+  const result = await refreshPricing({
     gateway: deps.createConfigGateway(setupToken),
     models: servedModels(text),
+    // A deploy's config half has just forced the same sync; a tick has not.
+    alreadySynced,
   });
+  // Logged here rather than in `finishRun` because this is the only place that
+  // knows whether a pull was attempted: `synced: 0` is both "the config half
+  // pulled a second earlier" (a deploy, and healthy) and "the gateway refused"
+  // (a tick, and worth a line).
+  //
+  // Both branches carry `bareAfter` as a top-level number, because a metric
+  // filter matches on it: `{ $.event = "bifrost-pricing-refresh" &&
+  // $.bareAfter > 0 }` is what raises `bifrost-vk-janitor-pricing-bare`
+  // (`bifrost-vk-janitor.ts`), and it must match the bare line and nothing else.
+  if (result.bareAfter > 0) {
+    deps.log({
+      event: "bifrost-pricing-refresh",
+      outcome: "converged",
+      bareAfter: result.bareAfter,
+      synced: result.synced,
+      // What an operator acts on without the gateway: the ids are what
+      // `/v1/models` shows, and the sources are the datasheet rows whose
+      // absence caused it. Never a price, never a credential.
+      ids: result.ids,
+      sources: result.sources,
+    });
+  } else if (!alreadySynced && result.synced === 0) {
+    deps.log({
+      event: "bifrost-pricing-refresh",
+      outcome: "refused-sync",
+      bareAfter: 0,
+      synced: 0,
+      ids: [],
+      sources: [],
+    });
+  }
+  return result;
 };
 
-/** The run's summary and its one log line, after both halves have returned. */
+/**
+ * The model-metadata half: the committed document, and the loop that applies,
+ * retires or reports each entry.
+ *
+ * **On both triggers, and that is the difference from the config half.** A
+ * metadata entry has two moments: a model just entered the workbench set and
+ * upstream has no row for it (a deploy), and upstream just published or
+ * corrected the row (any tick). Bounding it at the deploy would leave the
+ * assertion standing for the life of the image, which is the opposite of "adopt
+ * upstream as it becomes available".
+ *
+ * It runs before the pricing refresh and after the config half, so the freshness
+ * check sees the rows this half just asserted: with an override in place a model
+ * the datasheet cannot describe is no longer bare, and a bare row that survives
+ * both is a real fault rather than a model somebody meant to assert.
+ */
+const runModelMetadata = async (
+  deps: JanitorDeps,
+  setupToken: string,
+): Promise<ModelMetadataResult> => {
+  let text: string;
+  try {
+    text = await deps.readModelMetadata();
+  } catch {
+    throw new JanitorFailure(
+      "desired-state-unavailable",
+      "could not read /bifrost/model-metadata-overrides",
+    );
+  }
+  const result = await reconcileModelMetadata({
+    gateway: deps.createMetadataGateway(setupToken),
+    entries: modelMetadataEntries(text),
+  });
+  // Logged where it runs, for the same reason the config half is: the next tick
+  // reads its own writes, so a change reported only by the run summary would be
+  // gone by the time anything failed after it.
+  logMetadata(deps, result);
+  return result;
+};
+
+/** The run's summary and its one log line, after every half has returned. */
 const finishRun = (
   deps: JanitorDeps,
   trigger: ReconcilerSummary["trigger"],
   revocation: JanitorResult,
   governance: ReconcileResult,
   config: ConfigConvergenceResult,
+  metadata: ModelMetadataResult,
   pricing: PricingRefreshResult,
 ): JanitorRun => {
-  logPricing(deps, pricing);
   const summary = summarizeRun({
     trigger,
     revocation: {
@@ -447,9 +591,15 @@ const finishRun = (
       // that did not force the sync it was supposed to.
       pricingSyncs: config.pricingSync.outcome === "synced" ? 1 : 0,
     },
+    metadata: {
+      outcome: metadata.outcome,
+      applied: metadata.applied.length,
+      removed: metadata.removed.length,
+      drift: metadata.drift.length,
+      unchanged: metadata.unchanged,
+    },
     pricing: {
       outcome: "converged",
-      bareBefore: pricing.bareBefore,
       bareAfter: pricing.bareAfter,
       synced: pricing.synced,
     },
@@ -460,7 +610,7 @@ const finishRun = (
   // A separate event name from the governance loop's summary lines above, which
   // are per-loop; this one is the run.
   deps.log({ event: "reconciler-run", ...summary });
-  return { revocation, governance, config, pricing, summary };
+  return { revocation, governance, config, pricing, metadata, summary };
 };
 
 /** The config half's summary and one line per section it changed. */
@@ -508,35 +658,64 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
 };
 
 /**
- * The freshness summary: how many served names were bare, and whether this run
- * pulled a datasheet to fix them.
+ * The model-metadata summary and one line per target it touched.
  *
- * Counts and names, never a value and never a credential. This is the line the
- * model-pricing alarm is built on (`bifrost-vk-janitor.ts`), so its shape is a
- * contract: `event` is the literal the filter matches, and `bareAfter` is a
- * top-level number it compares. A healthy run logs nothing here.
+ * The summary is worth a line whenever the document is not empty: the half's
+ * whole job is to be temporary, so "how many entries still apply, and are any of
+ * them in drift" is a fact a person should be able to read without diffing two
+ * ticks. An empty document prints nothing, because it is the correct steady state
+ * and this runs every five minutes. The per-entry lines name the target and the
+ * field names, never a value.
  */
-const logPricing = (deps: JanitorDeps, result: PricingRefreshResult): void => {
-  // A healthy run says nothing beyond the `reconciler-run` line: this runs every
-  // five minutes. This half only pulls when something was bare, so `bareBefore`
-  // is the run's own trigger and any nonzero bare count is news: it means the
-  // catalog could not describe a served model at some point in this run. The
-  // line with `bareAfter > 0` is the one the alarm filters on.
-  if (result.bareBefore === 0 && result.bareAfter === 0) return;
+const logMetadata = (deps: JanitorDeps, result: ModelMetadataResult): void => {
+  const entries =
+    result.applied.length +
+    result.removed.length +
+    result.drift.length +
+    result.unchanged;
+  if (entries === 0) return;
   deps.log({
-    event: "bifrost-pricing-refresh",
-    outcome: "converged",
-    bareBefore: result.bareBefore,
-    bareAfter: result.bareAfter,
-    synced: result.synced,
-    // Named so an operator can act without the gateway: the ids are what
-    // `/v1/models` shows, and the sources are the datasheet rows whose absence
-    // caused it. This line is also the metric-filter subject in
-    // `bifrost-vk-janitor.ts` -- `{ $.event = "bifrost-pricing-refresh" &&
-    // $.bareAfter > 0 }` -- so `bareAfter` must stay a top-level number.
-    ids: result.ids,
-    sources: result.sources,
+    event: "bifrost-model-metadata",
+    outcome: result.outcome,
+    applied: result.applied.length,
+    removed: result.removed.length,
+    drift: result.drift.length,
+    unchanged: result.unchanged,
   });
+  for (const entry of result.applied) {
+    deps.log({
+      event: "bifrost-model-metadata",
+      outcome: "applied",
+      provider: entry.provider,
+      model: entry.model,
+      mode: entry.mode,
+      fields: entry.fields,
+    });
+  }
+  for (const entry of result.removed) {
+    // The line a person is waiting for: upstream carries the row and agrees, so
+    // the override is gone and the entry can be deleted from the committed file
+    // in a review.
+    deps.log({
+      event: "bifrost-model-metadata",
+      outcome: "upstream-adopted",
+      provider: entry.provider,
+      model: entry.model,
+      mode: entry.mode,
+    });
+  }
+  for (const entry of result.drift) {
+    // Ours stays applied and upstream disagrees. The model name and the fields
+    // are the whole message: somebody has to decide whether the file is stale.
+    deps.log({
+      event: "bifrost-model-metadata",
+      outcome: "drift",
+      provider: entry.provider,
+      model: entry.model,
+      mode: entry.mode,
+      fields: entry.fields,
+    });
+  }
 };
 
 /** A run's revocation summary and its per-key lines. */
@@ -895,6 +1074,101 @@ export const createConfigGateway = (args: {
 };
 
 /**
+ * The metadata half's client, over the datasheet entry routes.
+ *
+ * A third adapter rather than more methods on `createConfigGateway`, for the
+ * reason that one is separate from `createJanitorGateway`: a different route
+ * family, a different response shape, and a loop that may write where the config
+ * loop may not. What all three share is the transport and the setup token, which
+ * is the setup token's own story (`bifrost-gateway.md`, "Protecting the admin
+ * surface").
+ *
+ * Three answers are decisions rather than errors, and all three are about the
+ * catalog rather than about the gateway:
+ *
+ * - `GET .../entry` answers `404` when the target has neither a pricing row nor
+ *   an override. That is "nothing here yet", which is exactly the state the
+ *   metadata half applies an override for, so it is `null` rather than a throw.
+ * - `DELETE .../overrides/{id}` answers `404` when the override is already gone,
+ *   which is the outcome the caller wanted. `"absent"` says so instead of
+ *   failing a run that has nothing left to do.
+ * - Everything else non-2xx is a `GatewayFailure` carrying only the status, so
+ *   no error path can put a response body in a log.
+ *
+ * The apply body is deliberately narrow: the target, `is_custom`, and the
+ * `pricing_patch` the document asserts. The route refuses unknown fields
+ * (`DisallowUnknownFields`), which is a second wall behind the document's own
+ * validation, and it computes the baseline itself so the drift report is against
+ * whatever upstream said at the moment of the write.
+ */
+export const createMetadataGateway = (args: {
+  baseUrl: string;
+  setupToken: string;
+}): ModelMetadataGateway => {
+  const base = args.baseUrl.replace(/\/+$/, "");
+
+  const call = async (
+    method: "GET" | "PUT" | "DELETE",
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<{ status: number; json: unknown }> => {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        "X-Bifrost-Setup-Token": args.setupToken,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    return { status: response.status, json: parsed };
+  };
+
+  const record = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : {};
+
+  return {
+    getDatasheetEntry: async (provider, model, mode) => {
+      const search = new URLSearchParams({ provider, model, mode });
+      const { status, json: payload } = await call(
+        "GET",
+        `/api/models/datasheet/entry?${search.toString()}`,
+      );
+      if (status === 404) return null;
+      if (status !== 200) throw new GatewayFailure(status);
+      return record(payload) as DatasheetEntryView;
+    },
+
+    saveOverride: async (body) => {
+      const { status } = await call(
+        "PUT",
+        "/api/models/datasheet/overrides",
+        body,
+      );
+      if (status !== 200) throw new GatewayFailure(status);
+    },
+
+    deleteOverride: async (id) => {
+      const { status } = await call(
+        "DELETE",
+        `/api/models/datasheet/overrides/${encodeURIComponent(id)}`,
+      );
+      if (status === 404) return "absent";
+      if (status !== 200) throw new GatewayFailure(status);
+      return "deleted";
+    },
+  };
+};
+
+/**
  * The real dependency set. Clients are built inside each function rather than
  * at module load, so importing this module (in a test, or in a bundler) does
  * not construct one.
@@ -994,6 +1268,22 @@ export const handler = createJanitorHandler({
 
   createConfigGateway: (setupToken: string) =>
     createConfigGateway({
+      baseUrl: requireEnv("BIFROST_BASE_URL"),
+      setupToken,
+    }),
+
+  readModelMetadata: async () => {
+    const ssm = new SSMClient({ region: AWS_REGION });
+    const response = await ssm.send(
+      new GetParameterCommand({ Name: requireEnv("METADATA_PARAMETER_NAME") }),
+    );
+    const value = response.Parameter?.Value;
+    if (!value) throw new Error("METADATA_PARAMETER_NAME has no value");
+    return value;
+  },
+
+  createMetadataGateway: (setupToken: string) =>
+    createMetadataGateway({
       baseUrl: requireEnv("BIFROST_BASE_URL"),
       setupToken,
     }),

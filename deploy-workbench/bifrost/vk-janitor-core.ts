@@ -125,13 +125,11 @@ export type JanitorGateway = {
  * invocation, which is what turns "the file says one thing and the process does
  * another" into a red deploy rather than a log line nobody opened (decision 5).
  *
- * The freshness half adds no code: a served model with no catalog entry even
- * after a forced sync is *reported* by the run (`bifrost-pricing-refresh` with
- * `bareAfter`), never thrown. Nothing upstream will fix a missing row for us, so
- * failing the run would keep this function's single `Errors` alarm in ALARM for
- * as long as the gap lasted -- and a real convergence failure behind it would
- * then notify nobody. It gets its own metric filter and alarm instead
- * (`bifrost-vk-janitor.ts`, `VK_JANITOR_PRICING_ALARM_NAME`).
+ * `pricing-bare-rows` is the freshness half's: a served model has no catalog
+ * entry even after a forced sync, so `/v1/models` lists it at a 128K window and
+ * $0. It is loud on purpose and it names the ids, because nothing upstream will
+ * fix it for us and the alternative is a wrong price on every request on that
+ * model.
  *
  * `pricing-sync-failed` is the config half's third: the model catalog refused
  * `POST /api/pricing/force-sync`. It has its own code because it is the one
@@ -146,7 +144,18 @@ export type JanitorFailureCode =
   | "desired-state-unavailable"
   | "config-unavailable"
   | "convergence-failed"
-  | "pricing-sync-failed";
+  | "pricing-sync-failed"
+  /**
+   * The datasheet entry could not be read, so whether upstream carries the
+   * assertion is unknown. A read outage, not an answer about the catalog.
+   */
+  | "metadata-unavailable"
+  /**
+   * The override could not be applied or retired. The loud one: a model is
+   * served wrong until it lands, which is the whole reason the metadata half
+   * exists, so a refused write fails the invocation rather than reporting.
+   */
+  | "metadata-override-failed";
 
 export class JanitorFailure extends Error {
   constructor(

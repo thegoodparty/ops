@@ -37,6 +37,18 @@ files that belong in review:
   an alarm. `governance-parameters.ts` is the Pulumi side: it publishes both
   documents as SSM `String` parameters and runs the shape half of the
   validation as the program is evaluated.
+- `model-metadata-overrides.json` — the context window, output cap and price
+  this deployment asserts for a model Bifrost's pricing datasheet does not
+  describe yet, one entry per `(provider, model, mode)`
+  ([`docs/bifrost-reconciler.md`](../../docs/bifrost-reconciler.md), "Committed
+  model metadata"). Empty, which is the correct state: every model the set serves
+  is described upstream until something says otherwise. Published as its own SSM
+  `String`, `/bifrost/model-metadata-overrides`, by
+  `model-metadata-parameters.ts`.
+- `model-metadata-overrides.ts` — the document's validation and the reconcile
+  loop, with no AWS SDK and no `fetch` in it. It applies each entry with
+  `PUT /api/models/datasheet/overrides`, deletes it once upstream carries the
+  same values, and reports a disagreement as drift rather than silently winning.
 - `allowed-emails.txt` — the admin allowlist, one `goodparty.org` address per
   line, the same shape as `agent-swarm/host/allowed-emails.txt`. Granting or
   revoking access is a PR to this file. The list is deliberately **separate**

@@ -1121,16 +1121,33 @@ and not the config — it was when the catalog is read.
 |---|---|---|
 | Task start | `framework/modelcatalog` startup sync, from the injected `config.json` | at boot |
 | Every `deploy-workbench` apply | the reconciler's `POST /api/pricing/force-sync`, in the same invoke as config convergence | one deploy |
-| Every 5-minute janitor tick, **when a served model is bare** | the same endpoint, after a bare-row check | one tick |
+| Every 5-minute janitor tick | the same endpoint, **unconditionally**, once per run | one tick (5 minutes) |
 | Otherwise | the gateway's own sync worker | `framework.pricing.pricing_sync_interval`, 3600s |
 
-The last rung is the ceiling, not a choice. `MinimumPricingSyncIntervalSec`
-(3600) refuses anything smaller on `PUT /api/config`
-(`handlers/config.go`, "pricing sync interval must be greater than 0" plus the
-framework resolver's clamp), and the worker's own tick is an hour regardless:
-"the actual frequency = max(syncWorkerTickerPeriod, SyncInterval)". So
-sub-hour freshness cannot come from configuration, which is why the third rung
-exists at all.
+The last rung is the ceiling, not a choice, and at the pinned tag
+(`v2.7.0`) it only applies when the reconciler is off. `MinimumPricingSyncIntervalSec`
+(3600) refuses anything smaller on `PUT /api/config` (`handlers/config.go`,
+plus the framework resolver's clamp), the sync worker's ticker is five minutes
+but the effective frequency is `max(syncWorkerTickerPeriod, SyncInterval)`, and
+the unset default is 24 hours. With the janitor running, rung 3 is the bound.
+
+**Rung 3 is unconditional on purpose, and that was a reversal.** It used to pull
+only when a served model was bare, on the argument that 288 datasheet pulls a day
+is not a price worth paying. A conditional pull can only ever *discover* a
+missing row: it can never notice that upstream corrected the price or the window
+on a model that already looked right, and being wrong for up to an hour after
+upstream moves is the thing this ladder exists to remove. So every tick pulls
+once. The datasheet is tens of megabytes, so the cost is real and is accepted;
+the bare check after the pull stays, because a pull that silently changed
+nothing is exactly the failure the 2026-12-01 incident was, and the check is what
+turns a pull into a verdict.
+
+**What the resulting worst case is.** A model newly added to the workbench model
+set is correct at the deploy that adds it (rung 2, plus the committed metadata
+below if upstream has no row at all). An upstream change to any existing model is
+correct within five minutes (rung 3). The one-hour clamp is only the bound when
+the janitor is not running, because nothing else in the gateway can be told to
+read the datasheet more often than that.
 
 **Rung 2 is what `config.json` cannot do on its own.** The database row wins over
 the file — `ResolveFrameworkPricingConfig`, "DB > config.json > built-in
@@ -1141,18 +1158,18 @@ have shortened anything. The reconciler therefore converges it through
 view (`bifrost/config-convergence-core.ts`), and the deploy's forced sync follows
 in the same run.
 
-**Rung 3 is the one a deploy cannot substitute for.** Row 2 covers a model *this
-repository* adds. It cannot cover a row upstream publishes for a model already in
-the set, which is the direction the incident ran in. The janitor already runs
-every five minutes, has the gateway's address over Cloud Map and the setup token,
-and reads the model set from `/bifrost/config`; it now also reads
-`GET /api/models/details` for each served name and, when one has no context
-window and no price, forces one sync, re-reads, and reports the counts as
-`pricing.bareBefore` / `pricing.bareAfter` in the run summary
-(`bifrost/pricing-refresh-core.ts`). It does **not** force a sync on every tick:
-288 datasheet pulls a day (the datasheet is tens of megabytes) is not a price
-worth paying for a check that costs one small read per model, so the pull is
-conditional on the bare check.
+**Rung 3 is the one a deploy cannot substitute for.** Rung 2 covers a model *this
+repository* adds. It cannot cover a row upstream publishes or corrects for a
+model already in the set, which is the direction the incident ran in. The janitor
+runs every five minutes, has the gateway's address over Cloud Map and the setup
+token, and reads the model set from `/bifrost/config`; it forces one sync, then
+reads `GET /api/models/details` for each served name and reports the counts as
+`pricing.bare` / `pricing.synced` in the run summary
+(`bifrost/pricing-refresh-core.ts`). A served model that is still bare after that
+pull fails the run, because a 128K window and $0 is worse than a red alarm.
+
+**Rung 3 does not apply a fix for a model upstream cannot describe.** That is
+the committed metadata, below.
 
 Names that inherit their metadata are one group. `config.json` serves three
 Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two
@@ -1169,24 +1186,81 @@ name to be enriched would fail every tick for a state the deployment intends.
 **What fails, and what only reports.** A refused force-sync on the deploy path
 fails the invocation (`pricing-sync-failed`): the deploy has just said this
 configuration is live, and a stale datasheet is wrong cost attribution. On the
-tick, a refused sync is reported (`synced: 0`) and the re-read decides, because a
-datasheet without the row yet is upstream lag rather than our breakage. A bare row
-that **survives** its sync is **also** reported, not thrown: the run converges and
-logs `bifrost-pricing-refresh` with `bareAfter` and the affected ids, and a metric
-filter on that line drives its own alarm
+tick, a refused sync is reported (`synced: 0`, logged as `refused-sync`) and the
+read after it decides, because an unreachable datasheet is not evidence that our
+metadata is wrong. A bare row that **survives** the pull is **also** reported, not
+thrown: the run converges and logs `bifrost-pricing-refresh` with `bareAfter` and
+the affected ids, and a metric filter on that line drives its own alarm
 (`bifrost-vk-janitor-pricing-bare`, thirty minutes of the same gap, decision 20 of
 [`bifrost-reconciler.md`](./bifrost-reconciler.md)). Throwing it was the earlier
 behaviour and it was wrong: a permanent gap in upstream's table would hold the
 reconciler's single `Errors` alarm in ALARM, and a real governance failure behind
 it would notify nobody.
 
+### Committed model metadata
+
+The ladder closes the timing half of "a model is served bare". It cannot close
+the other half: upstream may not carry the row **at all** for a while, and until
+it does the gateway has nothing to list. So the deployment asserts the values it
+knows itself, from a committed file, and retires them when upstream carries them.
+
+- **Where it lives.** `deploy-workbench/bifrost/model-metadata-overrides.json`,
+  published as the SSM parameter `/bifrost/model-metadata-overrides` on every
+  apply (`deploy-workbench/model-metadata-parameters.ts`). The file is the
+  source; a console edit to the parameter is overwritten by the next apply. One
+  entry per `(provider, model, mode)` with `is_custom` (true means the datasheet
+  has no row for this model), a `reason` for the reviewer, and a `pricing_patch`
+  of the fields asserted: `context_length`, `max_input_tokens`,
+  `max_output_tokens` and the cost fields. Empty is the correct state, and it is
+  the state today.
+- **When it is applied.** On every deploy-workbench convergence and on every
+  five-minute janitor tick, by `deploy-workbench/bifrost/model-metadata-overrides.ts`
+  over the datasheet override routes below. A deploy is the moment a model enters
+  the set; a tick is the moment upstream catches up.
+- **How it retires.** The reconciler reads the gateway's own view of the entry
+  each run. If upstream now carries the row **and every asserted field equals
+  ours**, it deletes the override and logs `upstream-adopted`: upstream is the
+  source again, and a later upstream correction lands on the next sync instead of
+  fighting the file. If upstream carries the row and **disagrees**, ours stays
+  applied and the run logs `drift` naming the model and the fields. The
+  reconciler never edits the committed file, so acting on either means a review
+  that drops or corrects the entry.
+- **Why not `config.json`'s own `datasheet_overrides`.** Bifrost can take these
+  from the gateway file at boot (`loadDatasheetOverridesFromFile`), and this
+  deployment deliberately does not: the file is 3,689 bytes against a 4 KiB tier,
+  and a file entry is applied and then stands, which cannot express "retire this
+  once upstream agrees".
+- **A failed apply fails the run.** `metadata-unavailable` for a read and
+  `metadata-override-failed` for a write or a delete. The whole point is that the
+  model is wrong until the override lands, so a silently failed apply is the bug
+  with a log line.
+
+**Reading it as a person.** The gateway's own datasheet view shows upstream
+against effective, which is what makes an assertion auditable:
+
+```sh
+# the entries that carry an override, with upstream and effective side by side
+curl -s "$GW/api/models/datasheet?overridden_only=true" \
+  -H "X-Bifrost-Setup-Token: $TOKEN" | \
+  jq '.entries[] | {provider, model, mode, is_custom, upstream, effective, drifted_fields}'
+
+# one target, including the model-parameters blob and the same drift list
+curl -s "$GW/api/models/datasheet/entry?provider=bedrock&model=global.amazon.ergo-1.0&mode=chat" \
+  -H "X-Bifrost-Setup-Token: $TOKEN" | jq '{upstream, effective, overrides, drifted_fields}'
+```
+
+`drifted_fields` is Bifrost's own comparison against the baseline it recorded
+when the override was saved, and the reconciler's `drift` log line is the same
+question asked again on every run.
+
 **Residual risk, and the parts only an engineer can check.**
 
 - **Upstream can drop or rename a row for a model that is already deployed.** No
   deploy would notice; the tick would, within five minutes, and it pages on its
-  own alarm after half an hour, naming the model. The fix is on their side, a
-  `datasheet_overrides` entry (or, at the next release, the committed metadata
-  file), or removing the model from the set — in that order of preference.
+  own alarm after half an hour, naming the model. The fix is on their side, an
+  entry in `bifrost/model-metadata-overrides.json` with `is_custom: true` (the
+  supported way now, and it works whether or not upstream ever publishes the
+  row), or removing the model from the set — in that order of preference.
 - **The fetch carries no cache-buster.** `SyncFromURL` GETs the configured URL
   as-is, so a stale CDN edge can answer with the old body. The 2026-12-01
   investigation needed `?<something>` on the datasheet URL to see the Ergo row
@@ -1197,7 +1271,14 @@ it would notify nobody.
   datasheet moved.
 - **A slow datasheet can cost the Lambda its run.** The fetch is bounded at 60s
   inside the gateway and the janitor's timeout is 120s; a sync that runs long is
-  a failed invocation, not a partially applied one.
+  a failed invocation, not a partially applied one. Since the tick's pull became
+  unconditional this is a tick risk as well as a deploy risk: the pull is the
+  largest single thing a run does, and three slow runs in a row page
+  (`VK_JANITOR_ALARM_EVALUATION_PERIODS`).
+- **A commit that adds a model without an entry, and an upstream that has no row
+  for it, now fails the tick rather than serving 128K / $0.** That is the
+  intended direction, and it means the failure shows up as a red reconciler
+  within five minutes of the deploy, naming the served ids.
 
 **Confirming it by hand.** It needs a virtual key, which is minted through the
 gateway's admin API by someone with a `WorkbenchAccess` SSO session
