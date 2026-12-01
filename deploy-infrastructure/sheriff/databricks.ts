@@ -7,7 +7,8 @@
  * give standing privileges that mix with the person's own and would not show
  * up as `run_as` in the audit log, so the tool never adds a member.
  *
- * Two credentials, one service principal (`sheriff-databricks`):
+ * Two tokens, one service principal (`sheriff-databricks`), and a secret
+ * scoped to `access-management` and `scim:read`:
  *
  * - an account-level OAuth M2M token for the rule sets. The principal holds
  *   `roles/group.manager` on exactly the three role groups, which is what lets
@@ -32,6 +33,14 @@ import { DATABRICKS_WORKSPACE_HOST } from "./config";
 
 export const ACCOUNTS_HOST = "https://accounts.cloud.databricks.com";
 export const ASSUMER_ROLE = "roles/group.assumer";
+
+/**
+ * The OAuth scopes each token asks for. The secret is generated with exactly
+ * these two, so a token can never exceed them: rule sets need read and write,
+ * SCIM only read. A token request outside the secret's scopes fails.
+ */
+export const ACCOUNT_SCOPE = "access-management";
+export const WORKSPACE_SCOPE = "scim:read";
 const RULE_SET_WRITE_ATTEMPTS = 3;
 
 export type DatabricksCredentials = {
@@ -105,7 +114,7 @@ export const createDatabricksClient = (
 ) => {
   const tokens = new Map<string, { value: string; expiresAt: number }>();
 
-  const token = async (tokenUrl: string): Promise<string> => {
+  const token = async (tokenUrl: string, scope: string): Promise<string> => {
     const cached = tokens.get(tokenUrl);
     if (cached && cached.expiresAt > Date.now() + 60_000) return cached.value;
     const basic = Buffer.from(
@@ -117,7 +126,7 @@ export const createDatabricksClient = (
         authorization: `Basic ${basic}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: "grant_type=client_credentials&scope=all-apis",
+      body: `grant_type=client_credentials&scope=${encodeURIComponent(scope)}`,
     });
     if (!response.ok) {
       throw new DatabricksError(
@@ -140,8 +149,12 @@ export const createDatabricksClient = (
   };
 
   const accountToken = () =>
-    token(`${ACCOUNTS_HOST}/oidc/accounts/${credentials.accountId}/v1/token`);
-  const workspaceToken = () => token(`${DATABRICKS_WORKSPACE_HOST}/oidc/v1/token`);
+    token(
+      `${ACCOUNTS_HOST}/oidc/accounts/${credentials.accountId}/v1/token`,
+      ACCOUNT_SCOPE,
+    );
+  const workspaceToken = () =>
+    token(`${DATABRICKS_WORKSPACE_HOST}/oidc/v1/token`, WORKSPACE_SCOPE);
 
   const call = async <T>(
     url: string,

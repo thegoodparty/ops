@@ -122,6 +122,12 @@ Each step needs the person named. Do them in order.
    databricks account service-principal-secrets create "$SP_ID" -o json
    ```
 
+   Scope the secret to `access-management` (rule sets, read and write) and
+   `scim:read` (user and group lookups) and nothing else; sheriff asks for
+   exactly those two, so a token request fails if the secret has fewer. Do not
+   add `authentication`, which can mint tokens with any scope. Scopes cannot be
+   changed later, and the lifetime is at most 730 days, so note the expiry.
+
    The secret is shown once. Keep it for step 5 and nowhere else.
 
 4. **Make it a manager of the three role groups** (a Databricks account admin).

@@ -258,6 +258,7 @@ const fakeDatabricks = (opts: {
     etag: "e1",
     puts: [] as unknown[],
     requests: [] as string[],
+    tokenScopes: [] as string[],
     conflicts: opts.conflictsBeforeSuccess ?? 0,
   };
   const respond = (status: number, body: unknown) =>
@@ -267,6 +268,7 @@ const fakeDatabricks = (opts: {
     const method = init?.method ?? "GET";
     state.requests.push(`${method} ${url.host}${url.pathname}`);
     if (url.pathname.endsWith("/token")) {
+      state.tokenScopes.push(`${url.host} ${new URLSearchParams(String(init?.body)).get("scope")}`);
       return respond(200, { access_token: `tok-${url.host}`, expires_in: 3600 });
     }
     if (url.pathname.endsWith("/scim/v2/Groups")) {
@@ -326,6 +328,15 @@ describe("databricks client", () => {
     // Rule sets are account-level; SCIM is workspace-level.
     assert.ok(state.requests.some((r) => r.startsWith("PUT accounts.cloud.databricks.com")));
     assert.ok(state.requests.some((r) => r.includes("cloud.databricks.com/api/2.0/preview/scim/v2/Groups")));
+  });
+
+  it("asks for only the scopes the secret is bound to", async () => {
+    const { client, state } = fakeDatabricks({});
+    await client.grantAssume("pii_viewer", PRINCIPAL);
+    assert.deepEqual(state.tokenScopes.sort(), [
+      "accounts.cloud.databricks.com access-management",
+      "dbc-3d8ca484-79f3.cloud.databricks.com scim:read",
+    ]);
   });
 
   it("does not write when the principal already holds Assume", async () => {
