@@ -271,7 +271,7 @@ export const VK_JANITOR_PRICING_METRIC_NAME = "ServedModelsBare";
  * The log line the metric is derived from.
  *
  * The pattern is the contract between this alarm and
- * `logPricing` in `bifrost/vk-janitor-handler.ts`: `event` is a literal, and
+ * `runPricingRefresh` in `bifrost/vk-janitor-handler.ts`: `event` is a literal, and
  * `bareAfter` must stay a top-level number for `> 0` to compare numerically
  * rather than lexically. `bifrost-vk-janitor.test.ts` pins both sides.
  */
