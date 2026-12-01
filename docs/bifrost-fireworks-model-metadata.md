@@ -219,9 +219,9 @@ back, because the byte pressure it answered is gone.
 The budget is the reason this section exists. `config.json` sat at 4,085 bytes
 against the standard tier's 4 KiB, 11 bytes of headroom, and every addition was
 a negotiation with that number. With the three descriptions out, `wc -c
-deploy-workbench/bifrost/config.json` reports **3,604 bytes**, which is **492
+deploy-workbench/bifrost/config.json` reports **3,608 bytes**, which is **488
 bytes** of headroom. That buys room, not an absence of limits: the ceiling is
-still 4 KiB, and the next governance block or provider that wants more than 492
+still 4 KiB, and the next governance block or provider that wants more than 488
 bytes needs `tier: "Advanced"` (8 KiB, charged) or another pass like this one.
 `deploy-workbench/ecs.test.ts` pins the headroom, so the comment numbers and the
 file move together.

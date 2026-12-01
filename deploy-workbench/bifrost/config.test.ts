@@ -168,8 +168,11 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * on 2026-11-17, both as their vendor's successor. Claude Fable 5.2 was
  * proposed for Grok 4.7's slot and held back: the review that opened the set to
  * it asked for the Fable/Astra class to sit behind a tier of its own rather
- * than in the default eight, so Grok 4.7 also stays. The class stays at eight
- * either way, which is the size the weekly review aims for.
+ * than in the default eight, so Grok 4.7 also stays. Amazon Ergo 1.0 replaced
+ * GLM 5.3 on 2026-12-01 in the same slot, the mid-tier open weight, at
+ * $1.00 / $3.00 against GLM 5.3's $1.68 / $5.28, with Kimi K3.1 still holding
+ * the frontier open-weight slot. The class stays at eight either way, which is
+ * the size the weekly review aims for.
  */
 const SERVED_MODEL_CLASSES: Record<string, string[]> = {
   bedrock: [
@@ -180,7 +183,7 @@ const SERVED_MODEL_CLASSES: Record<string, string[]> = {
     "global.openai.gpt-6.1-terra",
     "global.anthropic.claude-haiku-5-5",
     "global.xai.grok-4.7",
-    "global.zai.glm-5.3",
+    "global.amazon.ergo-1.0",
   ],
   fireworks: [
     // Fireworks' documented US-only ids are
