@@ -141,10 +141,19 @@ export const WORKBENCH_MODELS: BedrockModel[] = [
     note: "not sold through Marketplace, IAM only; replaced grok-4.6; the us. profile existed and was never used",
   },
   {
-    id: "zai.glm-5.3",
-    invokeId: "global.zai.glm-5.3",
+    // Amazon's own open-weight coding model, launched 2026-12-01 and swapped
+    // in for GLM 5.3 on the same day. Its model card gives 1M context, 128K of
+    // output, $1.00 / $3.00 per 1M tokens on the global profile and over 400
+    // output tokens per second, and the Bedrock price list charges the same
+    // three numbers for the global profile, so the two agree. The card and the
+    // news item both document Global cross-region inference, which is the
+    // profile the account selects; there is no Marketplace product because it
+    // is a first-party Amazon model, so `enable-bedrock-models` reports no
+    // offer to create for it, the same shape Grok 4.7 has.
+    id: "amazon.ergo-1.0",
+    invokeId: "global.amazon.ergo-1.0",
     crossRegion: true,
-    note: "global. and us. profiles both exist; access in this account is unverified when granted; replaced glm-5",
+    note: "replaced glm-5.3 on 2026-12-01; open weight; $1.00 / $3.00 per 1M against glm-5.3's $1.68 / $5.28, and the model card guarantees only a 45-day EOL notice, so it is worth watching",
   },
 ];
 

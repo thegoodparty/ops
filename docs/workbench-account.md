@@ -426,7 +426,7 @@ Facts discovered during implementation go here as they are learned:
   cross-region inference profile as of 2026-11-04: `anthropic.claude-opus-5-5`,
   `anthropic.claude-sonnet-5-5`, `openai.gpt-6.2-sol`,
   `openai.gpt-6.1-terra`,
-  `anthropic.claude-haiku-5-5`, `xai.grok-4.7`, `zai.glm-5.3` and
+  `anthropic.claude-haiku-5-5`, `xai.grok-4.7`, `amazon.ergo-1.0` and
   `moonshotai.kimi-k3.1`. The outgoing `us.` profile that each entry permitted
   through `transitionalInvokeIds` while the fleet rolled over is now gone, so
   the policy names one profile per model and no `us.` ARN appears anywhere. The
@@ -1448,11 +1448,13 @@ listing the script made editing the model list enough, but the list lives in
 every previous model arrived with step 11 itself. `utils/bedrock-models.ts` is now
 in the filter.
 
-The third place is outside this repo. `etc/pi/extensions/gp-models.ts` in `gp-pi`
-carries the list pi offers engineers, and two repos cannot share a constant. A
-model added here and not there is invisible to the people it is for; added there
-and not here it fails with AccessDenied. Change both, and say so in both pull
-requests.
+The third place used to be outside this repo, and it no longer is. `gp-pi`
+carried the list pi offered engineers in `etc/pi/extensions/gp-models.ts`, which
+had to be changed in step with this one. Since 2026-11 the extension reads
+`GET /v1/models` from the gateway at startup and on every refresh, so this list
+is the only one: a model added here reaches the picker with no second pull
+request, and the reason to look at `gp-pi` is only to confirm its docs still say
+so.
 
 ### What to check before and after
 
