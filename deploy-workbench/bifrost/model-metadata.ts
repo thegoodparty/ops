@@ -51,8 +51,8 @@
  * - **Upstream carries the row but disagrees** → apply ours (ours is
  *   deliberate) and report the field names as `drift`. The run stays converged:
  *   a deliberate override that outvotes upstream is the design, and the point of
- *   the report is that a human can drop the entry in a review. The reconciler
- *   never edits the committed file.
+ *   the report is that a human can decide in a review whether to keep ours or
+ *   retire the target. The reconciler never edits the committed file.
  * - **Upstream has no row** (`is_custom`) → apply ours and leave it. This is the
  *   new-model case the whole mechanism exists for.
  * - **Our patch is already stored, byte for byte** → `unchanged`, no write.
@@ -743,7 +743,8 @@ export const reconcileModelMetadata = async (args: {
 
     if (upstream !== null) {
       // Upstream has the row and disagrees. Ours wins and the disagreement is
-      // reported, so a person can decide whether to drop the entry.
+      // reported, so a person can decide whether to keep ours, retire the
+      // target, or drop the entry (which stops the assertion only).
       const drifted = fields.filter((field) => !matching.includes(field));
       if (drifted.length > 0) {
         result.drift.push({
