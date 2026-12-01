@@ -63,11 +63,11 @@
  * a thrown failure of the reconciler.
  *
  * So the run converges, reports `bareAfter` with every affected served id and
- * the datasheet rows whose absence caused it, and a metric filter on the
- * `bifrost-pricing-refresh` line raises a separate alarm
- * (`bifrost-vk-janitor.ts`, "the model-pricing alarm"). The one thing that still
- * throws is a refused catalog *read* (`config-unavailable`), because that is a
- * gateway outage and not an answer about the catalog.
+ * the datasheet rows whose absence caused it, and the handler writes a
+ * `bifrost-pricing-bare` marker line that a metric filter counts to raise a
+ * separate alarm (`bifrost-vk-janitor.ts`, "the model-pricing alarm"). The one
+ * thing that still throws is a refused catalog *read* (`config-unavailable`),
+ * because that is a gateway outage and not an answer about the catalog.
  *
  * Nothing here knows about AWS, `fetch` or a clock: the gateway is an interface,
  * so `pricing-refresh-core.test.ts` drives it with a fake.

@@ -22,6 +22,7 @@ import { WORKBENCH_ALERT_EMAIL } from "./alert-email";
 import { BIFROST_DISCOVERY_DNS_NAME } from "./discovery";
 import {
   VK_JANITOR_INTERVAL_MINUTES,
+  VK_JANITOR_PRICING_BARE_MARKER,
   VK_JANITOR_RETRY_WINDOW_SECONDS,
   VK_JANITOR_SCHEDULE_EXPRESSION,
   VK_JANITOR_TIMEOUT_SECONDS,
@@ -251,9 +252,9 @@ export const VK_JANITOR_ALARM_NAME = `${VK_JANITOR_NAME}-not-converging`;
  * evaluation window long enough to page on a gap rather than on one tick.
  *
  * The metric is published by a `LogMetricFilter`, because the only fact needed is
- * "a run found something bare", which the handler already logs
- * (`{ "event": "bifrost-pricing-refresh", "bareAfter": n, ... }`,
- * `bifrost/vk-janitor-handler.ts`). `defaultValue: "0"` is what makes every tick
+ * "a run found something bare", which the handler writes as its own marker line
+ * (`bifrost-pricing-bare {...}`, `bifrost/vk-janitor-handler.ts`).
+ * `defaultValue: "0"` is what makes every tick
  * publish a datapoint: without it a healthy run publishes nothing and the alarm
  * cannot tell "no bare rows" from "the reconciler is not running".
  *
@@ -269,13 +270,23 @@ export const VK_JANITOR_PRICING_METRIC_NAME = "ServedModelsBare";
 /**
  * The log line the metric is derived from.
  *
- * The pattern is the contract between this alarm and
- * `logPricing` in `bifrost/vk-janitor-handler.ts`: `event` is a literal, and
- * `bareAfter` must stay a top-level number for `> 0` to compare numerically
- * rather than lexically. `bifrost-vk-janitor.test.ts` pins both sides.
+ * A quoted phrase around the handler's marker token
+ * (`VK_JANITOR_PRICING_BARE_MARKER`, `bifrost/vk-janitor-contract.ts`), and the
+ * quotes are part of the pattern: an unquoted hyphenated term is three terms to
+ * CloudWatch and matches nothing. It is a phrase and not a JSON filter on
+ * purpose. The handler writes the marker as a bare phrase, because a JSON filter
+ * is matched against the message the Lambda runtime emits
+ * -- `<timestamp>\t<request id>\tINFO\t<message>` -- and whether `$` lands on a
+ * document there depends on behaviour this alarm should not be built on. A
+ * phrase filter tokenises the whole line and finds the marker wherever the
+ * prefix ends; `test-metric-filter` (`docs/bifrost-reconciler.md`, decision 20)
+ * proves it selects the marker and not the run-summary line.
+ *
+ * The handler keeps its `bifrost-pricing-refresh` run-summary line with
+ * `bareAfter` for readers and for the run summary; the alarm counts this marker
+ * instead. `bifrost-vk-janitor.test.ts` pins the phrase and the marker together.
  */
-export const VK_JANITOR_PRICING_FILTER_PATTERN =
-  '{ $.event = "bifrost-pricing-refresh" && $.bareAfter > 0 }';
+export const VK_JANITOR_PRICING_FILTER_PATTERN = `"${VK_JANITOR_PRICING_BARE_MARKER}"`;
 /**
  * Six periods of five minutes: half an hour of the same gap.
  *

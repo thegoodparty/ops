@@ -1172,9 +1172,11 @@ configuration is live, and a stale datasheet is wrong cost attribution. On the
 tick, a refused sync is reported (`synced: 0`) and the re-read decides, because a
 datasheet without the row yet is upstream lag rather than our breakage. A bare row
 that **survives** its sync is **also** reported, not thrown: the run converges and
-logs `bifrost-pricing-refresh` with `bareAfter` and the affected ids, and a metric
-filter on that line drives its own alarm
-(`bifrost-vk-janitor-pricing-bare`, thirty minutes of the same gap, decision 20 of
+logs `bifrost-pricing-refresh` with `bareAfter` and the affected ids, plus a
+`bifrost-pricing-bare` marker line that a metric filter counts. The marker is a
+bare phrase so the filter tokenises the line the runtime wrote, prefix and all.
+The metric drives its own alarm (`bifrost-vk-janitor-pricing-bare`, thirty minutes
+of the same gap, decision 20 of
 [`bifrost-reconciler.md`](./bifrost-reconciler.md)). Throwing it was the earlier
 behaviour and it was wrong: a permanent gap in upstream's table would hold the
 reconciler's single `Errors` alarm in ALARM, and a real governance failure behind

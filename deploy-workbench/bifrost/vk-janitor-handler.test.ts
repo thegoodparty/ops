@@ -10,6 +10,7 @@ import {
 import type { ConfigGateway } from "./config-convergence-core";
 import type { PricingRefreshGateway } from "./pricing-refresh-core";
 import { createJanitorHandler, type JanitorDeps } from "./vk-janitor-handler";
+import { VK_JANITOR_PRICING_BARE_MARKER } from "./vk-janitor-contract";
 import {
   decideInvokeAttempt,
   parseReconcilerSummary,
@@ -89,6 +90,11 @@ const harness = (options: {
   modelDetails?: Record<string, Array<Record<string, unknown>>>;
 }) => {
   const logs: Record<string, unknown>[] = [];
+  // The seam is two shapes, and the alarm reads the raw one: a structured entry
+  // is written as JSON and a string is written as it stands (`logPricing`'s
+  // marker). Captured separately so a test can assert on the exact line
+  // CloudWatch tokenises rather than on a re-serialisation of it.
+  const lines: string[] = [];
   const updates: Array<{ id: string; body: Record<string, unknown> }> = [];
   const configPuts: Array<Record<string, unknown>> = [];
   let pricingSyncs = 0;
@@ -169,13 +175,20 @@ const harness = (options: {
       options.configGateway
         ? options.configGateway(baseConfigGateway)
         : baseConfigGateway,
-    log: (entry) => logs.push(entry),
+    log: (entry) => {
+      if (typeof entry === "string") {
+        lines.push(entry);
+        return;
+      }
+      logs.push(entry);
+    },
     now: () => NOW,
   };
 
   return {
     handler: createJanitorHandler(deps),
     logs,
+    lines,
     updates,
     configPuts,
     pricingSyncs: () => pricingSyncs,
@@ -641,7 +654,7 @@ describe("the janitor handler", () => {
    * cannot cover a row that appears in the datasheet after the last apply.
    */
   it("checks the served models on a tick and pulls nothing when they are described", async () => {
-    const { handler, pricingSyncs, logs } = harness({
+    const { handler, pricingSyncs, logs, lines } = harness({
       keys: [],
       members: ["user-1"],
       configText: SERVED_ONE_MODEL,
@@ -669,11 +682,14 @@ describe("the janitor handler", () => {
     // Nothing to report on a healthy tick, so no line: this runs every five
     // minutes.
     assert.ok(!logs.some((entry) => entry.event === "bifrost-pricing-refresh"));
+    // And no marker, which is the line the alarm counts: a healthy tick is a
+    // published zero from `defaultValue`, not a marker the filter would count.
+    assert.deepEqual(lines, []);
   });
 
   it("syncs from the tick when a served model is bare, and reports both counts", async () => {
     let calls = 0;
-    const { handler, logs } = harness({
+    const { handler, logs, lines } = harness({
       keys: [],
       members: ["user-1"],
       configText: SERVED_ONE_MODEL,
@@ -716,6 +732,9 @@ describe("the janitor handler", () => {
     });
     assert.equal(result.summary.outcome, "converged");
     assert.equal(result.summary.pricing.synced, 1);
+    // The sync covered the gap, so there is nothing for the alarm: a marker here
+    // would page on a run that fixed itself.
+    assert.deepEqual(lines, []);
   });
 
   it("logs the governance change before a later half fails, so it is not lost", async () => {
@@ -808,9 +827,9 @@ describe("the janitor handler", () => {
     // The behaviour change and its reason: a bare row is a gap in upstream's
     // table, and throwing it held the janitor's single `Errors` alarm in ALARM,
     // so a real governance failure behind it paged nobody. The run converges,
-    // the line carries `bareAfter` and the ids, and a metric filter on that line
-    // is the alarm (`bifrost-vk-janitor.test.ts`).
-    const { handler, logs } = harness({
+    // the summary line carries `bareAfter` and the ids, and a marker line is
+    // what the metric filter counts (`bifrost-vk-janitor.test.ts`).
+    const { handler, logs, lines } = harness({
       keys: [],
       members: ["user-1"],
       configText: SERVED_ONE_MODEL,
@@ -840,6 +859,31 @@ describe("the janitor handler", () => {
     // No `failed` line and no throw: `Errors` is not incremented, which is the
     // whole point of the split.
     assert.ok(!logs.some((entry) => entry.outcome === "failed"));
+    // The marker the alarm counts, as the line CloudWatch tokenises: the phrase
+    // first, then the facts an operator needs. It is raw rather than JSON because
+    // the filter is a quoted phrase, and a phrase tokenises the whole line
+    // whatever prefix the Lambda runtime put in front of it.
+    assert.equal(lines.length, 1, "exactly one marker line on a bare run");
+    const [markerLine] = lines;
+    assert.ok(
+      markerLine.startsWith(`${VK_JANITOR_PRICING_BARE_MARKER} `),
+      "the marker is the first token, which is what a phrase filter finds",
+    );
+    const marker = JSON.parse(
+      markerLine.slice(VK_JANITOR_PRICING_BARE_MARKER.length + 1),
+    );
+    assert.deepEqual(marker, {
+      bareAfter: 1,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
+    // Precisely one kind of line: the run-summary line for the same tick does not
+    // contain the marker, so `"<marker>"` selects the marker and nothing else
+    // this handler writes.
+    assert.ok(
+      !JSON.stringify(logs).includes(VK_JANITOR_PRICING_BARE_MARKER),
+      "the summary line does not carry the marker",
+    );
   });
 
   it("fails the invocation when the gateway refuses a config write", async () => {

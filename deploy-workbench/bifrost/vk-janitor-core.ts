@@ -130,7 +130,8 @@ export type JanitorGateway = {
  * `bareAfter`), never thrown. Nothing upstream will fix a missing row for us, so
  * failing the run would keep this function's single `Errors` alarm in ALARM for
  * as long as the gap lasted -- and a real convergence failure behind it would
- * then notify nobody. It gets its own metric filter and alarm instead
+ * then notify nobody. It gets its own metric filter and alarm instead, on the
+ * `bifrost-pricing-bare` marker line the handler writes
  * (`bifrost-vk-janitor.ts`, `VK_JANITOR_PRICING_ALARM_NAME`).
  *
  * `pricing-sync-failed` is the config half's third: the model catalog refused

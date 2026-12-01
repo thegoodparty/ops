@@ -975,7 +975,15 @@ So a bare row is **reported**, not thrown:
 - the run converges, and the handler logs `bifrost-pricing-refresh` with
   `bareAfter`, the affected served ids and the datasheet rows whose absence
   caused them;
-- a `LogMetricFilter` on that line publishes `Bifrost/Reconciler/ServedModelsBare`
+- when a served model is still bare after the sync the handler also writes a
+  marker line of its own, `bifrost-pricing-bare {…}`. It is a bare phrase rather
+  than a JSON document because the filter has to find it in the line CloudWatch
+  actually stores, which Lambda prefixes with a timestamp, request id and level.
+  A quoted phrase tokenises that whole line, and the quotes are part of the
+  pattern: an unquoted hyphenated term is three terms to CloudWatch and matches
+  nothing. `aws logs test-metric-filter` with `"bifrost-pricing-bare"` over two
+  lines — the marker and the run summary — answers with the marker only;
+- a `LogMetricFilter` on that marker publishes `Bifrost/Reconciler/ServedModelsBare`
   with `defaultValue: "0"`, so a healthy tick is a 0 rather than silence;
 - `bifrost-vk-janitor-pricing-bare` alarms on six consecutive five-minute periods
   of that metric, publishing to the same topic. Half an hour is longer than any
@@ -990,7 +998,12 @@ Rejected: **failing the run and filtering the alarm on the code.** A
 metric-filtered alarm needs a distinguishable metric either way, and once the
 line exists the throw adds only the ALARM-in-ALARM problem back. Rejected: **a
 rate over time.** The gap is steady, not bursty, and a rate sleeps through a
-steady trickle.
+steady trickle. Rejected: **a JSON filter on the run-summary line.** It was the
+first shape, and it asks CloudWatch to find a document at `$` in a line the
+runtime has prefixed with `<ts>\t<rid>\tINFO\t`. Whatever that filter does with
+the prefix, the alarm is now the only thing that would notice if it changed,
+which is the wrong place for a behaviour change to hide: the marker line and a
+phrase filter do not read the document at all.
 
 ## The knobs
 
