@@ -24,6 +24,12 @@ import {
 import {
   VK_JANITOR_ALARM_DESCRIPTION,
   VK_JANITOR_ALARM_EVALUATION_PERIODS,
+  VK_JANITOR_PRICING_ALARM_DESCRIPTION,
+  VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS,
+  VK_JANITOR_PRICING_ALARM_NAME,
+  VK_JANITOR_PRICING_FILTER_PATTERN,
+  VK_JANITOR_PRICING_METRIC_NAME,
+  VK_JANITOR_PRICING_METRIC_NAMESPACE,
   VK_JANITOR_ALERT_EMAIL,
   VK_JANITOR_FUNCTION_DESCRIPTION,
   VK_JANITOR_FUNCTION_NAME,
@@ -558,6 +564,70 @@ describe("the three-consecutive-failure alarm (step 6)", () => {
     assert.match(SOURCE, /protocol:\s*"email"/);
     assert.match(SOURCE, /endpoint:\s*VK_JANITOR_ALERT_EMAIL/);
     assert.equal(VK_JANITOR_ALERT_EMAIL, "aws-workbench@goodparty.org");
+  });
+
+  it("keeps Errors meaning \"the reconciler threw for its own reasons\"", () => {
+    // The reason the model-pricing signal is a separate metric: a served model
+    // the datasheet does not carry is a gap in someone else's table, so a tick
+    // that reports it must not be a failed invocation. When it was one, a single
+    // missing upstream row held this alarm in ALARM for as long as the gap
+    // lasted, and a real governance or revocation failure behind it notified
+    // nobody -- so `Errors` would be red for a reason nobody had to act on.
+    const pricingCore = fs.readFileSync(
+      path.resolve(__dirname, "bifrost/pricing-refresh-core.ts"),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      pricingCore,
+      /JanitorFailure\(\s*"pricing-bare-rows"/,
+      "a bare row is reported, not thrown",
+    );
+    assert.doesNotMatch(SOURCE, /pricing-bare-rows/);
+    // The one throw left in that half is an outage rather than an answer.
+    assert.match(pricingCore, /"config-unavailable"/);
+  });
+
+  it("derives a model-pricing metric from the run's own log line", () => {
+    // A metric filter rather than a second throw: the handler already logs the
+    // verdict, and CloudWatch can count it without the invocation failing.
+    assert.match(SOURCE, /new aws\.cloudwatch\.LogMetricFilter\(/);
+    assert.match(SOURCE, /pattern:\s*VK_JANITOR_PRICING_FILTER_PATTERN/);
+    assert.match(SOURCE, /logGroupName:\s*logGroup\.name/);
+    assert.match(SOURCE, /defaultValue:\s*"0"/);
+    assert.match(SOURCE, /value:\s*"1"/);
+    // The pattern is a contract with the handler's line: a literal event name
+    // and a numeric `bareAfter`, so `> 0` compares numerically.
+    assert.equal(
+      VK_JANITOR_PRICING_FILTER_PATTERN,
+      '{ $.event = "bifrost-pricing-refresh" && $.bareAfter > 0 }',
+    );
+    const handler = fs.readFileSync(
+      path.resolve(__dirname, "bifrost/vk-janitor-handler.ts"),
+      "utf8",
+    );
+    assert.match(handler, /event:\s*"bifrost-pricing-refresh"/);
+    assert.match(handler, /bareAfter:\s*result\.bareAfter/);
+  });
+
+  it("names the pricing metric in its own namespace and alarms on six runs", () => {
+    // Our own namespace, because it is a custom metric: `alarms.ts` uses only
+    // AWS-owned ones, so inventing nothing and reusing nothing is the honest
+    // choice. Six five-minute periods is half an hour of the same gap, which is
+    // longer than any gateway sync and short enough that somebody notices.
+    assert.equal(VK_JANITOR_PRICING_METRIC_NAMESPACE, "Bifrost/Reconciler");
+    assert.equal(VK_JANITOR_PRICING_METRIC_NAME, "ServedModelsBare");
+    assert.equal(VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS, 6);
+    assert.equal(
+      VK_JANITOR_PRICING_ALARM_NAME,
+      "bifrost-vk-janitor-pricing-bare",
+    );
+    assert.match(VK_JANITOR_PRICING_ALARM_DESCRIPTION, /no context window and no price/);
+    assert.match(VK_JANITOR_PRICING_ALARM_DESCRIPTION, /docs\/runbooks\.md/);
+    assert.match(
+      SOURCE,
+      /evaluationPeriods:\s*VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS/,
+    );
+    assert.match(SOURCE, /alarmActions:\s*\[alertTopic\.arn\]/);
   });
 
   it("lets CloudWatch publish to the topic, and only this account", () => {

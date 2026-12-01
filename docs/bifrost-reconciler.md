@@ -316,7 +316,8 @@ or absent row. The deploy's forced sync stays, as the immediate path for a model
 *this* repository adds; the tick is the only path for a row *upstream* adds,
 which is the direction the incident ran in. The freshness ladder and its failure
 rules are in [`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and
-pricing freshness".
+pricing freshness". The pricing refresh throws nothing for a bare row: see
+decision 20, which reverses the earlier "loud failure" of this same amendment.
 
 **Two triggers, for two different bounds.** The governance loop is a schedule
 because a person's override should land without a deploy, and 5 minutes is a
@@ -958,6 +959,38 @@ only.** Overrides naming individuals are how a person gets a different number,
 but the fleet's default has to live in the template or it is a list somebody has
 to maintain by hand, and the reconciler's rule is that a template value applies to
 everybody — which is exactly what a fleet-wide $1500 Bedrock cap is.
+
+### 20. A persistent gap in upstream's table is its own alarm, not a thrown failure
+
+The pricing refresh originally threw `pricing-bare-rows` when a served model was
+still bare after its sync, on the "a wrong price should be loud" argument the
+other failure codes follow. The review found the flaw: `Errors` is one alarm with
+three consecutive periods, so a single upstream row this repository cannot make
+appear held it in ALARM for as long as the gap lasted. A later governance or
+revocation failure — the failures that alarm exists for — would then be a
+datapoint in an already-red alarm, and nobody would be told.
+
+So a bare row is **reported**, not thrown:
+
+- the run converges, and the handler logs `bifrost-pricing-refresh` with
+  `bareAfter`, the affected served ids and the datasheet rows whose absence
+  caused them;
+- a `LogMetricFilter` on that line publishes `Bifrost/Reconciler/ServedModelsBare`
+  with `defaultValue: "0"`, so a healthy tick is a 0 rather than silence;
+- `bifrost-vk-janitor-pricing-bare` alarms on six consecutive five-minute periods
+  of that metric, publishing to the same topic. Half an hour is longer than any
+  gateway sync and short enough that somebody is still in a position to act.
+
+`Errors` goes back to meaning exactly "the reconciler threw for its own reasons":
+an unreadable parameter, a refused gateway write, a membership failure. The only
+throw left in the pricing half is `config-unavailable`, a refused catalog read,
+which is an outage rather than an answer about the catalog.
+
+Rejected: **failing the run and filtering the alarm on the code.** A
+metric-filtered alarm needs a distinguishable metric either way, and once the
+line exists the throw adds only the ALARM-in-ALARM problem back. Rejected: **a
+rate over time.** The gap is steady, not bursty, and a rate sleeps through a
+steady trickle.
 
 ## The knobs
 

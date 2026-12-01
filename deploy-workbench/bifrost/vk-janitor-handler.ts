@@ -511,19 +511,31 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
  * The freshness summary: how many served names were bare, and whether this run
  * pulled a datasheet to fix them.
  *
- * Counts only, and the ids live in the failure message when there is one to
- * name — a run that is still bare has thrown by the time it gets here. A healthy
- * tick says nothing at all: this runs every five minutes, and a line per tick
- * would bury the run log.
+ * Counts and names, never a value and never a credential. This is the line the
+ * model-pricing alarm is built on (`bifrost-vk-janitor.ts`), so its shape is a
+ * contract: `event` is the literal the filter matches, and `bareAfter` is a
+ * top-level number it compares. A healthy run logs nothing here.
  */
 const logPricing = (deps: JanitorDeps, result: PricingRefreshResult): void => {
-  if (result.bareBefore === 0 && result.synced === 0) return;
+  // A healthy run says nothing beyond the `reconciler-run` line: this runs every
+  // five minutes. This half only pulls when something was bare, so `bareBefore`
+  // is the run's own trigger and any nonzero bare count is news: it means the
+  // catalog could not describe a served model at some point in this run. The
+  // line with `bareAfter > 0` is the one the alarm filters on.
+  if (result.bareBefore === 0 && result.bareAfter === 0) return;
   deps.log({
     event: "bifrost-pricing-refresh",
     outcome: "converged",
     bareBefore: result.bareBefore,
     bareAfter: result.bareAfter,
     synced: result.synced,
+    // Named so an operator can act without the gateway: the ids are what
+    // `/v1/models` shows, and the sources are the datasheet rows whose absence
+    // caused it. This line is also the metric-filter subject in
+    // `bifrost-vk-janitor.ts` -- `{ $.event = "bifrost-pricing-refresh" &&
+    // $.bareAfter > 0 }` -- so `bareAfter` must stay a top-level number.
+    ids: result.ids,
+    sources: result.sources,
   });
 };
 

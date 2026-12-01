@@ -1170,18 +1170,23 @@ name to be enriched would fail every tick for a state the deployment intends.
 fails the invocation (`pricing-sync-failed`): the deploy has just said this
 configuration is live, and a stale datasheet is wrong cost attribution. On the
 tick, a refused sync is reported (`synced: 0`) and the re-read decides, because a
-datasheet without the row yet is upstream lag rather than our breakage. A bare
-row that **survives** its sync fails the run (`pricing-bare-rows`) with the ids
-and the missing rows in the message: the gateway will keep serving that listing
-until somebody acts, and the alarm counts three in a row (decision 15 of
-[`bifrost-reconciler.md`](./bifrost-reconciler.md)).
+datasheet without the row yet is upstream lag rather than our breakage. A bare row
+that **survives** its sync is **also** reported, not thrown: the run converges and
+logs `bifrost-pricing-refresh` with `bareAfter` and the affected ids, and a metric
+filter on that line drives its own alarm
+(`bifrost-vk-janitor-pricing-bare`, thirty minutes of the same gap, decision 20 of
+[`bifrost-reconciler.md`](./bifrost-reconciler.md)). Throwing it was the earlier
+behaviour and it was wrong: a permanent gap in upstream's table would hold the
+reconciler's single `Errors` alarm in ALARM, and a real governance failure behind
+it would notify nobody.
 
 **Residual risk, and the parts only an engineer can check.**
 
 - **Upstream can drop or rename a row for a model that is already deployed.** No
-  deploy would notice; the tick would, within five minutes, and it fails loudly
-  naming the model. The fix is on their side, or a `pricing_overrides` entry, or
-  removing the model from the set — in that order of preference.
+  deploy would notice; the tick would, within five minutes, and it pages on its
+  own alarm after half an hour, naming the model. The fix is on their side, a
+  `datasheet_overrides` entry (or, at the next release, the committed metadata
+  file), or removing the model from the set — in that order of preference.
 - **The fetch carries no cache-buster.** `SyncFromURL` GETs the configured URL
   as-is, so a stale CDN edge can answer with the old body. The 2026-12-01
   investigation needed `?<something>` on the datasheet URL to see the Ergo row

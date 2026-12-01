@@ -698,13 +698,21 @@ describe("the janitor handler", () => {
 
     const result = await handler({ action: "reconcile", trigger: "schedule" });
 
-    assert.deepEqual(result.pricing, { bareBefore: 1, bareAfter: 0, synced: 1 });
+    assert.deepEqual(result.pricing, {
+      bareBefore: 1,
+      bareAfter: 0,
+      synced: 1,
+      ids: [],
+      sources: [],
+    });
     assert.deepEqual(logs.at(-2), {
       event: "bifrost-pricing-refresh",
       outcome: "converged",
       bareBefore: 1,
       bareAfter: 0,
       synced: 1,
+      ids: [],
+      sources: [],
     });
     assert.equal(result.summary.outcome, "converged");
     assert.equal(result.summary.pricing.synced, 1);
@@ -725,15 +733,20 @@ describe("the janitor handler", () => {
         "jeff@goodparty.org": { budgets: [{ max_limit: 250, reset_duration: "1M" }] },
       },
       configText: SERVED_ONE_MODEL,
-      // No catalog row and no datasheet to find one in: the freshness half
-      // throws after governance has written.
-      modelDetails: {},
+      // A refused catalog read: the freshness half still throws for that (it is
+      // an outage, not an answer), and it throws after governance has written.
+      configGateway: (base) => ({
+        ...base,
+        listModelDetails: async () => {
+          throw new Error("503");
+        },
+      }),
     });
 
     await assert.rejects(
       handler({ action: "reconcile", trigger: "schedule" }),
       (error: unknown) =>
-        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+        error instanceof JanitorFailure && error.code === "config-unavailable",
     );
 
     const governance = logs.filter(
@@ -748,7 +761,7 @@ describe("the janitor handler", () => {
       },
     ]);
     // And it comes before the failure line, which is the record of the throw.
-    assert.equal(logs.at(-1)?.reason, "pricing-bare-rows");
+    assert.equal(logs.at(-1)?.reason, "config-unavailable");
   });
 
   it("logs the config half before the freshness half can fail on a deploy", async () => {
@@ -761,13 +774,18 @@ describe("the janitor handler", () => {
       members: ["user-1"],
       configText: SERVED_ONE_MODEL_WITH_CLIENT,
       observedConfig: { client_config: { enable_logging: false } },
-      modelDetails: {},
+      configGateway: (base) => ({
+        ...base,
+        listModelDetails: async () => {
+          throw new Error("503");
+        },
+      }),
     });
 
     await assert.rejects(
       handler({ action: "reconcile", trigger: "deploy" }),
       (error: unknown) =>
-        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
+        error instanceof JanitorFailure && error.code === "config-unavailable",
     );
 
     assert.equal(configPuts.length, 1, "the config write happened before the throw");
@@ -783,10 +801,15 @@ describe("the janitor handler", () => {
         .map((entry) => entry.section ?? "summary"),
       ["summary", "client"],
     );
-    assert.equal(logs.at(-1)?.reason, "pricing-bare-rows");
+    assert.equal(logs.at(-1)?.reason, "config-unavailable");
   });
 
-  it("fails the tick when a bare model survives its sync, naming the id", async () => {
+  it("reports a bare model on the tick instead of failing the invocation", async () => {
+    // The behaviour change and its reason: a bare row is a gap in upstream's
+    // table, and throwing it held the janitor's single `Errors` alarm in ALARM,
+    // so a real governance failure behind it paged nobody. The run converges,
+    // the line carries `bareAfter` and the ids, and a metric filter on that line
+    // is the alarm (`bifrost-vk-janitor.test.ts`).
     const { handler, logs } = harness({
       keys: [],
       members: ["user-1"],
@@ -794,19 +817,29 @@ describe("the janitor handler", () => {
       modelDetails: {},
     });
 
-    await assert.rejects(
-      handler({ action: "reconcile", trigger: "schedule" }),
-      (error: unknown) =>
-        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
-    );
-    // The failure line names the code, and the thrown message names the id and
-    // the datasheet row — the two things somebody acting on it needs.
-    assert.deepEqual(logs.at(-1), {
-      event: "vk-janitor",
-      outcome: "failed",
-      reason: "pricing-bare-rows",
-      trigger: "schedule",
+    const result = await handler({ action: "reconcile", trigger: "schedule" });
+
+    assert.equal(result.summary.outcome, "converged");
+    assert.equal(result.pricing.bareAfter, 1);
+    assert.deepEqual(result.summary.pricing, {
+      outcome: "converged",
+      bareBefore: 1,
+      bareAfter: 1,
+      synced: 1,
     });
+    const line = logs.find((entry) => entry.event === "bifrost-pricing-refresh");
+    assert.deepEqual(line, {
+      event: "bifrost-pricing-refresh",
+      outcome: "converged",
+      bareBefore: 1,
+      bareAfter: 1,
+      synced: 1,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
+    // No `failed` line and no throw: `Errors` is not incremented, which is the
+    // whole point of the split.
+    assert.ok(!logs.some((entry) => entry.outcome === "failed"));
   });
 
   it("fails the invocation when the gateway refuses a config write", async () => {

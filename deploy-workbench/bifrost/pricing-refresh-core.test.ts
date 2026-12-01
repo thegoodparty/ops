@@ -268,7 +268,13 @@ describe("the refresh", () => {
       models: fireworksAndBedrock(),
     });
 
-    assert.deepEqual(result, { bareBefore: 0, bareAfter: 0, synced: 0 });
+    assert.deepEqual(result, {
+      bareBefore: 0,
+      bareAfter: 0,
+      synced: 0,
+      ids: [],
+      sources: [],
+    });
     assert.equal(syncs.length, 0);
     assert.equal(reads(), 5, "one read per listed name, and no write");
   });
@@ -297,7 +303,13 @@ describe("the refresh", () => {
       ],
     });
 
-    assert.deepEqual(result, { bareBefore: 1, bareAfter: 0, synced: 1 });
+    assert.deepEqual(result, {
+      bareBefore: 1,
+      bareAfter: 0,
+      synced: 1,
+      ids: [],
+      sources: [],
+    });
     assert.equal(call, 2, "one read to find it, one to prove the sync fixed it");
   });
 
@@ -322,30 +334,59 @@ describe("the refresh", () => {
       models: [{ provider: "bedrock", id: "m", source: "m" }],
     });
 
-    assert.deepEqual(result, { bareBefore: 1, bareAfter: 0, synced: 0 });
+    assert.deepEqual(result, {
+      bareBefore: 1,
+      bareAfter: 0,
+      synced: 0,
+      ids: [],
+      sources: [],
+    });
   });
 
-  it("fails the run when a bare row survives the sync, naming the ids", async () => {
-    // The loud case: the gateway keeps listing the model at a 128K window and
-    // $0, and nothing but a datasheet row fixes it.
+  it("reports a bare row that survives the sync, and does not throw", async () => {
+    // A row upstream has not published is not this function's failure: nothing
+    // here can make the datasheet carry it, and a thrown error on every tick
+    // would hold the janitor's single `Errors` alarm in ALARM, masking a real
+    // governance or revocation failure behind it. So the run converges, names
+    // the ids and the missing rows, and a metric filter on the line is what
+    // raises the alarm (`bifrost-vk-janitor.ts`).
     const { gateway, syncs } = harness({ rows: [] });
 
-    await assert.rejects(
-      refreshPricing({
-        gateway,
-        models: [
-          { provider: "bedrock", id: "global.amazon.ergo-1.0", source: "global.amazon.ergo-1.0" },
-        ],
-      }),
-      (error: unknown) => {
-        assert.ok(error instanceof JanitorFailure);
-        assert.equal(error.code, "pricing-bare-rows");
-        assert.match(error.message, /global\.amazon\.ergo-1\.0/);
-        assert.match(error.message, /a forced pricing sync/);
-        return true;
-      },
-    );
-    assert.equal(syncs.length, 1, "it tried before it gave up");
+    const result = await refreshPricing({
+      gateway,
+      models: [
+        { provider: "bedrock", id: "global.amazon.ergo-1.0", source: "global.amazon.ergo-1.0" },
+      ],
+    });
+
+    assert.deepEqual(result, {
+      bareBefore: 1,
+      bareAfter: 1,
+      synced: 1,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
+    assert.equal(syncs.length, 1, "it still tried the sync before reporting");
+  });
+
+  it("names every served id that inherits one missing row", async () => {
+    // The three Fireworks names over one datasheet row: the report has to name
+    // what `/v1/models` shows *and* the row whose absence caused it.
+    const { gateway } = harness({ rows: [] });
+
+    const result = await refreshPricing({
+      gateway,
+      models: fireworksAndBedrock(),
+    });
+
+    // The committed file serves two Bedrock ids and three Fireworks names over
+    // one row; with nothing in the catalog every one of them is bare, and the
+    // three Fireworks names share one source.
+    assert.equal(result.bareAfter, result.ids.length);
+    assert.ok(result.ids.includes("worker-default"));
+    assert.ok(result.ids.includes("coordinator-default"));
+    assert.ok(result.ids.includes("accounts/fireworks/models/deepseek-v4p1-flash-1017-us"));
+    assert.ok(result.sources.includes("accounts/fireworks/models/deepseek-v4p1-flash-1017-us"));
   });
 
   /**
@@ -365,20 +406,17 @@ describe("the refresh", () => {
       forcePricingSync: async () => {},
     };
 
-    await assert.rejects(
-      refreshPricing({
-        gateway,
-        models: [
-          {
-            provider: "bedrock",
-            id: "global.amazon.ergo-1.0",
-            source: "global.amazon.ergo-1.0",
-          },
-        ],
-      }),
-      (error: unknown) =>
-        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
-    );
+    const result = await refreshPricing({
+      gateway,
+      models: [
+        {
+          provider: "bedrock",
+          id: "global.amazon.ergo-1.0",
+          source: "global.amazon.ergo-1.0",
+        },
+      ],
+    });
+    assert.equal(result.bareAfter, 1, "a near miss is not the model's row");
   });
 
   it("finds the model's own row when it is not the first one returned", async () => {
@@ -411,7 +449,13 @@ describe("the refresh", () => {
       ],
     });
 
-    assert.deepEqual(result, { bareBefore: 0, bareAfter: 0, synced: 0 });
+    assert.deepEqual(result, {
+      bareBefore: 0,
+      bareAfter: 0,
+      synced: 0,
+      ids: [],
+      sources: [],
+    });
     assert.equal(calls, 1);
   });
 
@@ -423,20 +467,17 @@ describe("the refresh", () => {
       forcePricingSync: async () => {},
     };
 
-    await assert.rejects(
-      refreshPricing({
-        gateway,
-        models: [
-          {
-            provider: "bedrock",
-            id: "global.amazon.ergo-1.0",
-            source: "global.amazon.ergo-1.0",
-          },
-        ],
-      }),
-      (error: unknown) =>
-        error instanceof JanitorFailure && error.code === "pricing-bare-rows",
-    );
+    const result = await refreshPricing({
+      gateway,
+      models: [
+        {
+          provider: "bedrock",
+          id: "global.amazon.ergo-1.0",
+          source: "global.amazon.ergo-1.0",
+        },
+      ],
+    });
+    assert.equal(result.bareAfter, 1, "another provider's row is not this model's");
   });
 
   it("fails the run on a refused catalog read, which is an outage not an answer", async () => {

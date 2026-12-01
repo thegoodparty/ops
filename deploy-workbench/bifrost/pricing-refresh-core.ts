@@ -47,16 +47,27 @@
  * Ergo incident was in, and it is also what a dropped or renamed upstream row
  * looks like later.
  *
- * ## Report, then fail only on what survives
+ * ## Report, and never throw for the catalog's own state
  *
- * A sync the gateway refuses is not thrown here: it is reported (`synced: 0`)
- * and the re-read decides. The reason is the one this whole step exists for —
- * an upstream datasheet that has not published a row yet is lag, not our
- * breakage, and a tick that went red for it would be red for a fact nobody here
- * can change. What does fail the run is a bare row that survives the sync: the
- * gateway will keep listing a model at a 128K window and $0 until somebody acts,
- * so the run names the ids and the missing rows and lets the alarm count it
- * (decision 15 of `docs/bifrost-reconciler.md`).
+ * Neither a refused sync nor a row that is still bare is thrown. The reason is
+ * the one this whole step exists for — an upstream datasheet that has not
+ * published a row yet is lag, not our breakage, and a tick that went red for it
+ * would be red for a fact nobody here can change in the gateway's favour.
+ *
+ * It is also a masking bug, which is why this changed. A permanently missing
+ * upstream row used to throw on every tick, and the janitor's `Errors` alarm
+ * counts three consecutive failing runs: one model the datasheet does not
+ * describe would hold that alarm in ALARM forever, so a later governance or
+ * revocation failure -- the things that alarm is *for* -- would send no new
+ * notification. A persistent gap in someone else's table is its own alarm, not
+ * a thrown failure of the reconciler.
+ *
+ * So the run converges, reports `bareAfter` with every affected served id and
+ * the datasheet rows whose absence caused it, and a metric filter on the
+ * `bifrost-pricing-refresh` line raises a separate alarm
+ * (`bifrost-vk-janitor.ts`, "the model-pricing alarm"). The one thing that still
+ * throws is a refused catalog *read* (`config-unavailable`), because that is a
+ * gateway outage and not an answer about the catalog.
  *
  * Nothing here knows about AWS, `fetch` or a clock: the gateway is an interface,
  * so `pricing-refresh-core.test.ts` drives it with a fake.
@@ -118,6 +129,16 @@ export type PricingRefreshResult = {
   bareBefore: number;
   bareAfter: number;
   synced: number;
+  /**
+   * The served ids that are still bare after the sync, and the datasheet rows
+   * whose absence made them bare. Empty when the run is healthy.
+   *
+   * Here rather than only in a thrown message because the run now converges: the
+   * ids are what an operator reads in the log line, and the sources are what
+   * tells them whether to ask upstream for a row or to stop serving the model.
+   */
+  ids: string[];
+  sources: string[];
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -281,7 +302,7 @@ export const refreshPricing = async (args: {
 
   const before = bareModels(models, await read()).ids;
   if (before.length === 0) {
-    return { bareBefore: 0, bareAfter: 0, synced: 0 };
+    return { bareBefore: 0, bareAfter: 0, synced: 0, ids: [], sources: [] };
   }
 
   let synced = 0;
@@ -294,16 +315,17 @@ export const refreshPricing = async (args: {
   }
 
   const after = bareModels(models, await read());
-  if (after.ids.length > 0) {
-    // The one loud failure. The message names what a person would see and what
-    // is missing upstream, and it never carries a credential or a price.
-    throw new JanitorFailure(
-      "pricing-bare-rows",
-      `the catalog still has no entry for ${after.sources.join(", ")} after ${
-        synced === 1 ? "a forced pricing sync" : "a failed pricing sync"
-      }; /v1/models lists ${after.ids.join(", ")} bare (no context window, no price)`,
-    );
-  }
-
-  return { bareBefore: before.length, bareAfter: 0, synced };
+  // Reported, not thrown, and for the reason the header gives: a row upstream
+  // has not published is not a failure of this function, and throwing it would
+  // hold the janitor's `Errors` alarm in ALARM so that a real convergence
+  // failure behind it pages nobody. The ids and the missing rows travel in the
+  // result, the handler logs them, and a metric filter on that line is the
+  // alarm.
+  return {
+    bareBefore: before.length,
+    bareAfter: after.ids.length,
+    synced,
+    ids: after.ids,
+    sources: after.sources,
+  };
 };
