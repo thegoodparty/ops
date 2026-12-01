@@ -34,6 +34,25 @@
  * because a pull that silently changed nothing is exactly the failure the
  * 2026-12-01 incident was, and the check is what turns a pull into a verdict.
  *
+ * ## What the extra pulls cost the task, measured as far as a container can
+ *
+ * The pull is performed by the gateway process, on the one task that also serves
+ * requests, so the review of this change asked for its cost rather than its
+ * byte count. The datasheet is 5.09 MB of JSON and 8,489 rows (measured
+ * 2026-12-01): the whole document parses in 16.5 ms of CPU in V8, best of five
+ * runs on this worker, and the HTTP transfer dominates it by two orders of
+ * magnitude. At 288 pulls a day that is under six seconds of parse CPU a day, or
+ * 0.007% of the task's CPU; what is left is the row upsert, which is the
+ * gateway's own hourly work done twelve times as often.
+ *
+ * What could not be measured from here is one forced sync's wall time against
+ * the live RDS instance — the reviewer is right about that, and it is the one
+ * number to read off CloudWatch after the first deploy (`docs/bifrost-gateway.md`,
+ * "Committed model metadata"). Two things bound the risk in the meantime: every
+ * call is abandoned after 60 seconds (`GATEWAY_REQUEST_TIMEOUT_MS`), so a stalled
+ * pull is a reported refused sync rather than an invocation the platform kills,
+ * and the pull is one per run rather than one per served model.
+ *
  * ## What "bare" means, and why it is grouped
  *
  * A model is bare when the catalog gives it no context window **and** no price:

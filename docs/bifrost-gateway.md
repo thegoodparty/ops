@@ -1269,12 +1269,24 @@ question asked again on every run.
   back to the rows already in the database and still returns success, so
   "pricing synced successfully" means the catalog reloaded, not that the
   datasheet moved.
-- **A slow datasheet can cost the Lambda its run.** The fetch is bounded at 60s
-  inside the gateway and the janitor's timeout is 120s; a sync that runs long is
-  a failed invocation, not a partially applied one. Since the tick's pull became
-  unconditional this is a tick risk as well as a deploy risk: the pull is the
-  largest single thing a run does, and three slow runs in a row page
-  (`VK_JANITOR_ALARM_EVALUATION_PERIODS`).
+- **A slow datasheet can cost the Lambda its run, unless the client bounds it.**
+  The fetch is bounded at 60s inside the gateway, the janitor's own timeout is
+  120s, and every admin call the reconciler makes is abandoned at 60s
+  (`GATEWAY_REQUEST_TIMEOUT_MS`, `vk-janitor-handler.ts`), so a pull stalled
+  behind a busy gateway becomes a reported refused sync rather than an invocation
+  the platform kills.
+- **The pull costs the task that serves requests.** It runs in the gateway
+  process, so the tick's unconditional pull is gateway CPU. Measured on
+  2026-12-01: the datasheet is 5.09 MB and 8,489 rows, and it parses in 16.5 ms
+  of CPU (V8, best of five); 288 pulls a day is under six seconds of parse CPU a
+  day. The unmeasured part is one forced sync's wall time against the live
+  database, which is the gateway's own hourly upsert run twelve times as often.
+  After the first deploy, read the sync's duration off the gateway's task
+  metrics and its log lines. If it turns out to be a problem, the fix is to pull
+  on every Nth tick instead of every tick — a code change in
+  `runPricingRefresh` in `vk-janitor-handler.ts`, not a config knob — which
+  trades the five-minute bound on an upstream price correction for a longer one.
+  Nothing here has been measured against a live gateway.
 - **A commit that adds a model without an entry, and an upstream that has no row
   for it, now fails the tick rather than serving 128K / $0.** That is the
   intended direction, and it means the failure shows up as a red reconciler

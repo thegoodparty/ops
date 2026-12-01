@@ -954,17 +954,40 @@ export const createJanitorGateway = (args: {
  * `GatewayFailure` carrying only the status, so no error path can put a response
  * body into a log.
  */
+/**
+ * How long one admin call may take before it is abandoned.
+ *
+ * Sixty seconds is the gateway's own bound on the datasheet fetch it performs
+ * for `POST /api/pricing/force-sync` (`SyncFromURL`'s client timeout), so a
+ * client-side bound above it would only wait for something the gateway has
+ * already given up on; below it, this would abandon pulls the gateway would have
+ * completed. It also keeps a stalled call well inside the function's 120s
+ * timeout (`bifrost/vk-janitor-contract.ts`), so a hung pull cannot consume the
+ * budget the rest of the run needs.
+ */
+export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
+
 export const createConfigGateway = (args: {
   baseUrl: string;
   setupToken: string;
+  /** Overridable so a test can prove the abort without waiting a minute. */
+  requestTimeoutMs?: number;
 }): ConfigGateway & PricingRefreshGateway => {
   const base = args.baseUrl.replace(/\/+$/, "");
+  const timeoutMs = args.requestTimeoutMs ?? GATEWAY_REQUEST_TIMEOUT_MS;
 
   const call = async (
     method: "GET" | "PUT" | "POST",
     path: string,
     body?: Record<string, unknown>,
   ): Promise<{ status: number; json: unknown }> => {
+    // Every request here is bounded. The pricing sync is the one that matters:
+    // it makes the gateway fetch and parse a multi-megabyte datasheet, and
+    // without a client-side bound a pull stalled behind a saturated task would
+    // run until the Lambda's own timeout killed the invocation -- which counts
+    // as a failed run and, three in a row, pages as "the reconciler is not
+    // converging". With the bound it is a refused sync instead: reported, and
+    // retried on the next tick.
     const response = await fetch(`${base}${path}`, {
       method,
       headers: {
@@ -972,6 +995,7 @@ export const createConfigGateway = (args: {
         ...(body ? { "content-type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     let parsed: unknown;
