@@ -7,7 +7,7 @@ import {
   checkModelMetadataOverrides,
   formatModelMetadataProblems,
   METADATA_PRICING_FIELDS,
-  modelMetadataEntries,
+  modelMetadataDocument,
   modelMetadataParameterValue,
   reconcileModelMetadata,
   type DatasheetEntryView,
@@ -51,6 +51,16 @@ const document = (entries: Array<Record<string, unknown>>): string =>
     entries: entries.map((raw) => ({ reason: "test", ...raw })),
   });
 
+/** The same document with a `retired` list beside its entries. */
+const documentWithRetired = (
+  retired: Array<Record<string, unknown>>,
+  entries: Array<Record<string, unknown>> = [],
+): string =>
+  JSON.stringify({
+    entries: entries.map((raw) => ({ reason: "test", ...raw })),
+    retired: retired.map((raw) => ({ reason: "test", ...raw })),
+  });
+
 /** One valid document entry, so only the field under test varies. */
 const VALID_ENTRY = {
   provider: "bedrock",
@@ -69,6 +79,9 @@ const harness = (options: {
   readError?: boolean;
   writeError?: boolean;
   deleteError?: boolean;
+  listError?: boolean;
+  /** What `listOverrides` answers: the stored overrides across all targets. */
+  stored?: Array<{ id: string; provider: string; model: string; mode: string }>;
 }) => {
   const views = options.views ?? {};
   const written: Written[] = [];
@@ -91,6 +104,10 @@ const harness = (options: {
       deleted.push(id);
       return "deleted";
     },
+    listOverrides: async () => {
+      if (options.listError) throw new Error("503");
+      return options.stored ?? [];
+    },
   };
 
   return { gateway, written, deleted, reads };
@@ -103,10 +120,10 @@ describe("the committed document", () => {
     const text = fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8");
 
     assert.deepEqual(checkModelMetadataOverrides(text), []);
-    assert.deepEqual(modelMetadataEntries(text), []);
+    assert.deepEqual(modelMetadataDocument(text), { entries: [], retired: [] });
     // And the published parameter value is tiny, which is why a metadata
     // assertion per model fits without touching the gateway's own 4 KiB file.
-    assert.equal(modelMetadataParameterValue(text), '{"entries":[]}');
+    assert.equal(modelMetadataParameterValue(text), '{"entries":[],"retired":[]}');
   });
 
   it("refuses a field that is not part of the shape, at the path that caused it", () => {
@@ -205,6 +222,74 @@ describe("the committed document", () => {
     assert.match(problems[0].message, /must not contain/);
   });
 
+  it("refuses a target that is both asserted and retired", () => {
+    // One list says the gateway should serve these values, the other says the
+    // override should go. A document that says both has no answer, and the
+    // reconciler would delete and re-apply on alternate runs.
+    const problems = checkModelMetadataOverrides(
+      documentWithRetired([{ provider: "bedrock", model: "global.amazon.ergo-1.0", mode: "chat" }], [
+        { ...VALID_ENTRY },
+      ]),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), ["retired[0]"]);
+    assert.match(problems[0].message, /still asserts/);
+  });
+
+  it("requires a reason on a retired target, and refuses two for one target", () => {
+    const problems = checkModelMetadataOverrides(
+      JSON.stringify({
+        entries: [],
+        retired: [
+          { provider: "bedrock", model: "m", mode: "chat" },
+          { provider: "bedrock", model: "m", mode: "chat", reason: "again" },
+        ],
+      }),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "retired[0].reason",
+      "retired[1]",
+    ]);
+    assert.match(problems[1].message, /retires the same/);
+  });
+
+  it("refuses a retired target carrying a pricing patch", () => {
+    // Retiring is a deletion, not an assertion: a patch there would read as
+    // desired state and do nothing.
+    const problems = checkModelMetadataOverrides(
+      JSON.stringify({
+        entries: [],
+        retired: [
+          {
+            provider: "bedrock",
+            model: "m",
+            mode: "chat",
+            reason: "upstream published the row",
+            pricing_patch: { context_length: 1 },
+          },
+        ],
+      }),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "retired[0].pricing_patch",
+    ]);
+  });
+
+  it("publishes the retired list, because it is desired state", () => {
+    const published = modelMetadataParameterValue(
+      documentWithRetired([
+        { provider: "bedrock", model: "m", mode: "chat", reason: "for the reviewer" },
+      ]),
+    );
+
+    assert.deepEqual(JSON.parse(published).retired, [
+      { provider: "bedrock", model: "m", mode: "chat" },
+    ]);
+    assert.equal(published.includes("for the reviewer"), false);
+  });
+
   it("requires an explicit entries array, so a typo is not read as empty", () => {
     const problems = checkModelMetadataOverrides(JSON.stringify({ entriesx: [] }));
 
@@ -221,6 +306,7 @@ describe("the committed document", () => {
     assert.equal(published.includes("why this file exists"), false);
     assert.equal(published.includes("Bedrock model card"), false);
     assert.deepEqual(JSON.parse(published), {
+      retired: [],
       entries: [
         {
           provider: "bedrock",
@@ -246,7 +332,7 @@ describe("the reconcile", () => {
 
     const result = await reconcileModelMetadata({
       gateway,
-      entries: [entry()],
+      document: { entries: [entry()], retired: [] },
     });
 
     assert.deepEqual(written, [
@@ -310,7 +396,7 @@ describe("the reconcile", () => {
 
     const result = await reconcileModelMetadata({
       gateway,
-      entries: [entry()],
+      document: { entries: [entry()], retired: [] },
     });
 
     assert.deepEqual(deleted, ["override-1"]);
@@ -342,7 +428,7 @@ describe("the reconcile", () => {
 
     const result = await reconcileModelMetadata({
       gateway,
-      entries: [entry()],
+      document: { entries: [entry()], retired: [] },
     });
 
     assert.deepEqual(deleted, []);
@@ -381,7 +467,7 @@ describe("the reconcile", () => {
 
     const result = await reconcileModelMetadata({
       gateway,
-      entries: [entry()],
+      document: { entries: [entry()], retired: [] },
     });
 
     assert.deepEqual(written, []);
@@ -413,7 +499,7 @@ describe("the reconcile", () => {
 
     const result = await reconcileModelMetadata({
       gateway,
-      entries: [entry()],
+      document: { entries: [entry()], retired: [] },
     });
 
     assert.equal(written.length, 1);
@@ -449,7 +535,7 @@ describe("the reconcile", () => {
 
     const result = await reconcileModelMetadata({
       gateway,
-      entries: [entry()],
+      document: { entries: [entry()], retired: [] },
     });
 
     assert.deepEqual(deleted, [], "not ours to delete");
@@ -465,7 +551,7 @@ describe("the reconcile", () => {
     await assert.rejects(
       reconcileModelMetadata({
         gateway: harness({ readError: true }).gateway,
-        entries: [entry()],
+        document: { entries: [entry()], retired: [] },
       }),
       (error: unknown) =>
         error instanceof JanitorFailure && error.code === "metadata-unavailable",
@@ -474,7 +560,7 @@ describe("the reconcile", () => {
     await assert.rejects(
       reconcileModelMetadata({
         gateway: harness({ writeError: true }).gateway,
-        entries: [entry()],
+        document: { entries: [entry()], retired: [] },
       }),
       (error: unknown) =>
         error instanceof JanitorFailure &&
@@ -504,7 +590,7 @@ describe("the reconcile", () => {
             },
           },
         }).gateway,
-        entries: [entry()],
+        document: { entries: [entry()], retired: [] },
       }),
       (error: unknown) =>
         error instanceof JanitorFailure &&
@@ -536,7 +622,7 @@ describe("the reconcile", () => {
             },
           },
         }).gateway,
-        entries: [entry()],
+        document: { entries: [entry()], retired: [] },
       }),
       (error: unknown) =>
         error instanceof JanitorFailure && /no id/.test(error.message),
@@ -551,7 +637,10 @@ describe("the reconcile", () => {
     const { gateway, written } = harness({ views: {} });
 
     await assert.rejects(
-      reconcileModelMetadata({ gateway, entries: [entry({ is_custom: false })] }),
+      reconcileModelMetadata({
+        gateway,
+        document: { entries: [entry({ is_custom: false })], retired: [] },
+      }),
       (error: unknown) =>
         error instanceof JanitorFailure &&
         error.code === "metadata-override-failed" &&
@@ -560,10 +649,132 @@ describe("the reconcile", () => {
     assert.deepEqual(written, [], "nothing is stored for a patch that cannot apply");
   });
 
+  it("deletes what this deployment stored on a retired target, and reports it", async () => {
+    // The case a reviewer creates by acting on a drift report: removing the
+    // entry stops the assertion, and the `retired` list is what removes the
+    // override. One list call for the whole run, and the target is named.
+    const { gateway, deleted, written } = harness({
+      stored: [
+        {
+          id: "override-1",
+          provider: "bedrock",
+          model: "global.amazon.ergo-1.0",
+          mode: "chat",
+        },
+      ],
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: {
+        entries: [],
+        retired: [
+          { provider: "bedrock", model: "global.amazon.ergo-1.0", mode: "chat" },
+        ],
+      },
+    });
+
+    assert.deepEqual(deleted, ["override-1"]);
+    assert.deepEqual(written, []);
+    assert.deepEqual(result.removed, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        fields: [],
+        why: "retired",
+      },
+    ]);
+    assert.equal(result.unchanged, 0);
+  });
+
+  it("leaves an override alone when no retired target names it", async () => {
+    // The reason retirement is a declared act: the gateway records no owner, so
+    // an override on a target nobody named could be a person's hand-made edit.
+    // It is a leftover of ours only once a review says so.
+    const { gateway, deleted } = harness({
+      stored: [
+        { id: "somebodys", provider: "openai", model: "gpt-4o", mode: "chat" },
+      ],
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: {
+        entries: [],
+        retired: [
+          { provider: "bedrock", model: "global.amazon.ergo-1.0", mode: "chat" },
+        ],
+      },
+    });
+
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(result.removed, []);
+    assert.equal(result.unchanged, 1, "a retired target with nothing stored is the steady state");
+  });
+
+  it("makes no list call when nothing is retired", async () => {
+    // The list route is the only reason to read every stored override, and a
+    // document with an empty `retired` has no such question.
+    let listed = 0;
+    const { gateway } = harness({ views: {} });
+    const counted: ModelMetadataGateway = {
+      ...gateway,
+      listOverrides: async () => {
+        listed++;
+        return [];
+      },
+    };
+
+    await reconcileModelMetadata({
+      gateway: counted,
+      document: { entries: [entry()], retired: [] },
+    });
+
+    assert.equal(listed, 0);
+  });
+
+  it("fails loudly when the retired list cannot be read or a delete is refused", async () => {
+    const target = {
+      provider: "bedrock",
+      model: "global.amazon.ergo-1.0",
+      mode: "chat",
+    };
+    const document = {
+      entries: [],
+      retired: [target],
+    };
+
+    await assert.rejects(
+      reconcileModelMetadata({
+        gateway: harness({ listError: true }).gateway,
+        document,
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "metadata-unavailable",
+    );
+
+    await assert.rejects(
+      reconcileModelMetadata({
+        gateway: harness({
+          deleteError: true,
+          stored: [{ id: "override-1", ...target }],
+        }).gateway,
+        document,
+      }),
+      (error: unknown) =>
+        error instanceof JanitorFailure &&
+        error.code === "metadata-override-failed",
+    );
+  });
+
   it("does one read per entry and nothing when the document is empty", async () => {
     const { gateway, reads } = harness({ views: {} });
 
-    const result = await reconcileModelMetadata({ gateway, entries: [] });
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [], retired: [] },
+    });
 
     assert.deepEqual(reads, []);
     assert.deepEqual(result, {

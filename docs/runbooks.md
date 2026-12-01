@@ -140,8 +140,12 @@ gap, so a single tick — or a datasheet that is mid-publish — is not a page.
    to do here), the model leaves the workbench set (`bifrost/config.json`), or —
    while waiting — the reconciler asserts the values itself from
    `bifrost/model-metadata-overrides.json` with `is_custom: true`, which is the
-   supported way to serve a model the datasheet does not describe. The entry
-   retires itself once upstream carries the same values.
+   supported way to serve a model the datasheet does not describe.
+5. To remove an assertion, deleting its entry is not enough: the stored override
+   keeps applying. Move the target to the document's `retired` list
+   (`{ provider, model, mode, reason }`) in the same PR. The reconciler deletes
+   every stored override on a named target and logs `retired`; any other override
+   is left alone, on purpose.
 
 **Do not** silence this alarm to clear it. A bare model is a wrong price on every
 request on it, and the ids in the log line are the fix.

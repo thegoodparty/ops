@@ -512,13 +512,21 @@ reconciler applies itself.
   `GET /api/models/datasheet/entry?provider=&model=&mode=` per entry, then
   exactly one of: `PUT /api/models/datasheet/overrides` (apply), `DELETE
   /api/models/datasheet/overrides/{id}` (retire), or nothing.
-- **Retirement is upstream's job, not a review's.** Upstream carrying the row and
-  agreeing with every asserted field means the assertion has done its job: the
-  override is deleted, upstream is the source again, and the run logs
-  `upstream-adopted` naming the model so the entry can be dropped from the file
-  in the next review. Upstream carrying the row and disagreeing means ours stays
-  applied and the run logs `drift` with the field names. The reconciler never
-  edits the committed file.
+- **Upstream adoption is automatic; removing an override is declared.** Upstream
+  carrying the row and agreeing with every asserted field means the assertion has
+  done its job: the override is deleted, upstream is the source again, and the run
+  logs `upstream-adopted` naming the model so the entry can be dropped from the
+  file in the next review. Upstream carrying the row and disagreeing means ours
+  stays applied and the run logs `drift` with the field names.
+- **Deleting an entry does not delete its override, and the document says so with
+  a second list.** Nothing in the gateway records that an override was ours, so a
+  reconciler that deleted every override the file does not name would destroy a
+  person's hand-made edit on the same store. Removal is therefore a declared act:
+  the target goes in the `retired` array (`{ provider, model, mode, reason }`),
+  the reconciler makes one list call, deletes exactly the stored overrides on a
+  named target, and logs `retired`. A target may not be in both lists, and a
+  target stays in `retired` until a review removes it — a target with nothing left
+  to delete is simply `unchanged`. The reconciler never edits the committed file.
 - **The summary counts it as its own section.** `metadata.applied`,
   `metadata.removed`, `metadata.drift` and `metadata.unchanged` in the run
   summary, alongside `config.changed` and `pricing.bare`. `applied` and `removed`
@@ -1036,11 +1044,18 @@ metadata as well as key governance, and the lifecycle is the part that is new.
 - **Applied on both triggers.** A deploy is the moment a model enters the set; a
   tick is the moment upstream catches up. Bounding it at the deploy (decision 16's
   shape) would leave an assertion standing for the life of the image.
-- **Retirement is automatic, and only on agreement.** Upstream carrying the row
-  and matching every asserted field deletes the override, so a later upstream
-  correction lands by itself. Upstream carrying the row and disagreeing keeps
-  ours and reports drift, because the file is a deliberate assertion about a
-  model upstream gets wrong or has not corrected yet.
+- **Upstream adoption is automatic, and only on agreement.** Upstream carrying
+  the row and matching every asserted field deletes the override, so a later
+  upstream correction lands by itself. Upstream carrying the row and disagreeing
+  keeps ours and reports drift, because the file is a deliberate assertion about
+  a model upstream gets wrong or has not corrected yet.
+- **Removal is a declared act, because nothing records ownership.** Deleting an
+  entry stops the assertion and leaves the stored override applying, and the
+  gateway's override store has no owner field to tell a leftover of ours from a
+  person's edit. So the document has a `retired` list: naming a target there is
+  what authorises deleting the overrides on it. Inferred deletion ("everything the
+  file does not name") was rejected for exactly the reason it is tempting — it
+  would delete a hand-made override with no trace and no review.
 - **The reconciler never edits the file.** A drift report or an adopted entry is
   a review that changes the JSON. A robot rewriting a reviewed file would make
   the review meaningless, and the file is the only place a person can see what

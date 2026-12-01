@@ -93,7 +93,8 @@ import {
   type PricingRefreshResult,
 } from "./pricing-refresh-core";
 import {
-  modelMetadataEntries,
+  modelMetadataDocument,
+  ORPHAN_PAGE_SIZE,
   reconcileModelMetadata,
   type DatasheetEntryView,
   type ModelMetadataGateway,
@@ -547,7 +548,7 @@ const runModelMetadata = async (
   }
   const result = await reconcileModelMetadata({
     gateway: deps.createMetadataGateway(setupToken),
-    entries: modelMetadataEntries(text),
+    document: modelMetadataDocument(text),
   });
   // Logged where it runs, for the same reason the config half is: the next tick
   // reads its own writes, so a change reported only by the run summary would be
@@ -693,12 +694,13 @@ const logMetadata = (deps: JanitorDeps, result: ModelMetadataResult): void => {
     });
   }
   for (const entry of result.removed) {
-    // The line a person is waiting for: upstream carries the row and agrees, so
+    // Two removals read differently and both are news. `upstream-adopted` is the
+    // automatic end of an entry's life: upstream carries the row and agrees, so
     // the override is gone and the entry can be deleted from the committed file
-    // in a review.
+    // in a review. `retired` is a review's own act, confirmed here.
     deps.log({
       event: "bifrost-model-metadata",
-      outcome: "upstream-adopted",
+      outcome: entry.why ?? "upstream-adopted",
       provider: entry.provider,
       model: entry.model,
       mode: entry.mode,
@@ -1196,6 +1198,55 @@ export const createMetadataGateway = (args: {
       if (status === 404) return "absent";
       if (status !== 200) throw new GatewayFailure(status);
       return "deleted";
+    },
+
+    listOverrides: async () => {
+      // `GET /api/models/datasheet?overridden_only=true`, paged to the end. The
+      // route caps `limit` at 500, and it reports the total before paging, so
+      // the loop stops on a short page *or* on the count it has already read --
+      // a deleted row between two pages must not make this spin.
+      const overrides: Array<{
+        id: string;
+        provider: string;
+        model: string;
+        mode: string;
+      }> = [];
+      let offset = 0;
+      for (;;) {
+        const search = new URLSearchParams({
+          overridden_only: "true",
+          limit: String(ORPHAN_PAGE_SIZE),
+          offset: String(offset),
+        });
+        const { status, json: payload } = await call(
+          "GET",
+          `/api/models/datasheet?${search.toString()}`,
+        );
+        if (status !== 200) throw new GatewayFailure(status);
+        const body = record(payload);
+        const entries = Array.isArray(body.entries) ? body.entries : [];
+        for (const raw of entries) {
+          const entry = record(raw);
+          for (const value of Array.isArray(entry.overrides)
+            ? entry.overrides
+            : []) {
+            const row = record(value);
+            if (typeof row.id !== "string" || row.id === "") continue;
+            overrides.push({
+              id: row.id,
+              provider: typeof row.provider === "string" ? row.provider : "",
+              model: typeof row.model === "string" ? row.model : "",
+              mode: typeof row.mode === "string" ? row.mode : "",
+            });
+          }
+        }
+        offset += entries.length;
+        const total =
+          typeof body.total_count === "number" ? body.total_count : undefined;
+        if (entries.length === 0) break;
+        if (total !== undefined && offset >= total) break;
+      }
+      return overrides;
     },
   };
 };

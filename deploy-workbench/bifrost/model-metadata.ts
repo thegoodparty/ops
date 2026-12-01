@@ -57,6 +57,12 @@
  *   new-model case the whole mechanism exists for.
  * - **Our patch is already stored, byte for byte** → `unchanged`, no write.
  *
+ * Two things that look like retirement and are not: deleting an entry stops
+ * asserting the target, and *stops nothing else* — the override already stored
+ * stays applied, because the reconciler has no record that it wrote it. Removing
+ * what this deployment stored is the `retired` array's job, a declared act in a
+ * reviewable file, and it is why the document has a second list.
+ *
  * A failure to read or write throws a `JanitorFailure`, so the invocation fails
  * and step 6's alarm counts it. The reason is the reason this feature exists: a
  * model is wrong until the override lands, so a silently failed apply is the
@@ -110,11 +116,45 @@ const TOKEN_FIELDS: ReadonlySet<string> = new Set([
 /** Top-level keys that are documentation rather than desired state. */
 export const MODEL_METADATA_METADATA_FIELDS = ["$comment"] as const;
 
+/**
+ * The page size for the `retired` list's override sweep: the route's own maximum
+ * (`datasheetMaxLimit` in `handlers/providers.go`), so an ordinary deployment
+ * needs one request.
+ */
+export const ORPHAN_PAGE_SIZE = 500;
+
+/** The document as the reconciler reads it. */
+export type ModelMetadataDocument = {
+  entries: ModelMetadataEntry[];
+  retired: RetiredTarget[];
+};
+
 /** Per-entry keys that are documentation rather than desired state. */
 export const MODEL_METADATA_ENTRY_METADATA_FIELDS = ["reason"] as const;
 
 /** A problem with a document, at the path in the document that caused it. */
 export type ModelMetadataProblem = { path: string; message: string };
+
+/**
+ * One target to stop asserting **and** to delete from the gateway.
+ *
+ * A separate list rather than an absence, because the gateway's override store
+ * has no owner field: an override on a target the file does not name could be a
+ * leftover of ours or somebody's hand-made edit, and a reconciler that deleted
+ * every unclaimed override would destroy the second without a trace. Deleting an
+ * entry therefore only stops asserting; deleting a target from `entries` **and**
+ * naming it here is what removes the stored override.
+ *
+ * The target stays here until a review removes it: nothing on the gateway says
+ * the override was ours, so this list is the only record that it is safe to
+ * delete. A target with nothing stored is the steady state and costs one list
+ * call per run, not a write.
+ */
+export type RetiredTarget = {
+  provider: string;
+  model: string;
+  mode: string;
+};
 
 /** One asserted target: the fields the gateway is told to serve for it. */
 export type ModelMetadataEntry = {
@@ -147,10 +187,20 @@ const isNonEmptyString = (value: unknown): value is string =>
  * problem at once, and the runtime path reads a document a preview already
  * refused to publish if it were wrong.
  */
-export const modelMetadataEntries = (text: string): ModelMetadataEntry[] => {
+export const modelMetadataDocument = (text: string): ModelMetadataDocument => {
   const parsed = JSON.parse(text) as Record<string, unknown>;
-  const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
-  return entries.map((raw) => {
+  const retired = Array.isArray(parsed.retired)
+    ? parsed.retired.map((raw) => {
+        const target = raw as Record<string, unknown>;
+        return {
+          provider: target.provider as string,
+          model: target.model as string,
+          mode: target.mode as string,
+        };
+      })
+    : [];
+  const rawEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+  const entries = rawEntries.map((raw) => {
     const entry = raw as Record<string, unknown>;
     const patch: Record<string, number> = {};
     for (const [key, value] of Object.entries(
@@ -166,6 +216,7 @@ export const modelMetadataEntries = (text: string): ModelMetadataEntry[] => {
       pricing_patch: patch,
     };
   });
+  return { entries, retired };
 };
 
 /**
@@ -198,7 +249,7 @@ export const checkModelMetadataOverrides = (
 
   const problems: ModelMetadataProblem[] = [];
   for (const key of Object.keys(parsed)) {
-    if (key === "entries") continue;
+    if (key === "entries" || key === "retired") continue;
     if ((MODEL_METADATA_METADATA_FIELDS as readonly string[]).includes(key)) {
       continue;
     }
@@ -206,6 +257,7 @@ export const checkModelMetadataOverrides = (
       path: key,
       message: `is not a field of this document (${[
         "entries",
+        "retired",
         ...MODEL_METADATA_METADATA_FIELDS,
       ].join(", ")})`,
     });
@@ -221,6 +273,10 @@ export const checkModelMetadataOverrides = (
   }
 
   const seen = new Map<string, string>();
+  const retiredSeen = new Map<string, string>();
+
+  const targetKey = (provider: string, model: string, mode: string): string =>
+    `${provider.trim().toLowerCase()}|${model.trim()}|${mode.trim()}`;
 
   parsed.entries.forEach((raw, index) => {
     const path = `entries[${index}]`;
@@ -320,7 +376,7 @@ export const checkModelMetadataOverrides = (
     ) {
       // Case-insensitive on the provider, the way the gateway's own override
       // identity folds it; the model and mode are compared as written.
-      const target = `${raw.provider.trim().toLowerCase()}|${raw.model.trim()}|${raw.mode.trim()}`;
+      const target = targetKey(raw.provider, raw.model, raw.mode);
       const first = seen.get(target);
       if (first) {
         problems.push({
@@ -329,6 +385,83 @@ export const checkModelMetadataOverrides = (
         });
       } else {
         seen.set(target, path);
+      }
+    }
+  });
+
+  if (parsed.retired !== undefined && !Array.isArray(parsed.retired)) {
+    problems.push({
+      path: "retired",
+      message:
+        'must be an array of { provider, model, mode, reason }; omit it when there is nothing to retire',
+    });
+    return problems;
+  }
+
+  (parsed.retired as unknown[] | undefined)?.forEach((raw, index) => {
+    const path = `retired[${index}]`;
+    if (!isPlainObject(raw)) {
+      problems.push({ path, message: "must be a JSON object" });
+      return;
+    }
+    const allowed = ["provider", "model", "mode", "reason"];
+    for (const key of Object.keys(raw)) {
+      if (!allowed.includes(key)) {
+        problems.push({
+          path: `${path}.${key}`,
+          message: `is not a field of a retired target (${allowed.join(
+            ", ",
+          )}); an entry that retires carries no pricing patch`,
+        });
+      }
+    }
+    for (const field of ["provider", "model", "mode"] as const) {
+      const value = raw[field];
+      if (!isNonEmptyString(value)) {
+        problems.push({
+          path: `${path}.${field}`,
+          message: "must be a non-empty string",
+        });
+        continue;
+      }
+      if (value.includes("|")) {
+        problems.push({
+          path: `${path}.${field}`,
+          message: 'must not contain "|"',
+        });
+      }
+    }
+    if (!isNonEmptyString(raw.reason)) {
+      problems.push({
+        path: `${path}.reason`,
+        message:
+          "is required: one line on why this deployment's override is being removed, for the reviewer",
+      });
+    }
+    if (
+      isNonEmptyString(raw.provider) &&
+      isNonEmptyString(raw.model) &&
+      isNonEmptyString(raw.mode)
+    ) {
+      const target = targetKey(raw.provider, raw.model, raw.mode);
+      const first = retiredSeen.get(target);
+      if (first) {
+        problems.push({
+          path,
+          message: `retires the same (provider, model, mode) target as ${first}`,
+        });
+      } else {
+        retiredSeen.set(target, path);
+      }
+      // A target cannot be asserted and retired at once: one says the gateway
+      // should serve these values, the other says the override should go, and a
+      // document that says both has no answer.
+      const asserted = seen.get(target);
+      if (asserted) {
+        problems.push({
+          path,
+          message: `retires a target ${asserted} still asserts; remove it from one of the two lists`,
+        });
       }
     }
   });
@@ -353,19 +486,25 @@ export const formatModelMetadataProblems = (
  */
 export const modelMetadataParameterValue = (text: string): string => {
   const parsed = JSON.parse(text) as Record<string, unknown>;
-  const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
-  return JSON.stringify({
-    entries: entries.map((raw) => {
-      const entry = raw as Record<string, unknown>;
-      const out: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(entry)) {
-        if ((MODEL_METADATA_ENTRY_METADATA_FIELDS as readonly string[]).includes(key)) {
-          continue;
-        }
-        out[key] = value;
+  const strip = (raw: unknown): Record<string, unknown> => {
+    const source = isPlainObject(raw) ? raw : {};
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(source)) {
+      if ((MODEL_METADATA_ENTRY_METADATA_FIELDS as readonly string[]).includes(key)) {
+        continue;
       }
-      return out;
-    }),
+      out[key] = value;
+    }
+    return out;
+  };
+  const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+  const retired = Array.isArray(parsed.retired) ? parsed.retired : [];
+  // `retired` is desired state, not commentary: the reconciler reads it from
+  // this value, so it has to travel. Only the `reason` is dropped, exactly as an
+  // entry's is.
+  return JSON.stringify({
+    entries: entries.map(strip),
+    retired: retired.map(strip),
   });
 };
 
@@ -414,6 +553,17 @@ export type ModelMetadataGateway = {
     pricing_patch: Record<string, number>;
   }) => Promise<void>;
   deleteOverride: (id: string) => Promise<"deleted" | "absent">;
+  /**
+   * Every override the gateway holds, across every target.
+   *
+   * `GET /api/models/datasheet?overridden_only=true`, paged to the end by the
+   * adapter. Only the `retired` list needs it, so a run with nothing retired
+   * makes no such call. It is what lets retirement be a declared act: the
+   * per-entry read can only ever see a target the document still names.
+   */
+  listOverrides: () => Promise<
+    Array<{ id: string; provider: string; model: string; mode: string }>
+  >;
 };
 
 /** One target this run touched, and the field names that made it a change. */
@@ -422,6 +572,12 @@ export type MetadataChange = {
   model: string;
   mode: string;
   fields: string[];
+  /**
+   * Why an override was removed, for the log line: upstream now carries the
+   * values (`upstream-adopted`), or a review retired the target (`retired`).
+   * Only set on a `removed` change; the summary counts both the same way.
+   */
+  why?: "upstream-adopted" | "retired";
 };
 
 /**
@@ -482,8 +638,8 @@ const sameOverride = (
  * this document names its mode.
  */
 const isOurOverride = (
-  stored: Record<string, unknown>,
-  entry: ModelMetadataEntry,
+  stored: { provider?: unknown; model?: unknown; mode?: unknown },
+  entry: { provider: string; model: string; mode: string },
 ): boolean =>
   typeof stored.mode === "string" &&
   stored.mode === entry.mode &&
@@ -502,9 +658,10 @@ const isOurOverride = (
  */
 export const reconcileModelMetadata = async (args: {
   gateway: ModelMetadataGateway;
-  entries: readonly ModelMetadataEntry[];
+  document: ModelMetadataDocument;
 }): Promise<ModelMetadataResult> => {
-  const { gateway, entries } = args;
+  const { gateway } = args;
+  const { entries, retired } = args.document;
   const result: ModelMetadataResult = {
     outcome: "converged",
     applied: [],
@@ -539,7 +696,7 @@ export const reconcileModelMetadata = async (args: {
       // message about the catalog rather than about this file.
       throw new JanitorFailure(
         "metadata-override-failed",
-        `the datasheet has no row for ${name} and the entry does not set is_custom: true; set it, or drop the entry`,
+        `the datasheet has no row for ${name} and the entry does not set is_custom: true; set it, or move the target to the document's "retired" list so its override is removed`,
       );
     }
 
@@ -572,6 +729,7 @@ export const reconcileModelMetadata = async (args: {
           model: entry.model,
           mode: entry.mode,
           fields,
+          why: "upstream-adopted",
         });
       } else {
         // Upstream agrees and there is nothing of ours to delete: an entry that
@@ -627,5 +785,66 @@ export const reconcileModelMetadata = async (args: {
     });
   }
 
+  await retireTargets(gateway, retired, result);
   return result;
+};
+
+/**
+ * The `retired` list: delete what this deployment stored on each target.
+ *
+ * One list call for the whole run, and only when something is retired. A stored
+ * override is deleted when its target matches a retired entry exactly, which is
+ * the same identity `isOurOverride` uses for the adoption path, so an override
+ * on any other target — a person's hand-made edit, or a leftover nobody has
+ * declared yet — is left alone. A retired target with nothing stored is
+ * `unchanged`: that is the steady state once the deletion has landed, and it is
+ * why an entry stays in the list until a review removes it (nothing on the
+ * gateway records that the override was ours).
+ */
+const retireTargets = async (
+  gateway: ModelMetadataGateway,
+  retired: readonly RetiredTarget[],
+  result: ModelMetadataResult,
+): Promise<void> => {
+  if (retired.length === 0) return;
+
+  let stored: Array<{
+    id: string;
+    provider: string;
+    model: string;
+    mode: string;
+  }>;
+  try {
+    stored = await gateway.listOverrides();
+  } catch {
+    throw new JanitorFailure(
+      "metadata-unavailable",
+      "could not list the datasheet overrides to retire a target",
+    );
+  }
+
+  for (const target of retired) {
+    const matches = stored.filter((row) => isOurOverride(row, target));
+    if (matches.length === 0) {
+      result.unchanged++;
+      continue;
+    }
+    for (const row of matches) {
+      try {
+        await gateway.deleteOverride(row.id);
+      } catch {
+        throw new JanitorFailure(
+          "metadata-override-failed",
+          `could not retire the override for ${target.provider}/${target.model}`,
+        );
+      }
+    }
+    result.removed.push({
+      provider: target.provider,
+      model: target.model,
+      mode: target.mode,
+      fields: [],
+      why: "retired",
+    });
+  }
 };

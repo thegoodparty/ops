@@ -105,6 +105,13 @@ const harness = (options: {
   datasheetEntries?: Record<string, DatasheetEntryView | null>;
   /** Replaces the whole metadata gateway, for a test about its writes. */
   metadataGateway?: (base: ModelMetadataGateway) => ModelMetadataGateway;
+  /** What `listOverrides` answers, for a test about the `retired` list. */
+  storedOverrides?: Array<{
+    id: string;
+    provider: string;
+    model: string;
+    mode: string;
+  }>;
 }) => {
   const logs: Record<string, unknown>[] = [];
   const updates: Array<{ id: string; body: Record<string, unknown> }> = [];
@@ -167,6 +174,7 @@ const harness = (options: {
       overrideDeletes.push(id);
       return "deleted";
     },
+    listOverrides: async () => options.storedOverrides ?? [],
   };
 
   const deps: JanitorDeps = {
@@ -1057,6 +1065,73 @@ describe("the janitor handler", () => {
         error instanceof JanitorFailure &&
         error.code === "desired-state-unavailable" &&
         /model-metadata-overrides/.test(error.message),
+    );
+  });
+
+  it("retires a target the document names, and logs it as retired", async () => {
+    // The act a reviewer takes after acting on a drift report, end to end: the
+    // stored override is deleted, the summary counts it in `removed`, and the
+    // line says `retired` rather than `upstream-adopted` — two different
+    // reasons for the same count.
+    const { handler, overrideDeletes, logs } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL,
+      metadataText: JSON.stringify({
+        entries: [],
+        retired: [
+          {
+            provider: "bedrock",
+            model: "global.amazon.ergo-1.0",
+            mode: "chat",
+            reason: "upstream published the row",
+          },
+        ],
+      }),
+      storedOverrides: [
+        {
+          id: "override-1",
+          provider: "bedrock",
+          model: "global.amazon.ergo-1.0",
+          mode: "chat",
+        },
+        { id: "somebodys", provider: "openai", model: "gpt-4o", mode: "chat" },
+      ],
+      modelDetails: {
+        "bedrock/global.amazon.ergo-1.0": [
+          {
+            name: "global.amazon.ergo-1.0",
+            provider: "bedrock",
+            context_length: 868_928,
+            input_cost_per_token: 0.000001,
+          },
+        ],
+      },
+    });
+
+    const result = await handler({ action: "reconcile", trigger: "schedule" });
+
+    assert.deepEqual(overrideDeletes, ["override-1"], "only the named target");
+    assert.deepEqual(result.summary.metadata, {
+      outcome: "converged",
+      applied: 0,
+      removed: 1,
+      drift: 0,
+      unchanged: 0,
+    });
+    assert.deepEqual(
+      logs.filter(
+        (log) => log.event === "bifrost-model-metadata" && log.outcome === "retired",
+      ),
+      [
+        {
+          event: "bifrost-model-metadata",
+          outcome: "retired",
+          provider: "bedrock",
+          model: "global.amazon.ergo-1.0",
+          mode: "chat",
+        },
+      ],
     );
   });
 

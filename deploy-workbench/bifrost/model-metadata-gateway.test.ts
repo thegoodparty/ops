@@ -194,4 +194,73 @@ describe("the metadata gateway over real HTTP", () => {
     // (the gateway's own 60s datasheet-fetch bound) is the same for both.
     assert.equal(GATEWAY_REQUEST_TIMEOUT_MS, 60_000);
   });
+
+  it("lists every stored override, paged to the end", async () => {
+    // One logical call for the `retired` list, two requests because the route
+    // caps `limit` at 500 and reports the total before paging. The rows are what
+    // the retiring loop matches a target against, so the id and the three
+    // identifiers are the whole contract.
+    reset([
+      {
+        status: 200,
+        body: {
+          entries: [
+            {
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              overrides: [
+                {
+                  id: "override-1",
+                  provider: "bedrock",
+                  model: "global.amazon.ergo-1.0",
+                  mode: "chat",
+                },
+              ],
+            },
+          ],
+          total_count: 501,
+        },
+      },
+      {
+        status: 200,
+        body: {
+          entries: [
+            {
+              provider: "openai",
+              model: "gpt-4o",
+              mode: "chat",
+              overrides: [
+                { id: "override-2", provider: "openai", model: "gpt-4o", mode: "chat" },
+              ],
+            },
+          ],
+          total_count: 501,
+        },
+      },
+    ]);
+
+    const overrides = await gateway().listOverrides();
+
+    assert.deepEqual(overrides, [
+      {
+        id: "override-1",
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+      },
+      { id: "override-2", provider: "openai", model: "gpt-4o", mode: "chat" },
+    ]);
+    assert.equal(requests[0].url, "/api/models/datasheet?overridden_only=true&limit=500&offset=0");
+    assert.equal(requests[1].url, "/api/models/datasheet?overridden_only=true&limit=500&offset=1");
+  });
+
+  it("throws a status-only failure when the override list is refused", async () => {
+    reset([{ status: 503, body: { error: "config store unavailable" } }]);
+
+    await assert.rejects(
+      () => gateway().listOverrides(),
+      (error: unknown) => error instanceof GatewayFailure && error.status === 503,
+    );
+  });
 });

@@ -1222,9 +1222,15 @@ knows itself, from a committed file, and retires them when upstream carries them
   ours**, it deletes the override and logs `upstream-adopted`: upstream is the
   source again, and a later upstream correction lands on the next sync instead of
   fighting the file. If upstream carries the row and **disagrees**, ours stays
-  applied and the run logs `drift` naming the model and the fields. The
-  reconciler never edits the committed file, so acting on either means a review
-  that drops or corrects the entry.
+  applied and the run logs `drift` naming the model and the fields.
+- **Removing an override is a separate, declared act.** Deleting an entry stops
+  asserting it and nothing else: nothing in the gateway records that an override
+  was ours, so the stored row would keep applying. The document therefore has a
+  `retired` list — one `{ provider, model, mode, reason }` per target to remove —
+  and the reconciler deletes exactly the overrides on those targets, one list call
+  per run, logging `retired`. Nothing else is ever deleted, so a hand-made override
+  on a target the file never named survives. The reconciler never edits the
+  committed file.
 - **Why not `config.json`'s own `datasheet_overrides`.** Bifrost can take these
   from the gateway file at boot (`loadDatasheetOverridesFromFile`), and this
   deployment deliberately does not: the file is 3,689 bytes against a 4 KiB tier,
