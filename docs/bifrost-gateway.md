@@ -1166,7 +1166,17 @@ token, and reads the model set from `/bifrost/config`; it forces one sync, then
 reads `GET /api/models/details` for each served name and reports the counts as
 `pricing.bare` / `pricing.synced` in the run summary
 (`bifrost/pricing-refresh-core.ts`). A served model that is still bare after that
-pull fails the run, because a 128K window and $0 is worse than a red alarm.
+pull is **reported**, not thrown (below): a 128K window and $0 is a gap in
+upstream's table, and the alarm for it is the dedicated one.
+
+**The tick's half runs under one deadline.** The pull is abandoned after 60s and
+so is each catalog read, but a tick makes twelve of those calls — one sync, then
+one read per served model — and those bounds add up past the Lambda's 120s
+timeout, where the run is killed without a `failed` line and the kill counts
+toward the reconciler's `Errors` alarm. So the half takes one run-level deadline
+(`PRICING_REFRESH_BUDGET_MS`, 45s) and a gateway that cannot answer inside it is
+the named `config-unavailable` failure a refused read already is, inside the
+function's timeout.
 
 **Rung 3 does not apply a fix for a model upstream cannot describe.** That is
 the committed metadata, below.

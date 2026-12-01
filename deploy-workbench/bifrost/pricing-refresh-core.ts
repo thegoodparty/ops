@@ -48,10 +48,12 @@
  * What could not be measured from here is one forced sync's wall time against
  * the live RDS instance — the reviewer is right about that, and it is the one
  * number to read off CloudWatch after the first deploy (`docs/bifrost-gateway.md`,
- * "Committed model metadata"). Two things bound the risk in the meantime: every
- * call is abandoned after 60 seconds (`GATEWAY_REQUEST_TIMEOUT_MS`), so a stalled
- * pull is a reported refused sync rather than an invocation the platform kills,
- * and the pull is one per run rather than one per served model.
+ * "Committed model metadata"). Two things bound the risk in the meantime: the
+ * pull is one per run rather than one per served model, and the whole half runs
+ * under one deadline (`PRICING_REFRESH_BUDGET_MS`, on top of the 60s per-call
+ * bound `GATEWAY_REQUEST_TIMEOUT_MS`), so a slow gateway ends in a named
+ * `config-unavailable` failure rather than in an invocation the platform kills
+ * at 120s.
  *
  * ## What "bare" means, and why it is grouped
  *
@@ -107,6 +109,18 @@
  * this module passes `alreadySynced`, so a deploy fetches once and a tick
  * fetches once; two fetches in one run would be paying for the same bytes twice.
  *
+ * **One deadline for the half, not one per call.** The pull is bounded at 60s and
+ * so is each catalog read, but a tick makes twelve of those calls — one sync,
+ * then one `GET /api/models/details` per served model — and twelve bounds add up
+ * past the function's 120s timeout. The run then dies at the platform's kill,
+ * which counts toward the three-in-a-row `Errors` alarm with no `failed` line to
+ * read. So `refreshPricing` takes the run's `AbortSignal` for the half
+ * (`PRICING_REFRESH_BUDGET_MS` in `vk-janitor-handler.ts`), checks it before each
+ * read and hands it to every call, and a deadline that expires is the same
+ * `config-unavailable` a refused read is: the catalog did not answer, which is
+ * not a verdict about any model. A signal rather than a clock keeps this module
+ * free of time; the test arms one with `AbortSignal.timeout(50)`.
+ *
  * `reservedConcurrentExecutions: 1` on the function means two ticks cannot
  * overlap, so the tick path is one sync at a time by construction. A deploy's
  * invoke can collide with a tick, and the gateway offers nothing to skip on: at
@@ -156,8 +170,13 @@ export type PricingRefreshGateway = {
   listModelDetails: (
     provider: string,
     query: string,
+    /**
+     * The run's deadline, already aborting when the budget has run out. The
+     * adapter combines it with its own per-call bound, whichever comes first.
+     */
+    deadline?: AbortSignal,
   ) => Promise<Array<Record<string, unknown>>>;
-  forcePricingSync: () => Promise<void>;
+  forcePricingSync: (deadline?: AbortSignal) => Promise<void>;
 };
 
 /**
@@ -318,6 +337,24 @@ export const bareModels = (
 };
 
 /**
+ * A read the run could not complete, in the one code the contract gives a
+ * catalog outage.
+ *
+ * `outOfTime` only changes the sentence: an expired deadline and a refused call
+ * are both the catalog not answering, and the next tick asks again.
+ */
+const catalogUnavailable = (
+  model: ServedModel,
+  outOfTime: boolean,
+): JanitorFailure =>
+  new JanitorFailure(
+    "config-unavailable",
+    outOfTime
+      ? `the model catalog read ran out of the run's time budget (${model.provider}/${model.id})`
+      : `could not read the model catalog (${model.provider}/${model.id})`,
+  );
+
+/**
  * The sync, then the check.
  *
  * One forced sync per run, then one read, then the verdict. The order is the
@@ -345,19 +382,37 @@ export const refreshPricing = async (args: {
    * halves of one run report different catalog states.
    */
   alreadySynced?: boolean;
+  /**
+   * The deadline for this half, aborted by the caller.
+   *
+   * One bound for the run rather than one per call: `alreadySynced` is false on a
+   * tick, so the half makes one force-sync and then one catalog read per served
+   * model. Each of those is already bounded on its own (60s), and the sum of
+   * those bounds is past the function's 120s timeout — the run would be killed
+   * by the platform instead of naming what went wrong, and that kill counts
+   * toward the three-in-a-row `Errors` alarm. With this signal the same slowness
+   * is `config-unavailable`, the code a refused read already uses, because a
+   * catalog that did not answer is an outage rather than a verdict about a model.
+   *
+   * Omitted means unbounded here (the adapter's per-call bound still applies),
+   * which is what the fake gateways in `pricing-refresh-core.test.ts` use.
+   */
+  deadline?: AbortSignal;
 }): Promise<PricingRefreshResult> => {
-  const { gateway, models, alreadySynced = false } = args;
+  const { gateway, models, alreadySynced = false, deadline } = args;
 
   const read = async (): Promise<Array<Record<string, unknown>>> => {
     const rows: Array<Record<string, unknown>> = [];
     for (const model of models) {
+      // The next read would start with no budget left, and the adapter's per-call
+      // bound would let it spend another 60s: stop here instead.
+      if (deadline?.aborted) throw catalogUnavailable(model, true);
       try {
-        rows.push(...(await gateway.listModelDetails(model.provider, model.id)));
-      } catch {
-        throw new JanitorFailure(
-          "config-unavailable",
-          `could not read the model catalog (${model.provider}/${model.id})`,
+        rows.push(
+          ...(await gateway.listModelDetails(model.provider, model.id, deadline)),
         );
+      } catch {
+        throw catalogUnavailable(model, deadline?.aborted === true);
       }
     }
     return rows;
@@ -366,13 +421,15 @@ export const refreshPricing = async (args: {
   let synced = 0;
   try {
     if (!alreadySynced) {
-      await gateway.forcePricingSync();
+      await gateway.forcePricingSync(deadline);
       synced = 1;
     }
   } catch {
     // Reported, not thrown. See the header: a datasheet the gateway cannot
     // reach is not evidence that anything in this deployment is wrong, and the
-    // read below is what decides whether a served model is actually bare.
+    // read below is what decides whether a served model is actually bare. A
+    // pull abandoned by the deadline lands here too, and the read below then
+    // fails as out-of-time rather than reporting a verdict it never reached.
   }
 
   const rows = await read();

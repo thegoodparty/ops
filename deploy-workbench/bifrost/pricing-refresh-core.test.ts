@@ -27,8 +27,12 @@ import { JanitorFailure } from "./vk-janitor-core";
  *    and never an upstream correction to one that already looks right.
  * 4. A refused sync is reported, not thrown: an unreachable datasheet is not
  *    evidence that our metadata is wrong, and the read after it decides.
- * 5. A bare row that survives the pull fails the run and names the ids, because
- *    the gateway will keep serving a 128K / $0 listing until somebody acts.
+ * 5. A bare row that survives the pull is reported, not thrown, and names the
+ *    ids: the gateway will keep serving a 128K / $0 listing until somebody acts,
+ *    and the alarm for it is its own metric filter (decision 20).
+ * 6. The half runs under one deadline, so a slow gateway is the named
+ *    `config-unavailable` failure rather than an invocation the platform kills
+ *    at 120s once 1 + N calls of 60s each have added up.
  */
 
 /** A details row as `GET /api/models/details` returns one with metadata. */
@@ -304,7 +308,7 @@ describe("the refresh", () => {
     assert.equal(syncs.length, 0);
   });
 
-  it("reads the catalog after its own sync, and fails when the row is still missing", async () => {
+  it("reads the catalog after its own sync, and reports a row that is still missing", async () => {
     // The gateway's own sequence: the pull fetches a datasheet that has no row
     // for the model, and the one read after it finds nothing. That is the Ergo
     // incident with the sync in the right place and the row genuinely absent.
@@ -514,5 +518,121 @@ describe("the refresh", () => {
       (error: unknown) =>
         error instanceof JanitorFailure && error.code === "config-unavailable",
     );
+  });
+});
+
+describe("the run's deadline", () => {
+  it("hands one deadline to the sync and to every catalog read", async () => {
+    // One bound for the half, not one per call: the adapter combines it with its
+    // own 60s per-call bound, and the caller only has to know about this one.
+    const deadline = new AbortController().signal;
+    const seen: Array<AbortSignal | undefined> = [];
+    const gateway: PricingRefreshGateway = {
+      forcePricingSync: async (signal) => {
+        seen.push(signal);
+      },
+      listModelDetails: async (provider, query, signal) => {
+        seen.push(signal);
+        return [enriched(query, provider)];
+      },
+    };
+
+    await refreshPricing({
+      gateway,
+      models: [
+        { provider: "bedrock", id: "a", source: "a" },
+        { provider: "bedrock", id: "b", source: "b" },
+      ],
+      deadline,
+    });
+
+    assert.equal(seen.length, 3, "one sync and two reads");
+    for (const signal of seen) assert.equal(signal, deadline);
+  });
+
+  it("stops at the deadline instead of starting a read with no budget left", async () => {
+    // A read started at the deadline would spend the adapter's full 60s per-call
+    // bound, which is the platform kill this deadline exists to avoid.
+    let reads = 0;
+    const gateway: PricingRefreshGateway = {
+      forcePricingSync: async () => {},
+      listModelDetails: async (provider, query) => {
+        reads++;
+        return [enriched(query, provider)];
+      },
+    };
+
+    await assert.rejects(
+      refreshPricing({
+        gateway,
+        models: [
+          { provider: "bedrock", id: "a", source: "a" },
+          { provider: "bedrock", id: "b", source: "b" },
+        ],
+        deadline: AbortSignal.abort(),
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof JanitorFailure);
+        assert.equal(error.code, "config-unavailable");
+        assert.match(error.message, /time budget/);
+        return true;
+      },
+    );
+    assert.equal(reads, 0, "nothing was read after the deadline");
+  });
+
+  it("reports a read in flight as out of time rather than as a bare row", async () => {
+    // The dishonest alternative is a verdict it never reached: a read abandoned
+    // at the deadline says nothing about whether the model is bare.
+    const controller = new AbortController();
+    const gateway: PricingRefreshGateway = {
+      forcePricingSync: async () => {},
+      listModelDetails: (_provider, _query, deadline) =>
+        new Promise((_resolve, reject) => {
+          deadline?.addEventListener("abort", () =>
+            reject(new Error("the operation was aborted")),
+          );
+        }),
+    };
+
+    const started = Date.now();
+    const refresh = refreshPricing({
+      gateway,
+      models: [{ provider: "bedrock", id: "a", source: "a" }],
+      deadline: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 10);
+
+    await assert.rejects(refresh, (error: unknown) => {
+      assert.ok(error instanceof JanitorFailure);
+      assert.equal(error.code, "config-unavailable");
+      assert.match(error.message, /time budget/);
+      return true;
+    });
+    assert.ok(
+      Date.now() - started < 5_000,
+      "the deadline ended the read, not the test",
+    );
+  });
+
+  it("still reports a refused sync that a healthy deadline did not touch", async () => {
+    // The deadline changes nothing about decision 20's semantics: a sync the
+    // gateway refuses is `synced: 0` and the read after it decides.
+    const { gateway } = harness({ failSync: true, rows: [] });
+
+    const result = await refreshPricing({
+      gateway,
+      models: [
+        { provider: "bedrock", id: "global.amazon.ergo-1.0", source: "global.amazon.ergo-1.0" },
+      ],
+      deadline: AbortSignal.timeout(5_000),
+    });
+
+    assert.deepEqual(result, {
+      bareAfter: 1,
+      synced: 0,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
   });
 });

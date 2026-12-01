@@ -191,10 +191,10 @@ export type JanitorRun = {
   governance: ReconcileResult;
   config: ConfigConvergenceResult;
   /**
-   * The freshness half: the served models checked for bare catalog rows, and
-   * the forced sync when one was found. It runs on **both** triggers, unlike the
-   * config half — that is the point of it, since the row it is waiting for
-   * arrives between deploys.
+   * The freshness half: the served models checked for bare catalog rows, after
+   * the one forced sync every run makes. It runs on **both** triggers, unlike
+   * the config half — that is the point of it, since both an upstream
+   * correction and a row published after the last deploy arrive between deploys.
    */
   pricing: PricingRefreshResult;
   /**
@@ -449,14 +449,15 @@ const runConfigConvergence = async (
 
 /**
  * The freshness half: what the workbench set serves, whether the catalog can
- * describe it, and one forced sync when it cannot.
+ * describe it, and the one forced sync every run makes.
  *
  * **On both triggers, unlike the config half.** Decision 16 bounds *config
  * convergence* at one deploy, and a tick still has no business rewriting a
  * person's dashboard edit. This is the opposite kind of work: it converges the
- * gateway to something outside the repository (upstream's datasheet), it only
- * writes when a served model has no catalog row, and the window it closes is the
- * one a deploy cannot — a row that appears after the last apply.
+ * gateway to something outside the repository (upstream's datasheet), it forces
+ * a sync and then reads every served model on every run, and the window it
+ * closes is the one a deploy cannot — a price or a row that moves after the last
+ * apply.
  *
  * The model set is read from `/bifrost/config`, the same parameter the config
  * half reads on a deploy. On a tick that is one extra `GetParameter`, which is
@@ -482,6 +483,10 @@ const runPricingRefresh = async (
     models: servedModels(text),
     // A deploy's config half has just forced the same sync; a tick has not.
     alreadySynced,
+    // One deadline for the half rather than one per call: 1 + N calls each
+    // bounded at 60s add up past the function's timeout
+    // (`PRICING_REFRESH_BUDGET_MS`).
+    deadline: AbortSignal.timeout(PRICING_REFRESH_BUDGET_MS),
   });
   // Logged here rather than in `finishRun` because this is the only place that
   // knows whether a pull was attempted: `synced: 0` is both "the config half
@@ -969,6 +974,28 @@ export const createJanitorGateway = (args: {
  */
 export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
 
+/**
+ * How long the freshness half may spend on the gateway, from its first call.
+ *
+ * A per-call bound is not a bound on the run. A tick forces one sync and then
+ * reads one `GET /api/models/details` per served model (eleven in `config.json`),
+ * and each of those calls is abandoned after its own 60s. Twelve of those add up
+ * past the function's 120s timeout (`VK_JANITOR_TIMEOUT_SECONDS`), and a run that
+ * overruns is killed by the platform: no `failed` line to read, counted toward
+ * the three-in-a-row `Errors` alarm, indistinguishable from a crash. The deadline
+ * turns the same slowness into the named failure a refused read already gives
+ * (`config-unavailable`).
+ *
+ * Forty-five seconds leaves the metadata half, which runs just before this one on
+ * the same invocation, one full 60s call and fifteen seconds on top — 105s of the
+ * 120 for the two halves a tick runs. A deploy also runs the config half ahead of
+ * them, which has its own bound rather than this one. A healthy tick needs a
+ * handful of seconds for the pull plus eleven local searches, so this is slack,
+ * not a target; a run that cannot finish inside it is not converging, and the
+ * next tick asks again.
+ */
+export const PRICING_REFRESH_BUDGET_MS = 45_000;
+
 export const createConfigGateway = (args: {
   baseUrl: string;
   setupToken: string;
@@ -982,6 +1009,11 @@ export const createConfigGateway = (args: {
     method: "GET" | "PUT" | "POST",
     path: string,
     body?: Record<string, unknown>,
+    /**
+     * The caller's run-level deadline, when it has one. Two bounds apply,
+     * whichever comes first: this call's own `timeoutMs`, and the deadline.
+     */
+    deadline?: AbortSignal,
   ): Promise<{ status: number; json: unknown }> => {
     // Every request here is bounded. The pricing sync is the one that matters:
     // it makes the gateway fetch and parse a multi-megabyte datasheet, and
@@ -997,7 +1029,13 @@ export const createConfigGateway = (args: {
         ...(body ? { "content-type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      // Every call is bounded, and the freshness half adds a second bound on top:
+      // the run's deadline (`PRICING_REFRESH_BUDGET_MS`), so a read that starts
+      // with little budget left is abandoned with it instead of spending another
+      // 60s the invocation does not have.
+      signal: deadline
+        ? AbortSignal.any([AbortSignal.timeout(timeoutMs), deadline])
+        : AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     let parsed: unknown;
@@ -1072,16 +1110,21 @@ export const createConfigGateway = (args: {
       if (status !== 200) throw new GatewayFailure(status);
     },
 
-    forcePricingSync: async () => {
+    forcePricingSync: async (deadline?: AbortSignal) => {
       // `POST`, and a body the endpoint does not read: `forceSyncPricing` at the
       // pinned tag takes no input and answers `{"status":"success","message":
       // "pricing synced successfully"}`. Only the status is read, so a change to
       // that body cannot break the loop.
-      const { status } = await call("POST", "/api/pricing/force-sync");
+      const { status } = await call(
+        "POST",
+        "/api/pricing/force-sync",
+        undefined,
+        deadline,
+      );
       if (status !== 200) throw new GatewayFailure(status);
     },
 
-    listModelDetails: async (provider, query) => {
+    listModelDetails: async (provider, query, deadline?: AbortSignal) => {
       // `GET /api/models/details` takes `provider`, a `query` it matches
       // fuzzily, and a `limit` that defaults to 20. The query is the model's own
       // id, so the row this asks for is the first exact match; the caller filters
@@ -1091,6 +1134,8 @@ export const createConfigGateway = (args: {
       const { status, json: payload } = await call(
         "GET",
         `/api/models/details?${search.toString()}`,
+        undefined,
+        deadline,
       );
       if (status !== 200) throw new GatewayFailure(status);
       const models = record(payload).models;
