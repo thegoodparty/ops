@@ -226,11 +226,12 @@ rather than trusting what is there.
 **Why two parameters and not one.** The SSM `String` standard tier holds 4 KiB
 (AWS's `PutParameter` documentation: standard parameters have a content size
 limit of 4 KB and no charge; advanced parameters hold 8 KB and incur a charge).
-`deploy-workbench/bifrost/config.json` is already 3,689 bytes on its own, which
-leaves 407 bytes under that ceiling, and `ecs.ts:590-593` records that going past
-4 KiB means `tier: "Advanced"`. So the two governance documents cannot share a
-ceiling with anything else. Split, the 839-byte template has room to grow and the
-overrides document has the other ~3 KiB:
+`deploy-workbench/bifrost/config.json` is already 3,689 bytes on its own, 407
+bytes short of the standard tier's 4 KiB, and `ecs.ts:590-593` records that
+going past 4 KiB means `tier: "Advanced"`. So the two governance documents
+cannot share a ceiling with anything else. Split, the
+839-byte template has room to grow and the overrides document has the other
+~3 KiB:
 
 - a budget-only override is about 105 bytes as written above, so roughly 25 with
   realistic key lengths and the surrounding JSON syntax;
@@ -773,9 +774,9 @@ encoded name and a lookup table, which is a map with extra steps and a worse
 audit story.
 
 Rejected: **one parameter for both documents.** `config.json` is already 3,689
-bytes against a 4 KiB standard ceiling, 407 bytes short of it, and `ecs.ts:590-593`
-already warns about it; a combined governance document would grow into the same
-wall, and the two
+bytes against a 4 KiB standard ceiling, with 407 bytes of headroom, and
+`ecs.ts:590-593` already warns about it; a combined governance document would
+grow into the same wall, and the two
 documents have different lifetimes anyway (the template changes when the fleet's
 shape does, the overrides when a person does).
 
@@ -1038,14 +1039,14 @@ Notes that belong with the table:
   changes: the function becomes a convergence loop rather than a revocation
   sweep, so it needs the desired state it is converging to. The edits belong to
   step 3, in the same PR as the grant.
-- **`config.json` is 3,689 bytes, 407 bytes under the 4 KiB ceiling, and the
-  comments were the undercount.** `ecs.ts:573` said "~3 KB today" and `ecs.ts:590`
-  said "about 2.5 KB today", while
-  `deploy-workbench/bifrost/README.md:177` said the same. The file is 3,689
-  bytes. Neither figure changed a decision, and both have since been corrected
-  (`ecs.ts:736-737`, `README.md:314`) in the same housekeeping step that touched
-  the digest's comment block, because a stale size in a comment about a size
-  ceiling is how the ceiling gets crossed without anyone noticing.
+- **`config.json` is 3,689 bytes, and it was 3,794 when this plan was written.**
+  `ecs.ts:573` said "~3 KB today" and `ecs.ts:590` said "about 2.5 KB today",
+  while `deploy-workbench/bifrost/README.md:177` said the same. Both comments
+  were corrected to the measured 3,689 in this work, and
+  `deploy-workbench/ecs.test.ts` pins the figure and the 407 bytes of headroom,
+  so the correction cannot drift back. The underlying point is unchanged: a
+  stale size in a comment about a size ceiling is how the ceiling gets crossed
+  without anyone noticing.
 
 ## What this is not
 
@@ -1220,7 +1221,7 @@ In this repository:
 | `providers` is a mixed section: `keys[].value` is a reference, `keys[].aliases` and the rest are plain config | `deploy-workbench/bifrost/config.json`; `deploy-workbench/bifrost/config.test.ts`, "references every credential by a name the deployment actually provides" |
 | A config change rolls the task, and why that seam was added | commit `75d30ae`; `deploy-workbench/ecs.test.ts`, the `BIFROST_CONFIG_VERSION` assertions |
 | The parameter is a `String`, standard tier, 4 KiB | `deploy-workbench/ecs.ts:590-593`; `:1074-1085` |
-| `config.json` is 3,689 bytes, 407 bytes under the 4 KiB standard tier, and its `governance` block holds only `auth_config` | `deploy-workbench/bifrost/config.json` (`wc -c`) |
+| `config.json` is 3,689 bytes and its `governance` block holds only `auth_config` | `deploy-workbench/bifrost/config.json` (`wc -c`, measured 2026-12-01) |
 | The template is 704 bytes (839 today, since decision 18) and stored as `/bifrost/vk-mint-template` | `deploy-workbench/bifrost/vk-mint-template.json`; `deploy-workbench/bifrost-vk-mint.ts:100`, `:383-392` |
 | The mint reads the template with `ssm:GetParameter` | `deploy-workbench/bifrost/vk-mint-handler.ts:394-399`; the grant at `bifrost-vk-mint.ts:236-239` |
 | The janitor's interval, timeout, concurrency and its schedule | `deploy-workbench/bifrost-vk-janitor.ts:99`, `:107`, `:120`, `:389-421` |

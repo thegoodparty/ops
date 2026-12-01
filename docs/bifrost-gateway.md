@@ -1150,9 +1150,9 @@ and reads the model set from `/bifrost/config`; it now also reads
 window and no price, forces one sync, re-reads, and reports the counts as
 `pricing.bareBefore` / `pricing.bareAfter` in the run summary
 (`bifrost/pricing-refresh-core.ts`). It does **not** force a sync on every tick:
-288 datasheet pulls a day (the datasheet is 5.1 MB, measured 2026-12-01) is not
-a price worth paying for a check that costs one small read per model, so the pull
-is conditional on the bare check.
+288 datasheet pulls a day (the datasheet is 5.1 MB) is not a price
+worth paying for a check that costs one small read per model, so the pull is
+conditional on the bare check.
 
 Names that inherit their metadata are one group. `config.json` serves three
 Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two
