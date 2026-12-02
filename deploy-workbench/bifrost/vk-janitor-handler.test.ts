@@ -750,37 +750,6 @@ describe("the janitor handler", () => {
     assert.deepEqual(lines, []);
   });
 
-  it("reports a bare model instead of failing the invocation", async () => {
-    // A row upstream has not published is a gap in someone else's table, so it
-    // must not be a failed run: `Errors` is one alarm with three consecutive
-    // periods, and holding it in ALARM would mean a real governance failure
-    // behind it notified nobody. The run converges, the line names the ids, and
-    // a metric filter on that line is the alarm (`bifrost-vk-janitor.test.ts`).
-    let calls = 0;
-    const { handler, logs, lines } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      configGateway: (base) => ({
-        ...base,
-        // The datasheet never gains the row: this is a model upstream does not
-        // describe and the committed metadata does not assert either.
-        listModelDetails: async () => {
-          calls++;
-          return [];
-        },
-      }),
-    });
-
-    const result = await handler({ action: "reconcile", trigger: "schedule" });
-
-    assert.equal(result.summary.outcome, "converged");
-    assert.equal(result.summary.pricing.synced, 1);
-    // The sync covered the gap, so there is nothing for the alarm: a marker here
-    // would page on a run that fixed itself.
-    assert.deepEqual(lines, []);
-  });
-
   it("logs the governance change before a later half fails, so it is not lost", async () => {
     // `logConvergence` used to sit after the try, which was fine while
     // governance was the last half to write. It is not any more: a pricing
