@@ -234,10 +234,12 @@ back, because the byte pressure it answered is gone.
 The budget is the reason this section exists. `config.json` sat at 4,085 bytes
 against the standard tier's 4 KiB, 11 bytes of headroom, and every addition was
 a negotiation with that number. With the three descriptions out, `wc -c
-deploy-workbench/bifrost/config.json` reports **3,608 bytes**, which is **488
-bytes** of headroom. That buys room, not an absence of limits: the ceiling is
-still 4 KiB, and the next governance block or provider that wants more than 488
-bytes needs `tier: "Advanced"` (8 KiB, charged) or another pass like this one.
+deploy-workbench/bifrost/config.json` reported **3,608 bytes**, and it is **3,689
+bytes** today after the 2026-12-01 model swaps and the `framework.pricing` block,
+which is **407 bytes** of headroom under the 4 KiB ceiling. That buys room, not an
+absence of limits: the ceiling is still 4 KiB, and the next governance block or
+provider that wants more than 407 bytes needs `tier: "Advanced"` (8 KiB, charged)
+or another pass like this one.
 `deploy-workbench/ecs.test.ts` pins the headroom, so the comment numbers and the
 file move together.
 
@@ -277,40 +279,24 @@ file move together.
   `worker-default` and `coordinator-default`, because the row all three inherit
   is the missing one. Only a live `/v1/models` check can see that, and the clean
   fix is a datasheet row for the router id on their side; then the alias can go.
-  What changed on 2026-12-01 is *when* something looks and *what* can be
-  asserted. The gateway syncs at boot, on every `deploy-workbench` apply, and on
-  every five-minute janitor tick (the tick's pull is unconditional, so an
-  upstream correction to a row that already exists lands within five minutes too;
-  only the gateway's own interval, an hour at its floor, is slower and only
-  matters if the janitor is off). The tick reads `GET /api/models/details` per
-  served name, groups the three Fireworks names by their shared row, and fails the
-  run naming the ids when the group is still bare after that pull, so a dropped
-  row is a red reconciler within five minutes rather than a silent 128K / $0.
-  And the row can now be asserted: an entry in
-  `deploy-workbench/bifrost/model-metadata-overrides.json` with
-  `is_custom: true` gives the datasheet-less model a real window, output cap and
-  price, and the reconciler retires the entry once upstream carries the same
-  values ([`bifrost-reconciler.md`](./bifrost-reconciler.md), "Committed model
-  metadata"). Three aliases over one missing row still need one assertion on the
-  row they inherit, which is the alias target and not the alias name.
-- **Overrides used to patch cost only, and do not any more.** At `v2.4.0` the
-  pricing override tables patched cost alone (`patchPricing`). At `v2.7.0` a
-  datasheet entry override is an RFC 7386 merge over the whole synced row
-  (`framework/modelcatalog/datasheet/entryoverrides.go`), so `context_length`,
-  `max_input_tokens`, `max_output_tokens` and the cost fields are all assertable,
-  and `is_custom` synthesizes a row the datasheet does not carry. What is still
-  missing is a *config.json-only* way to do it: the block exists
-  (`datasheet_overrides`), and this deployment deliberately does not use it (the
-  gateway file is 3,689 bytes against a 4,096-byte tier, and a file entry cannot
-  express "retire this once upstream agrees"). That is why the metadata lives in
-  its own file and its own SSM parameter, applied by the reconciler.
-- **A tag bump was the fix, and the Fireworks adapter was not what moved.**
-  `transports/v2.7.0` changes the Fireworks provider only by a `disable_store`
-  flag and enrichment still uses `GetPricingEntryForModel`; what the jump to the
-  2.6/2.7 line adds is the override mechanism above, which is why
-  `deploy-workbench/bifrost-image.ts` now pins it. Upstream #8914 and #9201 (open,
-  unmerged) are about the live-response path of OpenAI-compatible providers,
-  which Fireworks does not use.
+  What changed on 2026-12-01 is *when* something looks: the gateway now syncs at
+  boot, on every `deploy-workbench` apply, within one five-minute janitor tick of
+  a served model going bare, and at most hourly otherwise
+  ([`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and pricing
+  freshness"). The tick reads `GET /api/models/details` per served name, groups
+  the three Fireworks names by their shared row, and reports the ids when the
+  group is still bare after a forced sync — so a dropped row is a red alarm
+  within five minutes rather than a silent 128K / $0. The run converges and its
+  `bifrost-pricing-bare` marker line is what the alarm counts, because a gap in
+  someone else's table is not this reconciler throwing. It still cannot fix it:
+  nothing here can make upstream publish a row.
+- **Overrides patch cost only** (`patchPricing`, `datasheet/overrides.go:471`).
+  There is still no config key for context or output limits.
+- **A tag bump would not help.** `transports/v2.4.0` changes the Fireworks
+  provider only by a `disable_store` flag, and enrichment still uses
+  `GetPricingEntryForModel`. Upstream #8914 and #9201 (open, unmerged) are about
+  the live-response path of OpenAI-compatible providers, which Fireworks does not
+  use.
 - **Billing is not reconciled.** The price is Fireworks' published rate through
   Bifrost's catalog, not an invoice, so `bifrost-gateway.md` item 16 is still
   owed.

@@ -22,6 +22,7 @@ import {
   SETUP_TOKEN_SECRET_NAME,
   VK_READER_ROLE_ARN,
 } from "./bifrost-vk-mint";
+import { VK_JANITOR_PRICING_BARE_MARKER } from "./bifrost/vk-janitor-contract";
 import {
   VK_JANITOR_ALARM_DESCRIPTION,
   VK_JANITOR_ALARM_EVALUATION_PERIODS,
@@ -601,26 +602,39 @@ describe("the three-consecutive-failure alarm (step 6)", () => {
     assert.match(pricingCore, /"config-unavailable"/);
   });
 
-  it("derives a model-pricing metric from the run's own log line", () => {
-    // A metric filter rather than a second throw: the handler already logs the
+  it("derives a model-pricing metric from the run's own marker line", () => {
+    // A metric filter rather than a second throw: the handler already reports the
     // verdict, and CloudWatch can count it without the invocation failing.
     assert.match(SOURCE, /new aws\.cloudwatch\.LogMetricFilter\(/);
     assert.match(SOURCE, /pattern:\s*VK_JANITOR_PRICING_FILTER_PATTERN/);
     assert.match(SOURCE, /logGroupName:\s*logGroup\.name/);
     assert.match(SOURCE, /defaultValue:\s*"0"/);
     assert.match(SOURCE, /value:\s*"1"/);
-    // The pattern is a contract with the handler's line: a literal event name
-    // and a numeric `bareAfter`, so `> 0` compares numerically.
-    assert.equal(
-      VK_JANITOR_PRICING_FILTER_PATTERN,
-      '{ $.event = "bifrost-pricing-refresh" && $.bareAfter > 0 }',
+    // The pattern is a quoted phrase around the handler's marker token, and the
+    // quotes are load-bearing: an unquoted hyphenated term is three terms to
+    // CloudWatch and matches nothing. The previous shape was a JSON filter
+    // (`{ $.event = ... && $.bareAfter > 0 }`) and this file should not tell the
+    // alarm what happens when CloudWatch looks for that document in a line the
+    // runtime prefixed with `\t<timestamp>\t<request id>\t<level>\t`. A phrase
+    // filter does not ask the question: it tokenises the whole line, and
+    // `test-metric-filter` proves this phrase selects the marker and not the
+    // run-summary line (docs/bifrost-reconciler.md, decision 20).
+    assert.equal(VK_JANITOR_PRICING_FILTER_PATTERN, `"${VK_JANITOR_PRICING_BARE_MARKER}"`);
+    assert.equal(VK_JANITOR_PRICING_BARE_MARKER, "bifrost-pricing-bare");
+    assert.ok(
+      !VK_JANITOR_PRICING_FILTER_PATTERN.includes("$"),
+      "a phrase filter, not a JSON one",
     );
     const handler = fs.readFileSync(
       path.resolve(__dirname, "bifrost/vk-janitor-handler.ts"),
       "utf8",
     );
+    // The summary line the alarm used to filter on stays, with its counts, for a
+    // reader; the marker is written from the same name the pattern is built from.
     assert.match(handler, /event:\s*"bifrost-pricing-refresh"/);
     assert.match(handler, /bareAfter:\s*result\.bareAfter/);
+    assert.match(handler, /\$\{VK_JANITOR_PRICING_BARE_MARKER\}/);
+    assert.match(handler, /if \(result\.bareAfter === 0\) return result;/);
   });
 
   it("names the pricing metric in its own namespace and alarms on six runs", () => {

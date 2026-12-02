@@ -22,17 +22,16 @@ import { JanitorFailure } from "./vk-janitor-core";
  *    gp-pi renders as 128K / $0.
  * 2. The three Fireworks rows that share one datasheet row are **one group**, so
  *    the two role aliases — bare by design — do not report as a fault forever.
- * 3. Every run pulls the datasheet exactly once (and not at all when the caller
- *    already did), because a conditional pull could only ever find a missing row
- *    and never an upstream correction to one that already looks right.
- * 4. A refused sync is reported, not thrown: an unreachable datasheet is not
- *    evidence that our metadata is wrong, and the read after it decides.
- * 5. A bare row that survives the pull is reported, not thrown, and names the
- *    ids: the gateway will keep serving a 128K / $0 listing until somebody acts,
- *    and the alarm for it is its own metric filter (decision 20).
- * 6. The half runs under one deadline, so a slow gateway is the named
- *    `config-unavailable` failure rather than an invocation the platform kills
- *    at 120s once 1 + N calls of 60s each have added up.
+ * 3. A healthy run pulls nothing: the check is reads, and 288 datasheet
+ *    downloads a day is the thing the conditional exists to avoid.
+ * 4. A refused sync is reported, not thrown: a datasheet without the row yet is
+ *    upstream lag, and the re-read is what decides.
+ * 5. A bare row that survives the sync is reported with the ids and the missing
+ *    rows, not thrown: the run converges, and its `bifrost-pricing-bare` marker
+ *    line is what the alarm counts. Throwing it was the shape the review
+ *    rejected — a permanent gap in upstream's table would hold the reconciler's
+ *    single `Errors` alarm in ALARM and a real failure behind it would tell
+ *    nobody.
  */
 
 /** A details row as `GET /api/models/details` returns one with metadata. */

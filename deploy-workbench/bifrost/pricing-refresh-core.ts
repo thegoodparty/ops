@@ -19,17 +19,18 @@
  * 1. at boot, from the injected file;
  * 2. at every `deploy-workbench` apply, from the reconciler's forced sync;
  * 3. at every janitor tick (5 minutes), from this module: **one forced sync,
- *    unconditionally**;
+ *    unconditionally**. That is up to 288 datasheet pulls a day, some 1.5 GB of
+ *    gateway egress against a 5.1 MB datasheet;
  * 4. at most an hour by the gateway's own interval, which only matters if the
  *    janitor is off.
  *
- * Rung 3 used to be conditional — one pull only when a served model was bare —
- * on the argument that 288 datasheet pulls a day is not a price worth paying.
- * That argument is reversed deliberately: a conditional pull can only ever
- * *discover* a missing row, never notice that upstream corrected a price on a
- * model that already had one, and "a model is wrong until the next deploy" is
- * the thing this whole ladder exists to remove. The datasheet is tens of
- * megabytes, so the cost is real; it is accepted, because the alternative is
+ * Rung 3 used to be conditional — one pull only when a served model was bare.
+ * That condition was true on every tick while a row was missing upstream, so it
+ * bought less than it looked like it did, and it can only ever *discover* a
+ * missing row, never notice that upstream corrected a price on a model that
+ * already had one. "A model is wrong until the next deploy" is the thing this
+ * whole ladder exists to remove. The cost is real — 288 pulls a day, roughly
+ * 1.5 GB of gateway egress — and it is accepted, because the alternative is
  * being wrong for up to an hour after upstream moves. The bare check stays
  * because a pull that silently changed nothing is exactly the failure the
  * 2026-12-01 incident was, and the check is what turns a pull into a verdict.

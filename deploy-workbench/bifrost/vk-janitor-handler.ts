@@ -105,6 +105,7 @@ import {
   summarizeRun,
   type ReconcilerSummary,
 } from "./reconciler-summary";
+import { VK_JANITOR_PRICING_BARE_MARKER } from "./vk-janitor-contract";
 
 /** The Identity Store and STS calls go to the directory's own region. */
 const AWS_REGION = process.env.AWS_REGION ?? "us-west-2";
@@ -155,6 +156,7 @@ export type JanitorDeps = {
     setupToken: string,
   ) => ConfigGateway & PricingRefreshGateway;
   /**
+  /**
    * Reads `/bifrost/model-metadata-overrides`, the committed document the
    * metadata half applies. Text, like `readConfig`, because the parse and the
    * document's shape belong to `model-metadata.ts`.
@@ -171,8 +173,16 @@ export type JanitorDeps = {
    * loop may write what.
    */
   createMetadataGateway: (setupToken: string) => ModelMetadataGateway;
-  /** One structured line per decision; never given a body or a key. */
-  log: (entry: Record<string, unknown>) => void;
+  /**
+   * One line per decision; never given a body or a key.
+   *
+   * A structured entry is written as JSON and a string is written as it stands,
+   * because one line is not JSON: the bare-pricing marker is counted by a phrase
+   * filter, which reads the token stream of the line the runtime wrote --
+   * `<ts>\t<request id>\t<level>\t<message>`. The marker is written raw so that
+   * filter never has to parse a document out of a prefixed line.
+   */
+  log: (entry: Record<string, unknown> | string) => void;
   /** Injectable so a test's retention deadline is deterministic. */
   now: () => Date;
 };
@@ -444,6 +454,16 @@ const runConfigConvergence = async (
   // a later failure is a change nobody can see afterwards — the next tick reads
   // the sections as converged.
   logConfig(deps, result);
+  // The one failure this loop reports instead of throwing, so that the log above
+  // happens first: the sections were written before the sync was attempted, and
+  // a refused sync must not be the reason their names never appear (finding on
+  // this PR; `PricingSyncResult` in `config-convergence-core.ts`).
+  if (result.pricingSync.outcome === "failed") {
+    throw new JanitorFailure(
+      "pricing-sync-failed",
+      "could not force a pricing sync",
+    );
+  }
   return result;
 };
 
@@ -493,10 +513,10 @@ const runPricingRefresh = async (
   // pulled a second earlier" (a deploy, and healthy) and "the gateway refused"
   // (a tick, and worth a line).
   //
-  // Both branches carry `bareAfter` as a top-level number, because a metric
-  // filter matches on it: `{ $.event = "bifrost-pricing-refresh" &&
-  // $.bareAfter > 0 }` is what raises `bifrost-vk-janitor-pricing-bare`
-  // (`bifrost-vk-janitor.ts`), and it must match the bare line and nothing else.
+  // Both branches carry `bareAfter` as a top-level number, because it is the
+  // fact a reader wants on the line. The alarm does not filter on it: the phrase
+  // filter (`VK_JANITOR_PRICING_FILTER_PATTERN`, `bifrost-vk-janitor.ts`)
+  // counts the marker line written below and nothing else.
   if (result.bareAfter > 0) {
     deps.log({
       event: "bifrost-pricing-refresh",
@@ -519,6 +539,21 @@ const runPricingRefresh = async (
       sources: [],
     });
   }
+  // The alarm's own line, written only when a served model is *still* bare after
+  // the pull -- the condition the metric is about, and the same one the summary
+  // records as `bareAfter > 0`. A bare phrase and not a JSON document on purpose:
+  // the filter that counts it is a quoted phrase
+  // (`VK_JANITOR_PRICING_FILTER_PATTERN`), so CloudWatch matches a token in the
+  // line the runtime wrote, whatever Lambda prefixed it with, instead of asking
+  // a JSON filter to find a document inside that prefix.
+  if (result.bareAfter === 0) return result;
+  deps.log(
+    `${VK_JANITOR_PRICING_BARE_MARKER} ${JSON.stringify({
+      bareAfter: result.bareAfter,
+      ids: result.ids,
+      sources: result.sources,
+    })}`,
+  );
   return result;
 };
 
@@ -625,9 +660,11 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
   // per-section lines would not reach; a steady stream of "changed" is the
   // fight worth looking at, so the summary is worth a line only when it is not
   // the empty one. The pricing sync is always worth the line on a deploy: it is
-  // the one write whose effect is invisible in the store the loop just read.
+  // the one write whose effect is invisible in the store the loop just read, and
+  // `failed` is the whole record of a refused sync, which the caller throws on
+  // after this returns.
   const missing = result.skipped.filter((entry) => entry.reason === "not-present");
-  if (result.changed > 0 || missing.length > 0 || result.pricingSync.outcome === "synced") {
+  if (result.changed > 0 || missing.length > 0 || result.pricingSync.outcome !== "not-run") {
     deps.log({
       event: "bifrost-config-reconciler",
       outcome: result.outcome,
@@ -1416,7 +1453,8 @@ export const handler = createJanitorHandler({
       setupToken,
     }),
 
-  log: (entry) => console.log(JSON.stringify(entry)),
+  log: (entry) =>
+    console.log(typeof entry === "string" ? entry : JSON.stringify(entry)),
 
   now: () => new Date(),
 });

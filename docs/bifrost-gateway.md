@@ -1137,7 +1137,7 @@ is not a price worth paying. A conditional pull can only ever *discover* a
 missing row: it can never notice that upstream corrected the price or the window
 on a model that already looked right, and being wrong for up to an hour after
 upstream moves is the thing this ladder exists to remove. So every tick pulls
-once. The datasheet is tens of megabytes, so the cost is real and is accepted;
+once. The datasheet is 5.1 MB, measured 2026-12-01, so the cost is real and is accepted;
 the bare check after the pull stays, because a pull that silently changed
 nothing is exactly the failure the 2026-12-01 incident was, and the check is what
 turns a pull into a verdict.
@@ -1158,28 +1158,21 @@ have shortened anything. The reconciler therefore converges it through
 view (`bifrost/config-convergence-core.ts`), and the deploy's forced sync follows
 in the same run.
 
-**Rung 3 is the one a deploy cannot substitute for.** Rung 2 covers a model *this
-repository* adds. It cannot cover a row upstream publishes or corrects for a
-model already in the set, which is the direction the incident ran in. The janitor
-runs every five minutes, has the gateway's address over Cloud Map and the setup
-token, and reads the model set from `/bifrost/config`; it forces one sync, then
-reads `GET /api/models/details` for each served name and reports the counts as
-`pricing.bare` / `pricing.synced` in the run summary
-(`bifrost/pricing-refresh-core.ts`). A served model that is still bare after that
-pull is **reported**, not thrown (below): a 128K window and $0 is a gap in
-upstream's table, and the alarm for it is the dedicated one.
-
-**The tick's half runs under one deadline.** The pull is abandoned after 60s and
-so is each catalog read, but a tick makes twelve of those calls — one sync, then
-one read per served model — and those bounds add up past the Lambda's 120s
-timeout, where the run is killed without a `failed` line and the kill counts
-toward the reconciler's `Errors` alarm. So the half takes one run-level deadline
-(`PRICING_REFRESH_BUDGET_MS`, 45s) and a gateway that cannot answer inside it is
-the named `config-unavailable` failure a refused read already is, inside the
-function's timeout.
-
-**Rung 3 does not apply a fix for a model upstream cannot describe.** That is
-the committed metadata, below.
+**Rung 3 is the one a deploy cannot substitute for.** Row 2 covers a model *this
+repository* adds. It cannot cover a row upstream publishes for a model already in
+the set, which is the direction the incident ran in. The janitor already runs
+every five minutes, has the gateway's address over Cloud Map and the setup token,
+and reads the model set from `/bifrost/config`; it now also reads
+`GET /api/models/details` for each served name and, when one has no context
+window and no price, forces one sync, re-reads, and reports the counts as
+`pricing.bareBefore` / `pricing.bareAfter` in the run summary
+(`bifrost/pricing-refresh-core.ts`). The pull is conditional on the bare check,
+not rare because of it: while a row is missing upstream the condition holds on
+every tick, so the gap forces a 5.1 MB datasheet pull every five minutes (up to
+288 a day, some 1.5 GB of egress, measured 2026-12-01). That state is bounded by
+the thirty-minute `bifrost-vk-janitor-pricing-bare` alarm rather than by
+`Errors`, and it is accepted because the alternative is the gateway's own hourly
+sync worker, which is up to a day of $0 requests.
 
 Names that inherit their metadata are one group. `config.json` serves three
 Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two
@@ -1196,12 +1189,14 @@ name to be enriched would fail every tick for a state the deployment intends.
 **What fails, and what only reports.** A refused force-sync on the deploy path
 fails the invocation (`pricing-sync-failed`): the deploy has just said this
 configuration is live, and a stale datasheet is wrong cost attribution. On the
-tick, a refused sync is reported (`synced: 0`, logged as `refused-sync`) and the
-read after it decides, because an unreachable datasheet is not evidence that our
-metadata is wrong. A bare row that **survives** the pull is **also** reported, not
-thrown: the run converges and logs `bifrost-pricing-refresh` with `bareAfter` and
-the affected ids, and a metric filter on that line drives its own alarm
-(`bifrost-vk-janitor-pricing-bare`, thirty minutes of the same gap, decision 20 of
+tick, a refused sync is reported (`synced: 0`) and the re-read decides, because a
+datasheet without the row yet is upstream lag rather than our breakage. A bare row
+that **survives** its sync is **also** reported, not thrown: the run converges and
+logs `bifrost-pricing-refresh` with `bareAfter` and the affected ids, plus a
+`bifrost-pricing-bare` marker line that a metric filter counts. The marker is a
+bare phrase so the filter tokenises the line the runtime wrote, prefix and all.
+The metric drives its own alarm (`bifrost-vk-janitor-pricing-bare`, thirty minutes
+of the same gap, decision 20 of
 [`bifrost-reconciler.md`](./bifrost-reconciler.md)). Throwing it was the earlier
 behaviour and it was wrong: a permanent gap in upstream's table would hold the
 reconciler's single `Errors` alarm in ALARM, and a real governance failure behind

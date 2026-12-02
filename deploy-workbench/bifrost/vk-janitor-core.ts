@@ -127,10 +127,11 @@ export type JanitorGateway = {
  *
  * The freshness half adds no code: a served model with no catalog entry even
  * after a forced sync is *reported* by the run (`bifrost-pricing-refresh` with
- * `bareAfter`) and never thrown. Nothing upstream will fix a missing row for us,
- * so failing the run would hold this function's single `Errors` alarm in ALARM
- * for as long as the gap lasted, and a real convergence failure behind it would
- * then notify nobody. It gets its own metric filter and alarm instead
+ * `bareAfter`), never thrown. Nothing upstream will fix a missing row for us, so
+ * failing the run would keep this function's single `Errors` alarm in ALARM for
+ * as long as the gap lasted -- and a real convergence failure behind it would
+ * then notify nobody. It gets its own metric filter and alarm instead, on the
+ * `bifrost-pricing-bare` marker line the handler writes
  * (`bifrost-vk-janitor.ts`, `VK_JANITOR_PRICING_ALARM_NAME`, decision 20 of
  * `docs/bifrost-reconciler.md`).
  *

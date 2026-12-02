@@ -79,7 +79,9 @@ approve a change to its own logic or authority. These stay human-owned:
 `deploy/index.ts` (the wiring), `deploy/deploy.sh` (the only place the worker
 image is set), `deploy/delegate-secret.ts` (the secret key list), and
 `deploy/components/ci-roles.ts` with `ci-roles/policies.ts` (delegate-path
-IAM). The rest of `deploy/` -- `Pulumi.yaml`, the identity center, the bifrost
+IAM). In `deploy-infrastructure/`, `delegate-bedrock.ts` and its test stay
+human-owned too: they define who may invoke delegate's Bedrock profiles. The
+rest of `deploy/` -- `Pulumi.yaml`, the identity center, the bifrost
 readers, the other components -- is infrastructure, and bot approval of it is
 accepted on purpose. The carve-out lines sit after the owner-less `/deploy/`
 line in `.github/CODEOWNERS` because the last match wins, and

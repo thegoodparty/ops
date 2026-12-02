@@ -171,18 +171,26 @@ export type ConfigConvergenceResult = {
 };
 
 /**
- * The deploy's forced pricing sync, in the only two states this loop can report.
+ * The deploy's forced pricing sync, in the states this loop can report.
  *
  * `not-run` is the scheduled tick's answer, the same way `outcome` is: this half
  * runs on the deploy only. The tick's own pricing work is the freshness half
  * (`pricing-refresh-core.ts`), which forces one sync on every run: the deploy's
  * job is the model set this repository just changed, and the tick's is upstream
  * moving afterwards — a row published, or a price or window corrected on a row
- * that already looked right. A sync that was attempted and failed is not a state
- * here: it throws, so a deploy cannot read a refused sync as a converged run.
+ * that already looked right.
+ *
+ * `failed` does not make a converged run: the caller throws `pricing-sync-failed`
+ * on it. It is reported on the result rather than thrown here because the
+ * sections this loop already wrote are logged by the caller, so a throw from this
+ * far down would drop the record of which sections and fields the gateway was
+ * just told about — the same lost-audit problem `logRevocation`, `logConvergence`
+ * and `logConfig` exist to prevent. A deploy that changed real config and then
+ * had its sync refused would otherwise leave nothing behind, and the retry finds
+ * those sections converged and calls them `unchanged`.
  */
 export type PricingSyncResult = {
-  outcome: "synced" | "not-run";
+  outcome: "synced" | "not-run" | "failed";
 };
 
 /** The live client config, as `config.json` declares it. */
@@ -892,13 +900,12 @@ export const convergeConfig = async (args: {
   // header for why a refusal fails the run rather than being reported.
   try {
     await gateway.forcePricingSync();
+    result.pricingSync = { outcome: "synced" };
   } catch {
-    throw new JanitorFailure(
-      "pricing-sync-failed",
-      "could not force a pricing sync",
-    );
+    // Reported, not thrown: the caller logs the sections above and then throws
+    // `pricing-sync-failed` (`PricingSyncResult` says why the order matters).
+    result.pricingSync = { outcome: "failed" };
   }
-  result.pricingSync = { outcome: "synced" };
 
   return result;
 };

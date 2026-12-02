@@ -111,8 +111,9 @@ failure.
 ## The reconciler reports a bare model
 
 **Alarm:** `bifrost-vk-janitor-pricing-bare` (metric
-`Bifrost/Reconciler/ServedModelsBare`, from the reconciler's own
-`bifrost-pricing-refresh` log line).
+`Bifrost/Reconciler/ServedModelsBare`, from the reconciler's
+`bifrost-pricing-bare` marker line — the same run logs
+`bifrost-pricing-refresh` with the counts and ids).
 
 A served model has no context window and no price in Bifrost's model catalog, so
 `/v1/models` lists it **bare**, `gp-pi` falls back to its own defaults (128K, $0),
@@ -124,11 +125,13 @@ reconciler, so it gets its own alarm rather than holding
 **The alarm is on six consecutive five-minute periods**, half an hour of the same
 gap, so a single tick — or a datasheet that is mid-publish — is not a page.
 
-1. Redis the last line that carries the ids and the rows:
+1. Read the last line that carries the ids and the rows:
    `aws logs tail /aws/lambda/bifrost-vk-janitor --since 1h --region us-west-2`
-   and look for `"event":"bifrost-pricing-refresh"`. `bareAfter` is how many
-   served ids are affected, `ids` is what `/v1/models` shows, and `sources` is the
-   datasheet row whose absence caused it.
+   and look for `bifrost-pricing-bare` (the alarm's marker, with `bareAfter`,
+   `ids` and `sources`) and the `"event":"bifrost-pricing-refresh"` line it
+   follows, which is the run summary. `bareAfter` is how many served ids are
+   affected, `ids` is what `/v1/models` shows, and `sources` is the datasheet
+   row whose absence caused it.
 2. Check the datasheet itself: `https://getbifrost.ai/datasheet` for the entry
    named in `sources`, and try it with a cache-busting query — a stale CDN edge
    answers the old body, and `force-sync` cannot tell that apart from a row that

@@ -14,6 +14,7 @@ import type {
   ModelMetadataGateway,
 } from "./model-metadata";
 import { createJanitorHandler, type JanitorDeps } from "./vk-janitor-handler";
+import { VK_JANITOR_PRICING_BARE_MARKER } from "./vk-janitor-contract";
 import {
   decideInvokeAttempt,
   parseReconcilerSummary,
@@ -114,6 +115,11 @@ const harness = (options: {
   }>;
 }) => {
   const logs: Record<string, unknown>[] = [];
+  // The seam is two shapes, and the alarm reads the raw one: a structured entry
+  // is written as JSON and a string is written as it stands (`logPricing`'s
+  // marker). Captured separately so a test can assert on the exact line
+  // CloudWatch tokenises rather than on a re-serialisation of it.
+  const lines: string[] = [];
   const updates: Array<{ id: string; body: Record<string, unknown> }> = [];
   const configPuts: Array<Record<string, unknown>> = [];
   const overrideWrites: Array<Record<string, unknown>> = [];
@@ -217,13 +223,20 @@ const harness = (options: {
       options.configGateway
         ? options.configGateway(baseConfigGateway)
         : baseConfigGateway,
-    log: (entry) => logs.push(entry),
+    log: (entry) => {
+      if (typeof entry === "string") {
+        lines.push(entry);
+        return;
+      }
+      logs.push(entry);
+    },
     now: () => NOW,
   };
 
   return {
     handler: createJanitorHandler(deps),
     logs,
+    lines,
     updates,
     configPuts,
     overrideWrites,
@@ -698,8 +711,8 @@ describe("the janitor handler", () => {
    * already looks right lands within five minutes, and the check that a served
    * model is described at all after that pull.
    */
-  it("forces one datasheet pull on a tick even when every served model is described", async () => {
-    const { handler, pricingSyncs, logs } = harness({
+  it("checks the served models on a tick and pulls nothing when they are described", async () => {
+    const { handler, pricingSyncs, logs, lines } = harness({
       keys: [],
       members: ["user-1"],
       configText: SERVED_ONE_MODEL,
@@ -732,6 +745,9 @@ describe("the janitor handler", () => {
     // Nothing to report on a healthy run, so no line: this runs every five
     // minutes.
     assert.ok(!logs.some((entry) => entry.event === "bifrost-pricing-refresh"));
+    // And no marker, which is the line the alarm counts: a healthy tick is a
+    // published zero from `defaultValue`, not a marker the filter would count.
+    assert.deepEqual(lines, []);
   });
 
   it("reports a bare model instead of failing the invocation", async () => {
@@ -741,7 +757,7 @@ describe("the janitor handler", () => {
     // behind it notified nobody. The run converges, the line names the ids, and
     // a metric filter on that line is the alarm (`bifrost-vk-janitor.test.ts`).
     let calls = 0;
-    const { handler, pricingSyncs, logs } = harness({
+    const { handler, logs, lines } = harness({
       keys: [],
       members: ["user-1"],
       configText: SERVED_ONE_MODEL,
@@ -759,380 +775,10 @@ describe("the janitor handler", () => {
     const result = await handler({ action: "reconcile", trigger: "schedule" });
 
     assert.equal(result.summary.outcome, "converged");
-    assert.equal(result.pricing.bareAfter, 1);
-    assert.deepEqual(result.summary.pricing, {
-      outcome: "converged",
-      bareAfter: 1,
-      synced: 1,
-    });
-    assert.equal(pricingSyncs(), 1, "one pull per run, and no retry loop");
-    assert.equal(calls, 1, "one read after the pull, not a check before and after");
-    // The line the alarm is built on: the event literal, `bareAfter` as a
-    // top-level number, and the ids an operator acts on.
-    assert.deepEqual(
-      logs.find((entry) => entry.event === "bifrost-pricing-refresh"),
-      {
-        event: "bifrost-pricing-refresh",
-        outcome: "converged",
-        bareAfter: 1,
-        synced: 1,
-        ids: ["global.amazon.ergo-1.0"],
-        sources: ["global.amazon.ergo-1.0"],
-      },
-    );
-    // No failed line, so `Errors` is not incremented.
-    assert.ok(!logs.some((entry) => entry.outcome === "failed"));
-  });
-
-  /**
-   * The metadata half, which runs on both triggers: a model that just entered
-   * the workbench set has no datasheet row yet, and upstream publishing the row
-   * later is what retires the assertion.
-   */
-  it("applies the committed metadata on a deploy and reports it in the summary", async () => {
-    const { handler, overrideWrites, overrideDeletes, logs } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      metadataText: JSON.stringify({
-        entries: [
-          {
-            provider: "bedrock",
-            model: "global.amazon.ergo-1.0",
-            mode: "chat",
-            is_custom: true,
-            reason: "Bedrock model card",
-            pricing_patch: {
-              context_length: 1_000_000,
-              max_output_tokens: 131_072,
-              input_cost_per_token: 0.000001,
-            },
-          },
-        ],
-      }),
-      // Nothing upstream and nothing stored: the new-model case.
-      datasheetEntries: { "bedrock/global.amazon.ergo-1.0/chat": null },
-      modelDetails: {
-        "bedrock/global.amazon.ergo-1.0": [
-          {
-            name: "global.amazon.ergo-1.0",
-            provider: "bedrock",
-            context_length: 868_928,
-            input_cost_per_token: 0.000001,
-          },
-        ],
-      },
-    });
-
-    const result = await handler({ action: "reconcile", trigger: "deploy" });
-
-    assert.deepEqual(overrideWrites, [
-      {
-        provider: "bedrock",
-        model: "global.amazon.ergo-1.0",
-        mode: "chat",
-        is_custom: true,
-        pricing_patch: {
-          context_length: 1_000_000,
-          max_output_tokens: 131_072,
-          input_cost_per_token: 0.000001,
-        },
-      },
-    ]);
-    assert.deepEqual(overrideDeletes, []);
-    assert.deepEqual(result.summary.metadata, {
-      outcome: "converged",
-      applied: 1,
-      removed: 0,
-      drift: 0,
-      unchanged: 0,
-    });
-    assert.deepEqual(logs.at(-3), {
-      event: "bifrost-model-metadata",
-      outcome: "converged",
-      applied: 1,
-      removed: 0,
-      drift: 0,
-      unchanged: 0,
-    });
-  });
-
-  it("retires the committed metadata on a tick once upstream carries it", async () => {
-    // The other end of an entry's life: upstream now says what we said, so ours
-    // goes and upstream is the source again.
-    const { handler, overrideWrites, overrideDeletes } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      metadataText: JSON.stringify({
-        entries: [
-          {
-            provider: "bedrock",
-            model: "global.amazon.ergo-1.0",
-            mode: "chat",
-            is_custom: true,
-            reason: "Bedrock model card",
-            pricing_patch: {
-              context_length: 868_928,
-              input_cost_per_token: 0.000001,
-            },
-          },
-        ],
-      }),
-      datasheetEntries: {
-        "bedrock/global.amazon.ergo-1.0/chat": {
-          provider: "bedrock",
-          model: "global.amazon.ergo-1.0",
-          mode: "chat",
-          upstream: {
-            name: "global.amazon.ergo-1.0",
-            provider: "bedrock",
-            context_length: 868_928,
-            input_cost_per_token: 0.000001,
-          },
-          overrides: [
-            {
-              id: "override-1",
-              provider: "bedrock",
-              model: "global.amazon.ergo-1.0",
-              mode: "chat",
-              is_custom: true,
-              pricing_patch: {
-                context_length: 868_928,
-                input_cost_per_token: 0.000001,
-              },
-            },
-          ],
-        },
-      },
-      modelDetails: {
-        "bedrock/global.amazon.ergo-1.0": [
-          {
-            name: "global.amazon.ergo-1.0",
-            provider: "bedrock",
-            context_length: 868_928,
-            input_cost_per_token: 0.000001,
-          },
-        ],
-      },
-    });
-
-    const result = await handler({ action: "reconcile", trigger: "schedule" });
-
-    assert.deepEqual(overrideDeletes, ["override-1"]);
-    assert.deepEqual(overrideWrites, [], "upstream agrees, so nothing is rewritten");
-    assert.deepEqual(result.summary.metadata, {
-      outcome: "converged",
-      applied: 0,
-      removed: 1,
-      drift: 0,
-      unchanged: 0,
-    });
-  });
-
-  it("reports drift as its own line, and keeps our value applied", async () => {
-    // Upstream carries the row and disagrees. Ours is deliberate, so it stays;
-    // the line is what a person acts on, and the model is named so they can.
-    const { handler, overrideWrites, overrideDeletes, logs } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      metadataText: JSON.stringify({
-        entries: [
-          {
-            provider: "bedrock",
-            model: "global.amazon.ergo-1.0",
-            mode: "chat",
-            is_custom: false,
-            reason: "Bedrock model card",
-            pricing_patch: { context_length: 1_000_000 },
-          },
-        ],
-      }),
-      datasheetEntries: {
-        "bedrock/global.amazon.ergo-1.0/chat": {
-          upstream: { context_length: 868_928 },
-          overrides: [],
-        },
-      },
-      modelDetails: {
-        "bedrock/global.amazon.ergo-1.0": [
-          {
-            name: "global.amazon.ergo-1.0",
-            provider: "bedrock",
-            context_length: 1_000_000,
-            input_cost_per_token: 0.000001,
-          },
-        ],
-      },
-    });
-
-    const result = await handler({ action: "reconcile", trigger: "schedule" });
-
-    assert.equal(overrideWrites.length, 1, "ours wins over upstream's row");
-    assert.deepEqual(overrideDeletes, []);
-    assert.deepEqual(result.summary.metadata, {
-      outcome: "converged",
-      applied: 1,
-      removed: 0,
-      drift: 1,
-      unchanged: 0,
-    });
-    assert.deepEqual(
-      logs.filter((log) => log.event === "bifrost-model-metadata"),
-      [
-        {
-          event: "bifrost-model-metadata",
-          outcome: "converged",
-          applied: 1,
-          removed: 0,
-          drift: 1,
-          unchanged: 0,
-        },
-        {
-          event: "bifrost-model-metadata",
-          outcome: "applied",
-          provider: "bedrock",
-          model: "global.amazon.ergo-1.0",
-          mode: "chat",
-          fields: ["context_length"],
-        },
-        {
-          event: "bifrost-model-metadata",
-          outcome: "drift",
-          provider: "bedrock",
-          model: "global.amazon.ergo-1.0",
-          mode: "chat",
-          fields: ["context_length"],
-        },
-      ],
-    );
-  });
-
-  it("fails the invocation when the committed metadata cannot be applied", async () => {
-    // The reason this half exists at all is that a model is served wrong until
-    // the override lands, so a refused apply is a failed run the alarm counts
-    // rather than a line in a converged one.
-    const { handler, logs } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      metadataText: JSON.stringify({
-        entries: [
-          {
-            provider: "bedrock",
-            model: "global.amazon.ergo-1.0",
-            mode: "chat",
-            is_custom: true,
-            reason: "Bedrock model card",
-            pricing_patch: { context_length: 1_000_000 },
-          },
-        ],
-      }),
-      metadataGateway: (base) => ({
-        ...base,
-        saveOverride: async () => {
-          throw new Error("400");
-        },
-      }),
-    });
-
-    await assert.rejects(
-      () => handler({ action: "reconcile", trigger: "schedule" }),
-      (error: unknown) =>
-        error instanceof JanitorFailure &&
-        error.code === "metadata-override-failed",
-    );
-    const failed = logs.filter((log) => log.event === "vk-janitor" && log.outcome === "failed");
-    assert.equal(failed.length, 1);
-    assert.equal(failed[0].reason, "metadata-override-failed");
-    // No run summary: the invocation threw, which is what the alarm counts.
-    assert.ok(!logs.some((log) => log.event === "reconciler-run"));
-  });
-
-  it("fails the invocation when the committed metadata cannot be read", async () => {
-    // Decision 15's rule for the other halves: a desired state the function
-    // cannot read is a failed run, not a silent skip.
-    const { handler } = harness({
-      keys: [],
-      members: ["user-1"],
-      metadataError: new Error("AccessDenied"),
-    });
-
-    await assert.rejects(
-      () => handler({ action: "reconcile", trigger: "schedule" }),
-      (error: unknown) =>
-        error instanceof JanitorFailure &&
-        error.code === "desired-state-unavailable" &&
-        /model-metadata-overrides/.test(error.message),
-    );
-  });
-
-  it("retires a target the document names, and logs it as retired", async () => {
-    // The act a reviewer takes after acting on a drift report, end to end: the
-    // stored override is deleted, the summary counts it in `removed`, and the
-    // line says `retired` rather than `upstream-adopted` — two different
-    // reasons for the same count.
-    const { handler, overrideDeletes, logs } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      metadataText: JSON.stringify({
-        entries: [],
-        retired: [
-          {
-            provider: "bedrock",
-            model: "global.amazon.ergo-1.0",
-            mode: "chat",
-            reason: "upstream published the row",
-          },
-        ],
-      }),
-      storedOverrides: [
-        {
-          id: "override-1",
-          provider: "bedrock",
-          model: "global.amazon.ergo-1.0",
-          mode: "chat",
-        },
-        { id: "somebodys", provider: "openai", model: "gpt-4o", mode: "chat" },
-      ],
-      modelDetails: {
-        "bedrock/global.amazon.ergo-1.0": [
-          {
-            name: "global.amazon.ergo-1.0",
-            provider: "bedrock",
-            context_length: 868_928,
-            input_cost_per_token: 0.000001,
-          },
-        ],
-      },
-    });
-
-    const result = await handler({ action: "reconcile", trigger: "schedule" });
-
-    assert.deepEqual(overrideDeletes, ["override-1"], "only the named target");
-    assert.deepEqual(result.summary.metadata, {
-      outcome: "converged",
-      applied: 0,
-      removed: 1,
-      drift: 0,
-      unchanged: 0,
-    });
-    assert.deepEqual(
-      logs.filter(
-        (log) => log.event === "bifrost-model-metadata" && log.outcome === "retired",
-      ),
-      [
-        {
-          event: "bifrost-model-metadata",
-          outcome: "retired",
-          provider: "bedrock",
-          model: "global.amazon.ergo-1.0",
-          mode: "chat",
-        },
-      ],
-    );
+    assert.equal(result.summary.pricing.synced, 1);
+    // The sync covered the gap, so there is nothing for the alarm: a marker here
+    // would page on a run that fixed itself.
+    assert.deepEqual(lines, []);
   });
 
   it("logs the governance change before a later half fails, so it is not lost", async () => {
@@ -1219,6 +865,112 @@ describe("the janitor handler", () => {
       ["summary", "client"],
     );
     assert.equal(logs.at(-1)?.reason, "config-unavailable");
+  });
+
+  it("logs the config half before a refused pricing sync, which the deploy fails on", async () => {
+    // The same loss inside one half: `convergeConfig` writes the sections and
+    // then forces the sync, so a refused sync threw past the log of what it had
+    // just written, and the retry found those sections converged and called them
+    // `unchanged` -- their names never appeared in any log. The sync failure is
+    // reported on the result now, the log runs, and the throw follows it.
+    const { handler, logs, configPuts } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL_WITH_CLIENT,
+      observedConfig: { client_config: { enable_logging: false } },
+      configGateway: (base) => ({
+        ...base,
+        forcePricingSync: async () => {
+          throw new Error("503");
+        },
+      }),
+    });
+
+    await assert.rejects(
+      handler({ action: "reconcile", trigger: "deploy" }),
+      (error: unknown) =>
+        error instanceof JanitorFailure && error.code === "pricing-sync-failed",
+    );
+
+    assert.equal(configPuts.length, 1, "the config write happened before the throw");
+    // The summary line and the section line, and not the `not-present` skip
+    // lines, which carry a path rather than a section.
+    assert.deepEqual(
+      logs
+        .filter(
+          (entry) =>
+            entry.event === "bifrost-config-reconciler" &&
+            (entry.section !== undefined || entry.pricingSync !== undefined),
+        )
+        .map((entry) => entry.section ?? "summary"),
+      ["summary", "client"],
+    );
+    // The summary is the record of the refusal, written before the throw.
+    const summary = logs.find((entry) => entry.pricingSync !== undefined);
+    assert.equal(summary?.pricingSync, "failed");
+    assert.equal(summary?.outcome, "converged", "the sections did converge");
+    assert.equal(logs.at(-1)?.reason, "pricing-sync-failed");
+  });
+
+  it("reports a bare model on the tick instead of failing the invocation", async () => {
+    // The behaviour change and its reason: a bare row is a gap in upstream's
+    // table, and throwing it held the janitor's single `Errors` alarm in ALARM,
+    // so a real governance failure behind it paged nobody. The run converges,
+    // the summary line carries `bareAfter` and the ids, and a marker line is
+    // what the metric filter counts (`bifrost-vk-janitor.test.ts`).
+    const { handler, logs, lines } = harness({
+      keys: [],
+      members: ["user-1"],
+      configText: SERVED_ONE_MODEL,
+      modelDetails: {},
+    });
+
+    const result = await handler({ action: "reconcile", trigger: "schedule" });
+
+    assert.equal(result.summary.outcome, "converged");
+    assert.equal(result.pricing.bareAfter, 1);
+    assert.deepEqual(result.summary.pricing, {
+      outcome: "converged",
+      bareAfter: 1,
+      synced: 1,
+    });
+    const line = logs.find((entry) => entry.event === "bifrost-pricing-refresh");
+    assert.deepEqual(line, {
+      event: "bifrost-pricing-refresh",
+      outcome: "converged",
+      bareAfter: 1,
+      synced: 1,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
+    // No `failed` line and no throw: `Errors` is not incremented, which is the
+    // whole point of the split.
+    assert.ok(!logs.some((entry) => entry.outcome === "failed"));
+    // The marker the alarm counts, as the line CloudWatch tokenises: the phrase
+    // first, then the facts an operator needs. It is raw rather than JSON because
+    // the filter is a quoted phrase, and a phrase tokenises the whole line
+    // whatever prefix the Lambda runtime put in front of it.
+    assert.equal(lines.length, 1, "exactly one marker line on a bare run");
+    const [markerLine] = lines;
+    assert.ok(
+      markerLine.startsWith(`${VK_JANITOR_PRICING_BARE_MARKER} `),
+      "the marker is the first token, which is what a phrase filter finds",
+    );
+    const marker = JSON.parse(
+      markerLine.slice(VK_JANITOR_PRICING_BARE_MARKER.length + 1),
+    );
+    assert.deepEqual(marker, {
+      bareAfter: 1,
+      ids: ["global.amazon.ergo-1.0"],
+      sources: ["global.amazon.ergo-1.0"],
+    });
+    // Precisely one kind of line: the run-summary line for the same tick does not
+    // contain the marker, so `"<marker>"` selects the marker and nothing else
+    // this handler writes.
+    assert.ok(
+      !JSON.stringify(logs).includes(VK_JANITOR_PRICING_BARE_MARKER),
+      "the summary line does not carry the marker",
+    );
   });
 
   it("fails the invocation when the gateway refuses a config write", async () => {

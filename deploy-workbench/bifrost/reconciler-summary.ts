@@ -84,9 +84,9 @@ export type ConfigLoopSummary = LoopSummary & {
  *
  * `outcome` is `converged` on every run that returns at all: a row that is still
  * bare after the pull is reported through `bareAfter`, not thrown (decision 20),
- * so it never reaches a caller as a `FunctionError`. Keeping the field means the
- * three loops read alike and the poll's `LOOP_FIELDS` check still means what it
- * says.
+ * so it never reaches a caller as a `FunctionError`, and the alarm counts the
+ * `bifrost-pricing-bare` marker line. Keeping the field means the three loops
+ * read alike and the poll's `LOOP_FIELDS` check still means what it says.
  *
  * `bareAfter` is a count of served ids, which is what `/v1/models` shows, and it
  * is 0 on a healthy run. `synced` counts forced datasheet pulls, and
