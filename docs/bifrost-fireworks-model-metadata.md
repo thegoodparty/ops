@@ -219,10 +219,12 @@ back, because the byte pressure it answered is gone.
 The budget is the reason this section exists. `config.json` sat at 4,085 bytes
 against the standard tier's 4 KiB, 11 bytes of headroom, and every addition was
 a negotiation with that number. With the three descriptions out, `wc -c
-deploy-workbench/bifrost/config.json` reports **3,608 bytes**, which is **488
-bytes** of headroom. That buys room, not an absence of limits: the ceiling is
-still 4 KiB, and the next governance block or provider that wants more than 488
-bytes needs `tier: "Advanced"` (8 KiB, charged) or another pass like this one.
+deploy-workbench/bifrost/config.json` reported **3,608 bytes**, and it is **3,689
+bytes** today after the 2026-12-01 model swaps and the `framework.pricing` block,
+which is **407 bytes** of headroom under the 4 KiB ceiling. That buys room, not an
+absence of limits: the ceiling is still 4 KiB, and the next governance block or
+provider that wants more than 407 bytes needs `tier: "Advanced"` (8 KiB, charged)
+or another pass like this one.
 `deploy-workbench/ecs.test.ts` pins the headroom, so the comment numbers and the
 file move together.
 
@@ -258,9 +260,21 @@ file move together.
   template on create only, so a key minted before this deploys can neither list
   nor call them. Key refresh is being handled separately.
 - **It depends on the datasheet.** If upstream drops or renames the
-  `models/...-us` row, the entry lists bare again and costs $0. Only a live
-  `/v1/models` check can see that. The clean fix is a datasheet row for the
-  router id on their side; then the alias can go.
+  `models/...-us` row, the entry lists bare again and costs $0 — and so do
+  `worker-default` and `coordinator-default`, because the row all three inherit
+  is the missing one. Only a live `/v1/models` check can see that, and the clean
+  fix is a datasheet row for the router id on their side; then the alias can go.
+  What changed on 2026-12-01 is *when* something looks: the gateway now syncs at
+  boot, on every `deploy-workbench` apply, within one five-minute janitor tick of
+  a served model going bare, and at most hourly otherwise
+  ([`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and pricing
+  freshness"). The tick reads `GET /api/models/details` per served name, groups
+  the three Fireworks names by their shared row, and reports the ids when the
+  group is still bare after a forced sync — so a dropped row is a red alarm
+  within five minutes rather than a silent 128K / $0. The run converges and its
+  `bifrost-pricing-bare` marker line is what the alarm counts, because a gap in
+  someone else's table is not this reconciler throwing. It still cannot fix it:
+  nothing here can make upstream publish a row.
 - **Overrides patch cost only** (`patchPricing`, `datasheet/overrides.go:471`).
   There is still no config key for context or output limits.
 - **A tag bump would not help.** `transports/v2.4.0` changes the Fireworks

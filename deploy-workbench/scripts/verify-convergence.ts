@@ -292,7 +292,11 @@ const retryDelayFor = (
 /** Why a run did not converge, in the words the log can print. */
 export const formatFailure = (outcome: PollOutcome): string => {
   if (outcome.kind === "converged") {
-    return `the reconciler converged (trigger ${outcome.summary.trigger}): config changed ${outcome.summary.config.changed}, unchanged ${outcome.summary.config.unchanged}; governance changed ${outcome.summary.governance.changed}, unchanged ${outcome.summary.governance.unchanged}`;
+    // The pricing sync is printed with the counts because it is the one write
+    // whose effect is invisible in the store the loop reads: `pricing syncs 1`
+    // is what says this deploy forced the datasheet refresh that makes a model
+    // added to the set list at its real window and its real price.
+    return `the reconciler converged (trigger ${outcome.summary.trigger}): config changed ${outcome.summary.config.changed}, unchanged ${outcome.summary.config.unchanged}, pricing syncs ${outcome.summary.config.pricingSyncs}; governance changed ${outcome.summary.governance.changed}, unchanged ${outcome.summary.governance.unchanged}`;
   }
   if (outcome.kind === "not-converged") {
     return `the reconciler ran and did not converge: ${outcome.reason}`;

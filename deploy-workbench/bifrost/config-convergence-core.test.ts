@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   convergeConfig,
   differingClientFields,
+  differingFrameworkFields,
   differingKeyFields,
   differingProviderFields,
   liveConfigDesiredState,
@@ -93,15 +94,18 @@ const matchingObserved = () => ({
 
 const harness = (options: {
   observedClient?: Record<string, unknown>;
+  observedFramework?: Record<string, unknown>;
   providers?: Record<string, Record<string, unknown> | null>;
   keys?: Record<string, Array<Record<string, unknown>> | null>;
   failPutConfig?: boolean;
   failPutProvider?: boolean;
   failPutKey?: boolean;
+  failSync?: boolean;
 }) => {
   const configPuts: Array<Record<string, unknown>> = [];
   const providerPuts: Array<{ provider: string; body: Record<string, unknown> }> = [];
   const keyPuts: Array<{ provider: string; id: string; body: Record<string, unknown> }> = [];
+  let pricingSyncs = 0;
 
   const gateway: ConfigGateway = {
     getConfig: async () => ({
@@ -109,6 +113,9 @@ const harness = (options: {
       ...(options.observedClient === undefined
         ? {}
         : { client_config: options.observedClient }),
+      ...(options.observedFramework === undefined
+        ? {}
+        : { framework_config: options.observedFramework }),
     }),
     putConfig: async (body) => {
       if (options.failPutConfig) throw new Error("PUT /api/config refused");
@@ -131,9 +138,19 @@ const harness = (options: {
       if (options.failPutKey) throw new Error("PUT /api/providers/keys refused");
       keyPuts.push({ provider, id, body });
     },
+    forcePricingSync: async () => {
+      if (options.failSync) throw new Error("POST /api/pricing/force-sync refused");
+      pricingSyncs++;
+    },
   };
 
-  return { gateway, configPuts, providerPuts, keyPuts };
+  return {
+    gateway,
+    configPuts,
+    providerPuts,
+    keyPuts,
+    pricingSyncs: () => pricingSyncs,
+  };
 };
 
 /** A file whose only live content is the client config, so a test can isolate it. */
@@ -141,6 +158,18 @@ const clientOnly = (patch: Record<string, unknown> = {}): string =>
   JSON.stringify({
     client: { enable_logging: true, ...patch },
   });
+
+/**
+ * A file whose live content is the framework block, nested the way
+ * `config.json` nests it.
+ *
+ * The nesting is the one difference between the file and the wire and it is
+ * pinned here rather than assumed: `framework.pricing.pricing_sync_interval` on
+ * disk, flat `framework_config.pricing_sync_interval` in the admin API.
+ */
+const frameworkOnly = (
+  pricing: Record<string, unknown> = { pricing_sync_interval: 3600 },
+): string => JSON.stringify({ framework: { pricing } });
 
 describe("the desired state, from the committed file", () => {
   it("takes the live sections and names the two it refuses", () => {
@@ -231,6 +260,26 @@ describe("the live path list and this loop agree, except where they cannot", () 
     }
   });
 
+  it("converges the framework block the file declares, nested on disk and flat on the wire", () => {
+    // The committed file's coverage half for the section this change adds: the
+    // leaf is live, the desired state carries it, and the name it is compared
+    // under is the flat one the admin API uses. A rule that classified
+    // `framework` live while this loop read a different key would be a section
+    // that registers no new revision and also never converges.
+    const live = [...claimed(BIFROST_LIVE_PATHS)];
+    assert.ok(
+      live.includes("framework.pricing.pricing_sync_interval"),
+      "config.json's pricing sync interval must be live, or editing it rolls the task and never applies",
+    );
+
+    const desired = liveConfigDesiredState(readBifrostConfig());
+    assert.deepEqual(
+      desired.framework,
+      { pricing_sync_interval: 3600 },
+      "the file nests the block under framework.pricing; the comparison and the PUT use the flat field name",
+    );
+  });
+
   it("converges or names every provider key leaf, and never the value", () => {
     const live = claimed(BIFROST_LIVE_PATHS);
     const boot = bifrostConfigClaimedLeaves(readBifrostConfig(), BIFROST_BOOT_ONLY_PATHS);
@@ -275,6 +324,25 @@ describe("the diff", () => {
     assert.deepEqual(
       differingClientFields({ enable_logging: true }, {}),
       ["enable_logging"],
+    );
+  });
+
+  it("compares only the framework fields the file names", () => {
+    assert.deepEqual(
+      differingFrameworkFields(
+        { pricing_sync_interval: 3600 },
+        { pricing_sync_interval: 3600, pricing_url: "https://example.test/p" },
+      ),
+      [],
+      "a field the gateway carries and the file does not is not this loop's drift",
+    );
+    assert.deepEqual(
+      differingFrameworkFields(
+        { pricing_sync_interval: 3600 },
+        { pricing_sync_interval: 86400 },
+      ),
+      ["pricing_sync_interval"],
+      "the interval is a number on both sides, and 86400 is the upstream default this change shortens",
     );
   });
 
@@ -526,6 +594,112 @@ describe("the loop", () => {
     // The credential is in the gateway's response and must not reach a request
     // built from it: `decodeKeyUpdate` keeps an omitted value.
     assert.ok(!JSON.stringify(keyPuts).includes("sk-the-live-credential"));
+  });
+
+  it("applies a framework-only edit in one complete body, not a fragment", async () => {
+    // The reason this section is not its own smaller request: `PUT /api/config`
+    // assigns several client fields from the payload unconditionally, so a body
+    // carrying only `framework_config` would clear them. The client config goes
+    // back exactly as the server reported it.
+    const { gateway, configPuts } = harness({
+      observedClient: { enable_logging: true, disable_content_logging: true },
+      observedFramework: {
+        pricing_url: "https://example.test/pricing",
+        pricing_sync_interval: 86400,
+      },
+    });
+
+    const result = await convergeConfig({
+      gateway,
+      desired: liveConfigDesiredState(frameworkOnly()),
+    });
+
+    assert.equal(result.outcome, "converged");
+    assert.equal(result.changed, 1);
+    assert.deepEqual(result.applied, [
+      { section: "framework", fields: ["pricing_sync_interval"] },
+    ]);
+    assert.equal(configPuts.length, 1);
+    assert.deepEqual(configPuts[0], {
+      client_config: { enable_logging: true, disable_content_logging: true },
+      framework_config: {
+        pricing_url: "https://example.test/pricing",
+        pricing_sync_interval: 3600,
+      },
+    });
+  });
+
+  it("carries a client edit and a framework edit in one body, from one read", async () => {
+    // Both sections are compared against the same `GET`, so they have to travel
+    // together: a second body built from the same read would write the first
+    // one's stale half back.
+    const { gateway, configPuts } = harness({
+      observedClient: { enable_logging: false },
+      observedFramework: { pricing_sync_interval: 86400 },
+    });
+
+    const result = await convergeConfig({
+      gateway,
+      desired: liveConfigDesiredState(
+        JSON.stringify({
+          client: { enable_logging: true },
+          framework: { pricing: { pricing_sync_interval: 3600 } },
+        }),
+      ),
+    });
+
+    assert.equal(result.changed, 2, "two sections, one write, both counted");
+    assert.deepEqual(result.applied, [
+      { section: "client", fields: ["enable_logging"] },
+      { section: "framework", fields: ["pricing_sync_interval"] },
+    ]);
+    assert.equal(configPuts.length, 1);
+    assert.deepEqual(configPuts[0].client_config, { enable_logging: true });
+    assert.deepEqual(configPuts[0].framework_config, {
+      pricing_sync_interval: 3600,
+    });
+  });
+
+  it("forces exactly one pricing sync per run, however much else moved", async () => {
+    // Not a diff and not a `changed` entry: the force-sync is an action a
+    // deploy takes every time, so a converged run with nothing to write still
+    // forces one and still reports `changed: 0`.
+    const { gateway, pricingSyncs } = harness({});
+
+    const result = await convergeConfig({
+      gateway,
+      desired: liveConfigDesiredState(clientOnly()),
+    });
+
+    assert.equal(pricingSyncs(), 1);
+    assert.deepEqual(result.pricingSync, { outcome: "synced" });
+    assert.equal(
+      result.changed,
+      0,
+      "the sync must not read as a config change the file asked for",
+    );
+  });
+
+  it("reports a refused pricing sync on the result, so the caller can log first", async () => {
+    // A stale datasheet is wrong cost attribution and a bare model entry in
+    // `/v1/models`, so a refused sync is a failed invocation rather than a
+    // reported one. At the pinned tag there is no benign failure to confuse
+    // this with: the endpoint has no lock and therefore no "a sync is already
+    // running", and it only answers `503` when there is no config store at all.
+    //
+    // It is reported rather than thrown here, because the sections this loop
+    // already wrote are logged by the caller: the throw lives there, after
+    // `logConfig`, so a deploy that changed config and then had its sync refused
+    // still names what it wrote (the review's finding on this PR).
+    const { gateway, pricingSyncs } = harness({ failSync: true });
+
+    const result = await convergeConfig({
+      gateway,
+      desired: liveConfigDesiredState(clientOnly()),
+    });
+
+    assert.deepEqual(result.pricingSync, { outcome: "failed" });
+    assert.equal(pricingSyncs(), 0);
   });
 
   it("fails the run when a write is refused, rather than reporting a partial converge", async () => {
