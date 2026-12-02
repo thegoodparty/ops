@@ -172,5 +172,7 @@ test("the prompt a case builds is the same one agentEnv and the guards sit in fr
   assert.ok(start > 0, "expected the shared review pass");
   const pass = passSource.slice(start);
   assert.match(pass, /pathGuardHook\(deps\.cwd\)/);
-  assert.match(pass, /env: agentEnv\(\)/);
+  // `agentEnv(source, ...)`: the allowlist is still the only door, with the
+  // per-run Bedrock token as its one addition.
+  assert.match(pass, /env: agentEnv\(source/);
 });

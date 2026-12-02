@@ -1,7 +1,7 @@
-import { createAnthropic } from "@ai-sdk/anthropic";
 import { Output, generateText, stepCountIs } from "ai";
 import type { LanguageModel, ModelMessage } from "ai";
 import { buildTools } from "../../tools";
+import { PROVIDER_OPTIONS, resolveModel } from "./providers";
 import { schemaValidator } from "./schema-validator";
 import type {
   ChildFailure,
@@ -120,7 +120,8 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
 
   try {
     const result = await generateText({
-      model: (deps.provider ?? ((modelId: string) => createAnthropic()(modelId)))(spec.model),
+      model: (deps.provider ?? ((modelId: string) => resolveModel(modelId)))(spec.model),
+      providerOptions: PROVIDER_OPTIONS,
       system: spec.systemPrompt,
       messages,
       // The contract's `ToolSet` is a loose description of a tool, not the SDK's

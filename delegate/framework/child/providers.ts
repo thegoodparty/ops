@@ -1,0 +1,88 @@
+import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createFireworks } from "@ai-sdk/fireworks";
+import type { LanguageModel } from "ai";
+
+// Which provider a model key names.
+//
+// A key is `<provider>:<model>`, the convention CAP uses. A key with no prefix
+// still means Anthropic direct: that fallback is temporary and goes when the
+// last bare key does, so nothing that exists today changes until an agent config
+// names `bedrock:` or `fireworks:`.
+//
+// Residency is fixed here, per client, and is not configurable: Bedrock is pinned
+// to `us-west-2` and Fireworks to its US-only endpoint. A knob would be a way to
+// send a call somewhere the decision said it must not go.
+
+const BEDROCK_REGION = "us-west-2";
+const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
+
+/**
+ * `providerOptions` every call carries. Bedrock's structured output mode is
+ * pinned so the call shape cannot change per model id: `outputFormat` is the
+ * native `output_config.format` path, the one `@ai-sdk/anthropic` already takes
+ * for these models, and it lets a review keep its tools on every step and still
+ * end in an object. `jsonTool` would instead add a forced `json` tool next to the
+ * review tools, which lets the model end the loop at step one. Options are keyed
+ * by provider name, so the other providers ignore this block.
+ */
+export const PROVIDER_OPTIONS = {
+  bedrock: { structuredOutputMode: "outputFormat" },
+} as const;
+
+let parsedProfiles: { raw: string; map: Record<string, string> } | undefined;
+
+/** `DELEGATE_BEDROCK_PROFILES` as a name -> application inference profile ARN map, parsed once per distinct value. */
+const bedrockProfiles = (env: NodeJS.ProcessEnv): Record<string, string> => {
+  const raw = env.DELEGATE_BEDROCK_PROFILES ?? "";
+  if (parsedProfiles?.raw === raw) return parsedProfiles.map;
+  let map: Record<string, string> = {};
+  if (raw !== "") {
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new Error("DELEGATE_BEDROCK_PROFILES is not valid JSON");
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error("DELEGATE_BEDROCK_PROFILES must be a JSON object of name to profile ARN");
+    }
+    map = value as Record<string, string>;
+  }
+  parsedProfiles = { raw, map };
+  return map;
+};
+
+const profileArnFor = (id: string, env: NodeJS.ProcessEnv): string => {
+  const arn = bedrockProfiles(env)[id];
+  if (typeof arn !== "string" || arn === "") {
+    throw new Error(`no Bedrock inference profile for "bedrock:${id}" in DELEGATE_BEDROCK_PROFILES`);
+  }
+  return arn;
+};
+
+const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => LanguageModel> = {
+  anthropic: (id) => createAnthropic()(id),
+  // The ARN does not name the model, so the SDK cannot tell it is Claude from the
+  // id; `modelFamily` says so, and without it the Anthropic request shaping
+  // (tools, structured output, caching) is skipped.
+  bedrock: (id, env) =>
+    createAmazonBedrock({ region: BEDROCK_REGION })(profileArnFor(id, env), { modelFamily: "anthropic" }),
+  fireworks: (id) =>
+    createFireworks({ baseURL: FIREWORKS_US_BASE_URL })(`accounts/fireworks/routers/${id}`),
+};
+
+/**
+ * The model a key names. Throws, naming the key, for an unknown provider or a
+ * Bedrock name with no profile, so a bad config fails at child start rather than
+ * on the first call.
+ */
+export const resolveModel = (key: string, env: NodeJS.ProcessEnv = process.env): LanguageModel => {
+  const colon = key.indexOf(":");
+  const provider = colon === -1 ? "anthropic" : key.slice(0, colon);
+  const id = colon === -1 ? key : key.slice(colon + 1);
+  const make = Object.hasOwn(providers, provider) ? providers[provider] : undefined;
+  if (make === undefined) throw new Error(`unknown model provider "${provider}" in model key "${key}"`);
+  if (id === "") throw new Error(`model key "${key}" has no model name`);
+  return make(id, env);
+};

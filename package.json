@@ -19,7 +19,9 @@
     "review:arms": "tsx delegate/review/eval/arms.ts"
   },
   "dependencies": {
+    "@ai-sdk/amazon-bedrock": "4.0.221",
     "@ai-sdk/anthropic": "^3.0.143",
+    "@ai-sdk/fireworks": "2.0.106",
     "@aws-sdk/client-bedrock": "^3.1137.0",
     "@aws-sdk/client-cloudwatch": "^3.1152.0",
     "@aws-sdk/client-dynamodb": "^3.1014.0",
@@ -34,6 +36,7 @@
     "@aws-sdk/client-sts": "^3.1137.0",
     "@aws-sdk/credential-providers": "^3.1137.0",
     "@aws-sdk/lib-dynamodb": "^3.1014.0",
+    "@aws/bedrock-token-generator": "1.1.0",
     "@inquirer/prompts": "^7.0.0",
     "@octokit/auth-app": "^8.2.0",
     "@slack/types": "^2.19.0",

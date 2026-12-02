@@ -1,6 +1,6 @@
 {
   "unit": "USD per 1M tokens",
-  "note": "The rates the shipped code spends. A row lands in the step whose code makes the call, before that code spends anything: Anthropic direct here, Bedrock in S8, Fireworks in S9. No row supersedes another -- the Anthropic rows price the judge and (from S5) this reviewer, the Bedrock rows price the orchestrator from S8, the Fireworks row prices the three subagents from S9 -- so every row stays live.",
+  "note": "The rates the shipped code spends. A row is keyed by the model key an agent config names: a bare key is Anthropic direct, `bedrock:` and `fireworks:` rows carry their prefix. A row lands before any config names it, so the spend cap never reads a table with no row for the call it is bounding. No row supersedes another, so every row stays live.",
   "models": {
     "claude-opus-5-5": {
       "input": 4,
@@ -15,6 +15,27 @@
       "cacheRead": 0.1,
       "cacheWrite": 2.5,
       "source": "Anthropic's published rate for claude-sonnet-5-5, same catalog; cacheWrite is the 5m-cache rate"
+    },
+    "bedrock:claude-opus-5-5": {
+      "input": 4,
+      "output": 20,
+      "cacheRead": 0.2,
+      "cacheWrite": 5,
+      "source": "UNCONFIRMED Bedrock list price: copied from the Anthropic direct row for claude-opus-5-5, because the repo carries no Bedrock list prices. Check the Bedrock price for the global. profile against the first week of billing and override here if it differs; cacheWrite is the 5m-cache rate"
+    },
+    "bedrock:claude-sonnet-5-5": {
+      "input": 2,
+      "output": 10,
+      "cacheRead": 0.1,
+      "cacheWrite": 2.5,
+      "source": "UNCONFIRMED Bedrock list price: copied from the Anthropic direct row for claude-sonnet-5-5, because the repo carries no Bedrock list prices. Check the Bedrock price for the global. profile against the first week of billing and override here if it differs; cacheWrite is the 5m-cache rate"
+    },
+    "fireworks:deepseek-v4p1-flash-1017-us": {
+      "input": 0.45,
+      "output": 1.8,
+      "cacheRead": 0.009,
+      "cacheWrite": 0,
+      "source": "Fireworks US-only Serverless, 1.5x the global price (docs/bifrost-gateway.md, 'The Fireworks premium'); same figures as agent-swarm/host/global-setup-script.sh. cacheWrite 0 is UNCONFIRMED: no Fireworks source in the repo says cache writes are free, it is what the swarm's catalog encodes"
     }
   }
 }
