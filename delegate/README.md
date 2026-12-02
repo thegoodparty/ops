@@ -1,6 +1,6 @@
 # Delegate
 
-Runs `pr-reviewer`, the AI code reviewer behind the required `pr-reviewer` check, on the Claude Agent SDK. A Lambda receives GitHub webhooks and dispatches an ECS Fargate task that reviews the PR and posts the result to GitHub. The Delegate persona in Slack is served by `agent-swarm/`, not by this system.
+Runs `pr-reviewer`, the AI code reviewer behind the required `pr-reviewer` check, on the Vercel AI SDK. A Lambda receives GitHub webhooks and dispatches an ECS Fargate task that reviews the PR and posts the result to GitHub. The Delegate persona in Slack is served by `agent-swarm/`, not by this system.
 
 See `ops/CLAUDE.md` for the high-level architecture and `delegate/.env.example` for the full env contract.
 

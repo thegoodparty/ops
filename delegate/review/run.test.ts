@@ -217,12 +217,9 @@ test("agentEnv drops anything it was not told about", () => {
   // **Nothing at all crosses.** The list mixes three kinds of refusal on purpose.
   // The credential-ish ones (`DATABRICKS_TOKEN`, `SOME_NEW_SECRET`) are refusals
   // because this is an allowlist, not a denylist. The `CLAUDE_` / `DISABLE_`
-  // prefixes and `ANTHROPIC_MODEL` are the Claude CLI's own knobs, dead since S5
-  // dropped the prefixes and S6 removed the SDK and `ANTHROPIC_MODEL` with it —
-  // `ANTHROPIC_MODEL` is the name step 6 actually took out of
-  // `ENV_ALLOW_EXACT`, so this asserts the removal rather than the prefix rule.
-  // The credential-provider names are refused on purpose: a child that could read
-  // role credentials would undo the separate principal S7 creates.
+  // prefixes and `ANTHROPIC_MODEL` are the Claude CLI's own knobs, which nothing
+  // here reads. The credential-provider names are refused on purpose: a child that
+  // could read role credentials would undo the separate principal S7 creates.
   assert.deepEqual(Object.keys(env), []);
 });
 
@@ -242,8 +239,8 @@ test("agentEnv keeps the provider key and the process names, and no credential p
   assert.deepEqual(Object.keys(env).sort(), ["ANTHROPIC_API_KEY", "AWS_REGION", "HOME", "PATH"]);
 });
 
-// A guard is asked about one tool call now, not handed a `PreToolUse` hook event,
-// so the helper builds the call and reads the contract's own decision.
+// A guard is asked about one tool call, so the helper builds the call and reads
+// the contract's own decision.
 const guardCall = async (guard: ToolCallHandler, tool: string, input: unknown) =>
   guard({ toolName: tool, input: input as Record<string, unknown> });
 

@@ -12,15 +12,8 @@ import type { AgentConfig } from "./types";
 
 // What `runAgent` is now, and what these tests pin.
 //
-// Under S2 the implementation was the Claude Agent SDK and `agent.test.ts`
-// compared `claudeOptions` against the option object the SDK had been given
-// before the refactor, with `forceSynchronousTaskHook` and `toPreToolUseHook`
-// pinned as the harness's own vocabulary. **All four went in S5** and their
-// tests with them, because the harness they described was going; S6 removed the
-// dependency, so those names cannot come back without a deliberate revert.
-//
-// What replaces them is the part of S5 that is delegate's own: the step counter,
-// the spend counter and the abort. The plan asks for a "test that each fires", and
+// `runAgent` is delegate's own step counter, spend counter and abort over the AI
+// SDK, so these tests pin those, not a provider's option object. The plan asks for a "test that each fires", and
 // the tests below are that, plus the pieces the counters read.
 
 const baseConfig = (overrides: Partial<AgentConfig> = {}): AgentConfig => ({
@@ -414,13 +407,9 @@ describe("toolNamesFor", () => {
   });
 
   it("carries no default allowlist, so `Skill` stays out even when the agent declares nothing", () => {
-    // Step 6 of `docs/delegate-harness-migration.md` lists "`Skill` out of the
-    // default allowlist (`agent.ts:80`)", and S5 got there by a wider route: it
-    // deleted the default list rather than trimming it, so the answer is now
-    // `Object.keys(config.tools)` and an agent that declares no tools has none.
-    // Pinned because the property is what the step wanted and a default list is
-    // the shape that would bring `Skill` back: it was the Agent SDK's skill
-    // loader, and nothing in this runtime implements it.
+    // The answer is `Object.keys(config.tools)`, so an agent that declares no
+    // tools has none. A default list is the shape that would bring `Skill` back,
+    // and nothing in this runtime implements it.
     const config = baseConfig({ tools: { Read: {} } });
     const names = toolNamesFor(config, {});
     assert.deepEqual(names, ["Read"]);

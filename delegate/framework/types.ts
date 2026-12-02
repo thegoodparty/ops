@@ -2,11 +2,8 @@
 //
 import type { ModelMessage } from "ai";
 
-// The contract has no harness vendor in it. It was written neutral in S2, while
-// the Claude Agent SDK still answered, and S6 is the step that removed that
-// implementation and the dependency with it — so the abstraction now has one
-// implementation rather than two, and it stays because it is what keeps a second
-// provider, or a second call shape, a local change instead of a rewrite.
+// The contract has no call-layer vendor in it, which keeps a second provider, or
+// a second call shape, a local change instead of a rewrite.
 //
 // The shapes are modelled on the AI SDK's (`ToolSet`, a guard over one tool call,
 // an `Output.object` ask) rather than imported from it where they could be, so a
@@ -47,8 +44,7 @@ export type ToolSet = Record<string, Tool>;
  * implementation for each name the runtime knows (`Read`, `Grep`, `Glob`, the
  * four `mcp__git__*`), and answers any other name with a sentence rather than
  * leaving it undefined. The declared list is therefore the ceiling as well as the
- * offer, which is the authority the SDK's `tools` + `allowedTools` pair gave
- * before S5 and the one `toolNamesFor` re-derives from `allowedTools` now.
+ * offer, and `toolNamesFor` narrows it by `allowedTools`.
  */
 export const toolSet = (...names: readonly string[]): ToolSet =>
   Object.fromEntries(names.map((name) => [name, {}]));
@@ -111,13 +107,11 @@ export type SubagentDefinition = {
 };
 
 /**
- * Token counts for one run, per component. The split exists because the two
- * call layers delegate has run under disagree about what "input tokens" means:
- * Claude's `usage.input_tokens` excluded the cached ones, and the AI SDK's
- * `inputTokens` includes them. Naming the components separately is what let S5
- * map its numbers onto these without silently comparing a total to a remainder,
- * and it is what keeps a stored record from a Claude run comparable to a new
- * one — `ReviewRecord` did not change, so both are replayed side by side.
+ * Token counts for one run, per component. The split exists because providers
+ * disagree about what "input tokens" means: Claude's `usage.input_tokens`
+ * excludes the cached ones, and the AI SDK's `inputTokens` includes them. Naming
+ * the components separately avoids silently comparing a total to a remainder, and
+ * keeps stored records comparable across runs.
  *
  * A run's total prompt tokens are `inputTokens + cacheReadTokens +
  * cacheWriteTokens`; the sum is left to the reader because the components are

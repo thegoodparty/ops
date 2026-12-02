@@ -72,25 +72,15 @@ export const createApiBlockJudge = (model: JudgeModel): BlockJudge => async (rea
 // Three tries, then the error stands: a judge that cannot answer fails the
 // scoring step rather than counting as a miss.
 //
-// **The no-API-key path went with the Agent SDK, and nothing replaces it.** It
-// ran the judge through `query()` against a Claude Code subscription login, which
-// is not a credential the AI SDK can reach: `@ai-sdk/anthropic` takes an API key
-// or a bearer token, and a subscription login is an OAuth cache file the CLI owns.
-// So `ANTHROPIC_API_KEY` is now the judge's only credential, and a missing one is
-// a configuration error answered once rather than retried three times: retrying
-// cannot conjure a key, and the message is the same on every attempt.
-//
-// What went with it is `parseBlockJudgment` and its test. That function existed to
-// read a judgment object out of the CLI's free-text answer; the API path returns
-// the answer as a `record_match` tool call, and `createApiBlockJudge`'s own test
-// pins the half that still matters — a reply with no call, or one off-schema, is a
-// judge failure rather than a pass.
+// `ANTHROPIC_API_KEY` is the judge's only credential. A missing one is a
+// configuration error, so it is thrown once rather than retried: retrying cannot
+// conjure a key and the message is the same on every attempt.
 export const defaultBlockJudge = (env: NodeJS.ProcessEnv = process.env): BlockJudge => {
   const apiKey = env.ANTHROPIC_API_KEY;
   return async (reason, findings) => {
     if (!apiKey) {
       throw new Error(
-        "the block judge needs ANTHROPIC_API_KEY: the Claude Code login path went with the Claude Agent SDK in step 6 of docs/delegate-harness-migration.md",
+        "the block judge needs ANTHROPIC_API_KEY, and there is no login fallback",
       );
     }
     const judge = createApiBlockJudge(createAnthropicJudgeModel({ apiKey, tool: MATCH_TOOL }));

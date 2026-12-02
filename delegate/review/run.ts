@@ -73,13 +73,11 @@ export type ReviewTrigger = ReviewRecord["trigger"];
 // reads one. Keeping the prefixes would carry two namespaces of dead configuration
 // into a process whose environment is meant to be a short, reviewable list.
 //
-// **`ANTHROPIC_MODEL` went in S6, with the Claude Agent SDK dependency.** The CLI
-// read it to override the model; the AI SDK does not. Of the `ANTHROPIC_*` names,
-// `@ai-sdk/anthropic` reads exactly two — `ANTHROPIC_API_KEY` and
-// `ANTHROPIC_BASE_URL` — and both stay. Asserting that from the installed package
-// rather than from the old list is also the check the plan's "no `ANTHROPIC_*`
-// variable reaches an agent" is about: a name in this set is a name the child can
-// read, so a dead one is leftover surface.
+// Of the `ANTHROPIC_*` names, `@ai-sdk/anthropic` reads exactly two,
+// `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, and only those are allowed. The
+// model is an argument to `createAnthropic()`, so `ANTHROPIC_MODEL` is refused: a
+// name in this set is a name the child can read, and a dead one is leftover
+// surface.
 const ENV_ALLOW_EXACT = new Set([
   // The child is a Node process: enough to start and to print.
   "PATH",
@@ -95,8 +93,7 @@ const ENV_ALLOW_EXACT = new Set([
   "AWS_DEFAULT_REGION",
   "AWS_REGION",
   // The provider key and base URL, by name. One key today; S7 and S9 add theirs
-  // beside it. `ANTHROPIC_MODEL` used to sit here and went in S6: the CLI read it,
-  // the AI SDK does not, and `createAnthropic()` takes the model as an argument.
+  // beside it.
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_BASE_URL",
 ]);

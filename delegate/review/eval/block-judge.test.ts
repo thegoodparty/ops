@@ -84,9 +84,8 @@ describe("defaultBlockJudge", () => {
   });
 
   it("with no API key, says so once rather than retrying a configuration error", async () => {
-    // The Claude Code login path that answered this case went with the Agent
-    // SDK in step 6. What a local run without a key gets now is a sentence
-    // naming the key it needs, not three attempts and a 401.
+    // A run without a key gets a sentence naming the key it needs, not three
+    // attempts and a 401.
     let calls = 0;
     globalThis.fetch = (async () => {
       calls++;
