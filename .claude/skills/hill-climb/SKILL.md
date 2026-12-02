@@ -10,7 +10,7 @@ handing a human a PR with the evidence. You supply the judgment (diagnose, form 
 smallest change). You never measure by opinion, and you never grade your own work.
 
 There is one way to measure: **`review:arms` on this machine**, for any change to the reviewer,
-prompt text or structure. It needs local credentials — `ANTHROPIC_API_KEY` or a Claude Code login,
+prompt text or structure. It needs local credentials — `ANTHROPIC_API_KEY`,
 and `gh` auth. The cases are bundles in the repo, so nothing else is needed.
 
 ## Load the target config first

@@ -6,7 +6,7 @@ The mechanics live elsewhere: the eval and gate in [`delegate/review/eval/README
 
 ## Run locally
 
-Run `npm run -s review:arms` against local worktrees. You need `ANTHROPIC_API_KEY` (or a Claude Code login) and `gh` auth. Set a budget before starting and use the spend totals in `--out` to stay within it.
+Run `npm run -s review:arms` against local worktrees. You need `ANTHROPIC_API_KEY` and `gh` auth. Set a budget before starting and use the spend totals in `--out` to stay within it.
 
 ## When to climb
 
