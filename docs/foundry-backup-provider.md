@@ -324,9 +324,9 @@ the subscription an IaC act this repo can own. `@pulumi/azure-native` exposes
 `azure-native.subscription.Alias`, the `Microsoft.Subscription/aliases` resource,
 with `aliasName`, `billingScope`, `displayName` and `workload`
 ([Pulumi Registry, `azure-native.subscription.Alias`](https://www.pulumi.com/registry/packages/azure-native/api-docs/subscription/alias/),
-v3.32.0, read 2026-12-02). It is an ARM call against a **billing scope**, not
-against the subscription it creates: Microsoft documents it as needing an owner,
-contributor or Azure subscription creator role on an invoice section, or
+v3.32.0, read 2026-12-02). It is an ARM call authorised by a **billing-scope
+role**, not by the subscription it creates: Microsoft documents it as needing an
+owner, contributor or Azure subscription creator role on an invoice section, or
 owner/contributor on a billing profile or billing account, and the new
 subscription lands in the **root management group**, where
 `azure-native.management.ManagementGroupSubscription` can associate it elsewhere
