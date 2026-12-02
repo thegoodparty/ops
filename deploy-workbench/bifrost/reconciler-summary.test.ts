@@ -24,11 +24,29 @@ import {
  *    never happened.
  */
 
-const loop = (outcome: "converged" | "aborted" = "converged") => ({
+const loop = (outcome: "converged" | "aborted" | "not-run" = "converged") => ({
   outcome,
   changed: 0,
   unchanged: 1,
   skipped: 0,
+});
+
+/**
+ * The config half's summary: a loop summary plus the count of forced pricing
+ * syncs, which is a deploy's 1 and a tick's 0.
+ */
+const configLoop = (
+  outcome: "converged" | "aborted" | "not-run" = "converged",
+  pricingSyncs = 1,
+) => ({ ...loop(outcome), pricingSyncs });
+
+/** The freshness half: a healthy run finds nothing bare and pulls nothing. */
+const pricing = (overrides: Record<string, unknown> = {}) => ({
+  outcome: "converged" as const,
+  bareBefore: 0,
+  bareAfter: 0,
+  synced: 0,
+  ...overrides,
 });
 
 const summary = (
@@ -38,7 +56,8 @@ const summary = (
   trigger: "deploy",
   revocation: { outcome: "ok", kept: 1, deactivated: 0, skipped: 0 },
   governance: loop(),
-  config: loop(),
+  config: configLoop(),
+  pricing: pricing(),
   ...overrides,
 });
 
@@ -204,7 +223,8 @@ describe("the summary", () => {
       trigger: "deploy",
       revocation: summary().revocation,
       governance: loop(),
-      config: loop(),
+      config: configLoop(),
+      pricing: pricing(),
     }).outcome, "converged");
 
     // An aborted governance loop wrote nothing, so a deploy asserting converged
@@ -213,14 +233,16 @@ describe("the summary", () => {
       trigger: "schedule",
       revocation: summary().revocation,
       governance: loop("aborted"),
-      config: loop(),
+      config: configLoop(),
+      pricing: pricing(),
     }).outcome, "not-converged");
 
     assert.equal(summarizeRun({
       trigger: "schedule",
       revocation: { outcome: "aborted", kept: 0, deactivated: 0, skipped: 0 },
       governance: loop(),
-      config: loop(),
+      config: configLoop(),
+      pricing: pricing(),
     }).outcome, "not-converged");
   });
 
@@ -233,7 +255,8 @@ describe("the summary", () => {
       trigger: "schedule",
       revocation: summary().revocation,
       governance: loop(),
-      config: { outcome: "not-run", changed: 0, unchanged: 0, skipped: 0 },
+      config: configLoop("not-run", 0),
+      pricing: pricing(),
     });
     assert.equal(scheduled.outcome, "converged");
     assert.equal(scheduled.config.outcome, "not-run");
@@ -242,7 +265,8 @@ describe("the summary", () => {
       trigger: "deploy",
       revocation: summary().revocation,
       governance: loop(),
-      config: { outcome: "not-run", changed: 0, unchanged: 0, skipped: 0 },
+      config: configLoop("not-run", 0),
+      pricing: pricing(),
     });
     assert.equal(deployed.outcome, "not-converged");
   });
@@ -254,7 +278,8 @@ describe("the summary", () => {
       trigger: "deploy",
       revocation: { outcome: "ok", kept: 3, deactivated: 1, skipped: 0 },
       governance: { outcome: "converged", changed: 2, unchanged: 4, skipped: 1 },
-      config: { outcome: "converged", changed: 0, unchanged: 5, skipped: 2 },
+      config: { outcome: "converged", changed: 0, unchanged: 5, skipped: 2, pricingSyncs: 1 },
+      pricing: pricing({ synced: 1, bareBefore: 2 }),
     });
 
     assert.deepEqual(run.revocation, {

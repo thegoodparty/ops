@@ -148,6 +148,23 @@ a later tag. It holds:
   (`allow_direct_keys: false`), content logging is off with no per-request
   override, metadata logging is on with an explicit 90-day retention, and the
   gateway's public origin is the only allowed CORS origin.
+- **Framework pricing.** `framework.pricing.pricing_sync_interval: 3600`, the
+  schema's own floor (`transports/config.schema.json`, `$defs/pricing_config`:
+  minimum 3600, default 86400), so the gateway re-reads the pricing datasheet at
+  most an hour after it moves instead of a day. The gateway's worker tick is an
+  hour as well, so a smaller number would parse and change nothing. **The file
+  alone does not apply it**: the database row beats `config.json`
+  (`ResolveFrameworkPricingConfig`, "DB > config.json > built-in defaults"), so
+  the reconciler converges this block through `PUT /api/config` with
+  `framework_config` on every apply. `framework` is on the live half of
+  `BIFROST_LIVE_PATHS` for that reason — an edit that neither rolled the task nor
+  converged would apply nowhere. The deploy also forces one
+  `POST /api/pricing/force-sync` per apply, and the five-minute janitor tick
+  forces another only when a model the set serves has no catalog row, which is
+  the path a row upstream publishes after the last deploy takes. Ladder,
+  failure rules and the residual risks:
+  [`docs/bifrost-gateway.md`](../../docs/bifrost-gateway.md), "Model metadata and
+  pricing freshness".
 - **Governance.** `auth_config` is present with `is_enabled: false`: Bifrost's
   own dashboard login is off, and oauth2-proxy plus the allowlist is the only
   gate a human passes. At the pinned tag a file's `auth_config` is *not*
@@ -294,7 +311,7 @@ no secret by construction (the test above enforces it), so encryption would buy
 nothing, while a `SecureString` would make the ECS agent need `kms:Decrypt` on
 the account's `aws/ssm` key — either a wildcard key resource or a deploy-time
 `kms` lookup that a `preview` would then need permission to run. Standard tier
-holds 4 KiB and the file is **3,608 bytes**, so there are 488 bytes left rather
+holds 4 KiB and the file is **3,689 bytes**, so there are 407 bytes left rather
 than the room one earlier version of this paragraph claimed. Most of that was
 recovered rather than always there: the file sat at 4,085 bytes, 11 under the
 ceiling, until the three Fireworks alias descriptions moved into
@@ -313,12 +330,12 @@ committed allowlist of leaf paths (`BIFROST_BOOT_ONLY_PATHS` in `ecs.ts`). What
 is boot-only is the two store connection blocks, `encryption_key`, `setup_token`,
 `source_of_truth` and `providers.*.keys[].value`; a change to any of those still
 registers a new task-definition revision and the service's stop-before-start
-rollout picks it up. A change to the live subset — client config, provider
-metadata, a key's models/aliases/weight, the model catalog, governance — no
-longer moves the digest, so it does not roll the task. **Until the reconciler
-lands (steps 3 to 5 of the same plan) that also means such a change does not
-reach the running task at all**: the parameter is updated and the running task
-keeps what it booted with until something else rolls it. That is the intended
+rollout picks it up. A change to the live subset — client config, the framework
+pricing block, provider metadata, a key's models/aliases/weight, the model
+catalog, governance — no longer moves the digest, so it does not roll the task.
+**Until the reconciler lands (steps 3 to 5 of the same plan) that also means such
+a change does not reach the running task at all**: the parameter is updated and
+the running task keeps what it booted with until something else rolls it. That is the intended
 trade of the plan — the roll was an outage for an edit that needs none — and it
 is stated here because it is a behaviour this file's readers will otherwise
 assume away. Without the digest at all the apply would update the parameter and
@@ -425,7 +442,7 @@ the template's" would invite a reader to think the two differ. Naming
 wire, so an override that narrows one provider states the whole list it means.
 
 The reason it is a second parameter and not more of the first is the tier
-ceiling: `config.json` is **3,608 bytes** against the standard tier's 4 KiB,
+ceiling: `config.json` is **3,689 bytes** against the standard tier's 4 KiB,
 and the two governance documents have separate lifetimes anyway. Both are
 checked against the ceiling by `governance-parameters.test.ts`, which fails the
 build rather than the apply.

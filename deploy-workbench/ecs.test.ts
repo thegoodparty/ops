@@ -1858,10 +1858,11 @@ describe("bifrost ecs", () => {
   });
 
   it("keeps config.json inside the SSM standard tier, with the headroom the comments now claim", () => {
-    // 3,608 bytes against the standard tier's 4 KiB, measured on 2026-11-10
+    // 3,689 bytes against the standard tier's 4 KiB, measured on 2026-11-10
     // after the three Fireworks alias descriptions moved into
-    // `docs/bifrost-fireworks-model-metadata.md` and re-measured on 2026-12-01
-    // after the Amazon Ergo swap: 488 bytes of headroom, not the
+    // `docs/bifrost-fireworks-model-metadata.md`, re-measured on 2026-12-01
+    // after the Amazon Ergo swap and again after the `framework.pricing` block
+    // that shortens the pricing sync interval: 407 bytes of headroom, not the
     // 11 the file had while those descriptions were in it and not the couple of
     // kilobytes a comment in `ecs.ts` and one in `bifrost/README.md` used to
     // claim. The number is asserted rather than left to a comment, because the
@@ -1877,8 +1878,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES - bytes,
-      488,
-      "the 488-byte headroom in the ecs.ts comment block must be the measured one",
+      407,
+      "the 407-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

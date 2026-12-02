@@ -57,8 +57,12 @@ sentence, and each code points at a different cause:
 | `membership-unavailable` | the cross-account read to the management account failed ("could not assume the directory role") | the `bifrost-vk-reader` trust in `deploy/components/bifrost-vk-reader.ts` and this function's role |
 | `gateway-unavailable` | the setup token could not be read ("could not read the setup token") | `BIFROST_SETUP_TOKEN` in the `bifrost/gateway` secret |
 | `desired-state-unavailable` | a governance document or `/bifrost/config` is absent or unreadable | `aws ssm get-parameter --name /bifrost/governance-overrides`; a bad *parse* is a red `deploy-workbench` run, not this alarm, so suspect a **deleted** parameter |
-| `config-unavailable` | the gateway's live config could not be read | the gateway call section below |
+| `config-unavailable` | the gateway's live config, or one served model's catalog row, could not be read | the gateway call section below |
 | `convergence-failed` | everything was read, and a write or the convergence itself failed | the gateway call section below, then `vk-janitor-core.ts` |
+| `pricing-sync-failed` | a `deploy-workbench` apply forced a pricing sync and the gateway refused it | the gateway call section below, then `POST /api/pricing/force-sync` by hand (`bifrost-gateway.md`, "Model metadata and pricing freshness") |
+A bare pricing row is **not** in that table any more: it is a state outside this
+repository, so it no longer fails the run and no longer holds this alarm open. It
+has its own alarm, below.
 
 ### 2. The two causes that are not this alarm's fault
 
@@ -98,6 +102,49 @@ places a fix belongs; this entry is the triage.
 **Status:** not rehearsed. Written with step 6, which built the alarm, so the
 steps above have been read against the code but not yet run against a real
 failure.
+
+---
+
+## The reconciler reports a bare model
+
+**Alarm:** `bifrost-vk-janitor-pricing-bare` (metric
+`Bifrost/Reconciler/ServedModelsBare`, from the reconciler's
+`bifrost-pricing-bare` marker line — the same run logs
+`bifrost-pricing-refresh` with the counts and ids).
+
+A served model has no context window and no price in Bifrost's model catalog, so
+`/v1/models` lists it **bare**, `gp-pi` falls back to its own defaults (128K, $0),
+and every request on that model logs at $0. The reconciler reports it and keeps
+running: this is a gap in a table outside this repository, not a failure of the
+reconciler, so it gets its own alarm rather than holding
+`bifrost-vk-janitor-not-converging` open for as long as the gap lasts.
+
+**The alarm is on six consecutive five-minute periods**, half an hour of the same
+gap, so a single tick — or a datasheet that is mid-publish — is not a page.
+
+1. Read the last line that carries the ids and the rows:
+   `aws logs tail /aws/lambda/bifrost-vk-janitor --since 1h --region us-west-2`
+   and look for `bifrost-pricing-bare` (the alarm's marker, with `bareAfter`,
+   `ids` and `sources`) and the `"event":"bifrost-pricing-refresh"` line it
+   follows, which is the run summary. `bareAfter` is how many served ids are
+   affected, `ids` is what `/v1/models` shows, and `sources` is the datasheet
+   row whose absence caused it.
+2. Check the datasheet itself: `https://getbifrost.ai/datasheet` for the entry
+   named in `sources`, and try it with a cache-busting query — a stale CDN edge
+   answers the old body, and `force-sync` cannot tell that apart from a row that
+   does not exist (`bifrost-gateway.md`, "Model metadata and pricing freshness").
+3. The run's own pull already happened, so a manual `POST /api/pricing/force-sync`
+   is only worth trying when step 2 shows the row and step 1 shows the gateway
+   without it.
+4. The three outcomes, in order of preference: upstream publishes the row (nothing
+   to do here), the model leaves the workbench set (`bifrost/config.json`), or —
+   while waiting — the reconciler asserts the values itself from
+   `bifrost/model-metadata-overrides.json` with `is_custom: true`, which is the
+   supported way to serve a model the datasheet does not describe. The entry
+   retires itself once upstream carries the same values.
+
+**Do not** silence this alarm to clear it. A bare model is a wrong price on every
+request on it, and the ids in the log line are the fix.
 
 ---
 

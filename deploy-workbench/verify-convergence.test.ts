@@ -33,7 +33,14 @@ const summary = (
   trigger: "deploy",
   revocation: { outcome: "ok", kept: 1, deactivated: 0, skipped: 0 },
   governance: { outcome: "converged", changed: 0, unchanged: 2, skipped: 0 },
-  config: { outcome: "converged", changed: 1, unchanged: 0, skipped: 2 },
+  config: {
+    outcome: "converged",
+    changed: 1,
+    unchanged: 0,
+    skipped: 2,
+    pricingSyncs: 1,
+  },
+  pricing: { outcome: "converged", bareBefore: 0, bareAfter: 0, synced: 0 },
   ...overrides,
 });
 
@@ -220,6 +227,9 @@ describe("the failure message", () => {
     assert.match(message, /converged/);
     assert.match(message, /config changed 1/);
     assert.match(message, /governance changed 0/);
+    // The one write that is not a diff: a deploy that converged printed 1 here,
+    // and a 0 is a deploy that did not force the datasheet refresh it owes.
+    assert.match(message, /pricing syncs 1/);
   });
 });
 
