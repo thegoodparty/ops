@@ -3,8 +3,10 @@
  * since step 3 of `docs/bifrost-reconciler.md`, the reconciler's as well.
  *
  * The thin shell around `vk-janitor-core.ts`. It assumes the read-only
- * membership role, reads the setup token, reads the three SSM parameters the
- * desired state lives in, reads the gateway's keys over HTTP, writes the `PUT`s
+ * membership role, reads the setup token, reads the four SSM parameters the
+ * desired state lives in (`TEMPLATE_PARAMETER_NAME`, `OVERRIDES_PARAMETER_NAME`,
+ * `CONFIG_PARAMETER_NAME`, `METADATA_PARAMETER_NAME`), reads the gateway's keys
+ * over HTTP, writes the `PUT`s
  * the two loops decide on, and logs what it did. The decisions — marker only,
  * empty group aborts, the once-only retention timer, every read before the first
  * write, diff before write — are in the core so they can be tested without an
@@ -49,6 +51,10 @@
  *   TEMPLATE_PARAMETER_NAME   `/bifrost/vk-mint-template`, the default shape
  *   OVERRIDES_PARAMETER_NAME  `/bifrost/governance-overrides`, the per-person
  *                             document
+ *   CONFIG_PARAMETER_NAME     `/bifrost/config`, the committed gateway file the
+ *                             config half converges and the pricing half reads
+ *   METADATA_PARAMETER_NAME   `/bifrost/model-metadata-overrides`, the committed
+ *                             model metadata the metadata half applies
  */
 
 import {
