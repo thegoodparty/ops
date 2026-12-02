@@ -126,7 +126,8 @@ Each step needs the person named. Do them in order.
    `scim:read` (user and group lookups) and nothing else; sheriff asks for
    exactly those two, so a token request fails if the secret has fewer. Do not
    add `authentication`, which can mint tokens with any scope. Scopes cannot be
-   changed later, and the lifetime is at most 730 days, so note the expiry.
+   changed later. The secret in use has a 90-day lifetime, so it has to be
+   rotated; see "Rotating the Databricks secret" below.
 
    The secret is shown once. Keep it for step 5 and nowhere else.
 
@@ -186,6 +187,36 @@ Each step needs the person named. Do them in order.
    and `admin` rule sets, the same read-modify-write as step 4, keeping the
    manager rules. Until you do, the sweeper logs them as `membership.unmanaged`
    on every pass and the time limit means little.
+
+## Rotating the Databricks secret
+
+The `sheriff-databricks` OAuth secret expires 90 days after it is generated.
+When it expires, sheriff cannot get a Databricks token: new Databricks requests
+fail, and expired grants cannot be revoked (the sweeper logs `sweep.failed`
+and the scheduled revoke logs `membership.orphaned`). AWS admin is not
+affected. Rotate it a week or two before it expires.
+
+1. **Generate the new secret** (a Databricks account admin). In the account
+   console, open User management, Service principals, `sheriff-databricks`,
+   Secrets. Click **Clone** on the current secret: that copies its scopes and
+   lifetime. Check the new secret has exactly `access-management` and
+   `scim:read`, and not `authentication`. Sheriff asks for exactly those two
+   scopes, so a secret with different ones will not work. Copy the secret; it
+   is shown once.
+2. **Put it in the `sheriff` secret** (an engineer with AWS admin, through
+   `/breakglass`). In the infrastructure account (394495727159), us-west-2,
+   open Secrets Manager, `sheriff`, Retrieve secret value, Edit. Replace only
+   `DATABRICKS_CLIENT_SECRET`. The client id and account id do not change.
+3. **Leave the old secret alone for a day.** The Lambda caches the secret per
+   running instance, so an instance started before step 2 keeps using the old
+   one until it is recycled. Both secrets work until the old one is deleted or
+   expires.
+4. **Check it** (optional). Run `npx tsx deploy-infrastructure/sheriff/smoke-databricks.ts`
+   read-only with the new secret, or request and approve a short `pii_viewer`
+   grant in Slack.
+5. **Delete the old secret** in the same Secrets tab.
+6. **Note the new expiry date** wherever the reminder lives, so the next
+   rotation is not missed.
 
 ## Checking the audit log
 
