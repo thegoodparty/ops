@@ -232,6 +232,11 @@ jobs:
             --layout runs \
             --out ./eval-expected-main
 
+      # The App token above expires an hour after it is minted, and replaying
+      # every case runs longer. With --mirror-dir the replay fetches every sha
+      # it needs into one mirror per repo before the first case starts, so no
+      # case reaches GitHub after the hour (run 46778892911: every clone after
+      # it failed with HTTP 401 and was scored as a failed case).
       - name: Replay main
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -246,7 +251,8 @@ jobs:
             --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
             --variant main-${{ needs.prepare.outputs.main_sha7 }} \
             --out ./eval-expected-main \
-            --work-dir ${{ runner.temp }}/work-expected-main
+            --work-dir ${{ runner.temp }}/work-expected-main \
+            --mirror-dir ${{ runner.temp }}/mirrors
 
       # Uploaded even when the replay failed, so the good runs still reach the
       # cache. Hidden files are included for the pulled-results marker.
@@ -317,6 +323,9 @@ jobs:
           private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
           owner: thegoodparty
 
+      # A mirror for the same reason as main's replay: the token expires
+      # before the replay ends. A PR branch without the up-front fetch still
+      # fetches each sha into the mirror as its case starts.
       - name: Run expected-result cases
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -332,7 +341,8 @@ jobs:
             --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
             --variant pr-${{ needs.prepare.outputs.sha7 }} \
             --out ../eval-expected \
-            --work-dir ${{ runner.temp }}/work-expected
+            --work-dir ${{ runner.temp }}/work-expected \
+            --mirror-dir ${{ runner.temp }}/mirrors
 
       - name: Upload PR results
         if: always()

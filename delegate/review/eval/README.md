@@ -152,7 +152,7 @@ npm run review:arms -- --manifest ~/delegate-lab/manifest.json --arms main=.,ide
 ```
 
 - A bundle case whose `source` is `simulated` gets its head commit rebuilt from the diff; any other source is a real PR, and its head is fetched from GitHub.
-- `--mirror-dir` (default under `--work-dir`) keeps one bare clone per repo. Each replay is a `--shared` clone of it, and every sha the cases need is fetched once before the arms start.
+- `--mirror-dir` (default under `--work-dir`) keeps one bare clone per repo. Each replay is a `--shared` clone of it, and every sha the cases need is fetched once before the arms start. `review:expect -- --mode replay --mirror-dir <dir>` does the same before its first case, which is why CI passes it: the GitHub App token it clones with expires after an hour, and a full replay runs longer.
 - Runs are keyed by commit and case id, not by the case's contents. After editing a case, delete its directory under `<out>/runs/*/`.
 
 ## Mining candidate cases
