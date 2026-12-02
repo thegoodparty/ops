@@ -1,5 +1,9 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
+import {
+  DELEGATE_BEDROCK_REVIEWER_ROLE_ARN,
+  delegateBedrockEnvironment,
+} from "../delegate-bedrock";
 
 export interface WorkerConfig {
   imageUri: string;
@@ -8,6 +12,44 @@ export interface WorkerConfig {
   subnetIds: string[];
   securityGroupIds: string[];
 }
+
+// The task role's inline policy, kept pure so a test can read its statements.
+// No `bedrock:*` action: the reviewer reaches Bedrock only by assuming the
+// role in the infrastructure account and handing the child a short-term bearer
+// token, so the child never sees AWS credentials.
+export const workerTaskRolePolicy = {
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Effect: "Allow",
+      Action: [
+        "ssmmessages:OpenDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:CreateControlChannel",
+      ],
+      Resource: ["*"],
+    },
+    {
+      Sid: "ReviewBucketObjects",
+      Effect: "Allow",
+      Action: ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"],
+      Resource: ["arn:aws:s3:::delegate-reviews/*"],
+    },
+    {
+      Sid: "ReviewBucketList",
+      Effect: "Allow",
+      Action: ["s3:ListBucket"],
+      Resource: ["arn:aws:s3:::delegate-reviews"],
+    },
+    {
+      Sid: "AssumeDelegateBedrockReviewer",
+      Effect: "Allow",
+      Action: "sts:AssumeRole",
+      Resource: DELEGATE_BEDROCK_REVIEWER_ROLE_ARN,
+    },
+  ],
+};
 
 export const createWorker = (config: WorkerConfig) => {
   const cluster = new aws.ecs.Cluster("agentCluster", {
@@ -95,33 +137,7 @@ export const createWorker = (config: WorkerConfig) => {
     inlinePolicies: [
       {
         name: "inline",
-        policy: JSON.stringify({
-          Version: "2012-10-17",
-          Statement: [
-            {
-              Effect: "Allow",
-              Action: [
-                "ssmmessages:OpenDataChannel",
-                "ssmmessages:OpenControlChannel",
-                "ssmmessages:CreateDataChannel",
-                "ssmmessages:CreateControlChannel",
-              ],
-              Resource: ["*"],
-            },
-            {
-              Sid: "ReviewBucketObjects",
-              Effect: "Allow",
-              Action: ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"],
-              Resource: ["arn:aws:s3:::delegate-reviews/*"],
-            },
-            {
-              Sid: "ReviewBucketList",
-              Effect: "Allow",
-              Action: ["s3:ListBucket"],
-              Resource: ["arn:aws:s3:::delegate-reviews"],
-            },
-          ],
-        }),
+        policy: JSON.stringify(workerTaskRolePolicy),
       },
     ],
   });
@@ -160,6 +176,11 @@ export const createWorker = (config: WorkerConfig) => {
           // The image tag is the ops commit; the review record stores it as
           // agentVersion so evals can name the variant that produced a review.
           { name: "AGENT_VERSION", value: config.imageUri.split(":").pop() ?? "unknown" },
+          // Not secrets: the reviewer role to assume for a Bedrock bearer
+          // token, and the prod profile map. Empty until the profile ARNs are
+          // filled in `deploy/delegate-bedrock.ts` after the infrastructure
+          // stack applies.
+          ...delegateBedrockEnvironment(),
         ],
         secrets: config.secretKeys.sort().map((key) => ({
           name: key,

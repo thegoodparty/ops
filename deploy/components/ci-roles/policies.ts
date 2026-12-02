@@ -20,6 +20,7 @@ import {
   MANAGEMENT_ACCOUNT_ID,
   WORKBENCH_ACCOUNT_ID,
 } from "../../../utils/accounts";
+import { DELEGATE_BEDROCK_EVAL_ROLE_ARN } from "../../delegate-bedrock";
 
 // The assume-role document carries a Principal, which PolicyStatement does
 // not model, so it gets its own narrow type rather than widening that one.
@@ -534,6 +535,14 @@ export const githubActionsDelegateEval: PolicyDocument = {
       Effect: "Allow",
       Action: "s3:ListBucket",
       Resource: "arn:aws:s3:::delegate-reviews",
+    },
+    // Short-term Bedrock bearer tokens for the eval run, minted from a role in
+    // the infrastructure account that can invoke only delegate's eval profiles.
+    {
+      Sid: "AssumeDelegateBedrockEval",
+      Effect: "Allow",
+      Action: "sts:AssumeRole",
+      Resource: DELEGATE_BEDROCK_EVAL_ROLE_ARN,
     },
   ],
 };

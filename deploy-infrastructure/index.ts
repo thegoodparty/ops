@@ -4,6 +4,7 @@ import { INFRASTRUCTURE_ACCOUNT_ID } from "../utils/accounts";
 import { createDeployRole, DEPLOY_ROLE_NAME } from "./deploy-role";
 import { createPreviewRole } from "./preview-role";
 import { createAgentSwarm } from "./agent-swarm";
+import { createDelegateBedrock } from "./delegate-bedrock";
 import { createSheriff } from "./sheriff-lambda";
 import { createGroupSync } from "./group-sync-lambda";
 import { createInfraZone } from "./dns";
@@ -182,6 +183,18 @@ const agentSwarm = createAgentSwarm({ provider, zone: infraZone });
 
 export const delegateSwarmInstanceId = agentSwarm.instance.id;
 export const delegateSwarmPublicIp = agentSwarm.eip.publicIp;
+
+// Delegate's Bedrock access: four tagged application inference profiles and
+// two roles that can invoke only their own two. See delegate-bedrock.ts. The
+// profile ARNs are assigned by Bedrock on creation: after the first apply, copy
+// `delegateBedrockProdProfiles` into deploy/delegate-bedrock.ts (the worker's
+// environment), and `delegateBedrockEvalProfiles` into the eval workflow.
+const delegateBedrock = createDelegateBedrock({ provider });
+
+export const delegateBedrockReviewerRoleArn = delegateBedrock.reviewerRole.arn;
+export const delegateBedrockEvalRoleArn = delegateBedrock.evalRole.arn;
+export const delegateBedrockProdProfiles = delegateBedrock.prodProfiles;
+export const delegateBedrockEvalProfiles = delegateBedrock.evalProfiles;
 
 // The break-glass Lambda, step 3 (dry) of docs/sheriff.md. The function
 // URL is the endpoint the separate break-glass Slack app points its slash
