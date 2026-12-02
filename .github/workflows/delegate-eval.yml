@@ -165,33 +165,56 @@ jobs:
           gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$body" || \
             echo "::warning::Could not post the did-not-start comment to the PR."
 
-  # The known-answer cases in expected/manifest.json. Main's answers to them
-  # are the baseline each case is read against: replayed (or pulled from the
-  # cache) in a main-only job, after the PR head's own replay rather than
-  # beside it, so only one side holds the provider at a time.
-  expected-main:
+  # Every replay, both sides, on one runner and in one job, so only one side
+  # holds the provider at a time by construction rather than by job ordering.
+  # The PR head's code runs first, in a container; main's replay follows it on
+  # the host, from main's own checkout, in this job's read-only eval role.
+  #
+  # What the container boundary buys: the PR's install and replays are the only
+  # code in this workflow a PR author controls, so they are the only code that
+  # runs where it cannot reach a credential it was not handed. It is handed a
+  # read-only clone token and the model key, by name, from this job's
+  # environment; nothing else crosses. In particular it never sees this job's
+  # OIDC token, its AWS credentials, its workflow token, main's checkout, the
+  # baseline or the scorer, and it has no docker socket and no host network.
+  #
+  # What it does not buy: one trusted Vitest scheduler over both variants. The
+  # suite file and the replay engine are part of the code under test, so the
+  # candidate's runs are scheduled by the candidate's own expect.ts. Moving
+  # that under this job's scheduler would need a protocol boundary for agent
+  # code, which is a platform rather than a fix. Two schedulers, one job.
+  expected-replay:
     permissions:
       contents: read
       id-token: write
-    # Ordered after the PR's replay, but not conditional on it succeeding. A
-    # PR replay that died still leaves the runs it finished, and a trusted
-    # verdict on those needs main's answers. Only a prepare that failed (which
-    # reports why and leaves no shas to check out) or a cancelled run skips
-    # this: there is nothing to read the baseline against then.
-    needs: [prepare, expected-pr]
+    needs: prepare
     if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     outputs:
       replay_key: ${{ steps.cache.outputs.replay_key }}
       suite: ${{ steps.cache.outputs.suite }}
-      results_artifact_id: ${{ steps.upload-results.outputs.artifact-id }}
+      results_artifact_id: ${{ steps.upload-main.outputs.artifact-id }}
+      candidate_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
+      # Main's tree, and only main's: the cases, the scoring, main's replay and
+      # the container's command all come from it. The PR head is a separate
+      # checkout below and is mounted read-only into the container, never run
+      # here.
       - name: Checkout main
         uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare.outputs.main_sha }}
           path: .
+
+      # A read-only snapshot of the case data, taken from main's checkout before
+      # anything of the PR's has run, so what the candidate replays cannot be
+      # changed by the candidate and is not a mount of main's checkout either.
+      # A copy of the cases alone: no scorer, no report, no workflow file.
+      - name: Snapshot the case data
+        run: |
+          mkdir -p "$RUNNER_TEMP/cases"
+          cp -a delegate/review/eval/expected/. "$RUNNER_TEMP/cases/"
 
       - uses: actions/setup-node@v6
         with:
@@ -201,12 +224,10 @@ jobs:
       - name: Install deps
         run: npm ci
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v5
-        with:
-          role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
-          aws-region: us-west-2
-
+      # Minted here, in this job's environment, and passed to the container by
+      # name only. It is read-only on the repos the cases clone and expires in
+      # an hour; the candidate's replays fetch every checkout up front into a
+      # mirror inside the container.
       - name: Create GitHub App token for repo cloning
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -214,6 +235,99 @@ jobs:
           app-id: ${{ vars.DELEGATE_EVAL_APP_ID }}
           private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
           owner: thegoodparty
+          # The candidate's container gets this token and nothing else. Read on
+          # contents is all a clone needs, and the App's installation on the
+          # reviewed repos grants no more.
+          permission-contents: read
+
+      # The PR head as a tree to copy, not a checkout to run: no dependency
+      # install and no post-checkout hook runs here, and
+      # `persist-credentials: false` keeps the token out of the tree the
+      # container copies.
+      - name: Checkout PR head (source for the container, never run here)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha }}
+          path: pr-src
+          persist-credentials: false
+
+      # Built from main's tree, so the image the candidate runs is main's
+      # definition of it and a PR cannot change the container it runs in. The
+      # build context is empty on purpose: the Dockerfile copies nothing in, so
+      # nothing of main's tree needs to reach the daemon.
+      - name: Build the candidate container
+        run: |
+          docker build -t delegate-eval-candidate:local \
+            -f delegate/review/eval/candidate.Dockerfile \
+            "$(mktemp -d)"
+
+      # The one step in this workflow that executes the PR's code. `tsx` here is
+      # main's, and the argv it builds is the whole boundary: the Docker
+      # arguments are asserted in `candidate-container.test.ts`. Its failure is
+      # not fatal to the job, because the runs it did finish still need main's
+      # answers; the gate is what fails.
+      - name: Replay the PR head in a container
+        id: candidate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PR_SRC: ${{ github.workspace }}/pr-src
+          CASES: ${{ runner.temp }}/cases
+          OUT: ${{ github.workspace }}/eval-expected
+        run: |
+          mkdir -p "$OUT"
+          ./node_modules/.bin/tsx delegate/review/eval/candidate-container.ts \
+            --pr-src "$PR_SRC" \
+            --cases "$CASES" \
+            --out "$OUT" \
+            --variant "pr-${{ needs.prepare.outputs.sha7 }}" \
+            --runs 3 \
+            --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
+            > "$RUNNER_TEMP/candidate-replay.log" 2>&1
+
+      # The results are the candidate's own output, so they are checked before
+      # anything reads them. The check is `candidate-results.ts`, tested there:
+      # only case directories the manifest names, only run result files,
+      # and no symlink in the tree. A candidate that pointed the gate at a path
+      # it did not write fails here rather than being read.
+      - name: Check the candidate wrote results and nothing else
+        id: candidate-results
+        continue-on-error: true
+        env:
+          OUT: ${{ github.workspace }}/eval-expected
+          CASES: ${{ runner.temp }}/cases
+          VARIANT: pr-${{ needs.prepare.outputs.sha7 }}
+        run: |
+          ./node_modules/.bin/tsx delegate/review/eval/candidate-results.ts \
+            --out "$OUT" \
+            --cases "$CASES" \
+            --variant "$VARIANT"
+
+      # Only a tree that passed the check above is published as the candidate's
+      # artifact: a failed check leaves nothing to score, so the gate reports
+      # the cases as runs that never happened rather than reading them.
+      - name: Upload the candidate's results
+        id: upload-candidate
+        if: steps.candidate-results.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: delegate-eval-expected-pr-${{ needs.prepare.outputs.sha7 }}
+          path: ${{ github.workspace }}/eval-expected/
+
+      # From here on this job is main's replay, and nothing of the PR's is
+      # reachable: the container is gone and its results are an artifact. Main
+      # still runs after a candidate replay that failed, so the runs it did
+      # finish can be read against a trusted baseline.
+      #
+      # AWS is assumed only now, after the container has exited: the eval role
+      # is read-only and is here for main's cache pull, and while the PR's code
+      # was running this job held no AWS credential for it to reach for.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
+          aws-region: us-west-2
 
       # The cache suite is also keyed on the tree of expected/, so an edited
       # case definition never reuses an answer to the old one.
@@ -232,30 +346,38 @@ jobs:
             --layout runs \
             --out ./eval-expected-main
 
-      # The App token above expires an hour after it is minted, and replaying
-      # every case runs longer. With --mirror-dir the replay fetches every sha
-      # it needs into one mirror per repo before the first case starts, so no
-      # case reaches GitHub after the hour (run 46778892911: every clone after
-      # it failed with HTTP 401 and was scored as a failed case).
+      - name: Create GitHub App token for main's clones
+        id: main-app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DELEGATE_EVAL_APP_ID }}
+          private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
+          owner: thegoodparty
+          permission-contents: read
+
+      # The App token expires an hour after it is minted, and replaying every
+      # case runs longer. With --mirror-dir the replay fetches every sha it
+      # needs into one mirror per repo before the first case starts, so no case
+      # reaches GitHub after the hour (run 46778892911).
       - name: Replay main
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.main-app-token.outputs.token }}
         run: |
           gh auth setup-git
           npm run -s review:expect -- \
             --mode replay \
             --runs 3 \
             --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
-            --variant main-${{ needs.prepare.outputs.main_sha7 }} \
+            --variant "main-${{ needs.prepare.outputs.main_sha7 }}" \
             --out ./eval-expected-main \
-            --work-dir ${{ runner.temp }}/work-expected-main \
-            --mirror-dir ${{ runner.temp }}/mirrors
+            --work-dir "$RUNNER_TEMP/work-expected-main" \
+            --mirror-dir "$RUNNER_TEMP/mirrors"
 
       # Uploaded even when the replay failed, so the good runs still reach the
       # cache. Hidden files are included for the pulled-results marker.
       - name: Upload main's results
-        id: upload-results
+        id: upload-main
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -263,89 +385,29 @@ jobs:
           path: ./eval-expected-main/
           include-hidden-files: true
 
+      # Last, so main's replay and its cache push still happen: a candidate
+      # whose results were not results is a failure of this job, not a reason
+      # to leave the baseline unrecorded.
+      - name: Fail if candidate execution or result validation failed
+        if: steps.candidate.outcome == 'failure' || steps.candidate-results.outcome == 'failure'
+        run: exit 1
+
+  # The only credential that can write the eval cache, and it lives in a called
+  # workflow whose trust accepts only that file. It uploads the artifact main's
+  # replay job reported the id of, so a candidate cannot substitute its own.
   expected-cache-push:
-    needs: [prepare, expected-main]
-    if: always() && needs.expected-main.outputs.results_artifact_id != ''
+    needs: [prepare, expected-replay]
+    if: always() && needs.expected-replay.outputs.results_artifact_id != ''
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/delegate-eval-cache-push.yml
     with:
-      artifact-id: ${{ needs.expected-main.outputs.results_artifact_id }}
-      replay-key: ${{ needs.expected-main.outputs.replay_key }}
-      suite: ${{ needs.expected-main.outputs.suite }}
+      artifact-id: ${{ needs.expected-replay.outputs.results_artifact_id }}
+      replay-key: ${{ needs.expected-replay.outputs.replay_key }}
+      suite: ${{ needs.expected-replay.outputs.suite }}
       layout: runs
       main-sha: ${{ needs.prepare.outputs.main_sha }}
-
-  # Executes the PR's code, with the read-only eval role.
-  expected-pr:
-    permissions:
-      contents: read
-      id-token: write
-    needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout main (cases and scoring)
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.prepare.outputs.main_sha }}
-          path: .
-
-      - name: Checkout PR head (agent under test)
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.prepare.outputs.head_sha }}
-          path: pr/
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install deps (pr)
-        run: npm ci
-        working-directory: pr/
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v5
-        with:
-          role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
-          aws-region: us-west-2
-
-      - name: Create GitHub App token for repo cloning
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.DELEGATE_EVAL_APP_ID }}
-          private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
-          owner: thegoodparty
-
-      # A mirror for the same reason as main's replay: the token expires
-      # before the replay ends. A PR branch without the up-front fetch still
-      # fetches each sha into the mirror as its case starts.
-      - name: Run expected-result cases
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          gh auth setup-git
-          cd pr && npm run -s review:expect -- \
-            --mode replay \
-            --manifest ../delegate/review/eval/expected/manifest.json \
-            --runs 3 \
-            --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
-            --variant pr-${{ needs.prepare.outputs.sha7 }} \
-            --out ../eval-expected \
-            --work-dir ${{ runner.temp }}/work-expected \
-            --mirror-dir ${{ runner.temp }}/mirrors
-
-      - name: Upload PR results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: delegate-eval-expected-pr-${{ needs.prepare.outputs.sha7 }}
-          path: ./eval-expected/
 
   # Scores and gates with main's code, so a PR cannot change the cases or the
   # scoring it is graded on. No AWS credentials: it reads main's results and the
@@ -357,7 +419,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    needs: [prepare, expected-main, expected-pr]
+    needs: [prepare, expected-replay]
     if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -377,21 +439,25 @@ jobs:
         run: npm ci
 
       - name: Download main's results
+        if: needs.expected-replay.outputs.results_artifact_id != ''
         uses: actions/download-artifact@v4
         with:
-          name: delegate-eval-expected-main-${{ needs.prepare.outputs.sha7 }}
+          artifact-ids: ${{ needs.expected-replay.outputs.results_artifact_id }}
           path: ./eval-expected-main
+          merge-multiple: true
 
       # Best effort: a PR replay that died still leaves an artifact when its
       # upload ran, and if it left nothing the gate below scores zero runs and
       # fails every case. Either way the PR gets a comment saying so, rather
       # than a red job with no explanation.
       - name: Download PR results
+        if: needs.expected-replay.outputs.candidate_artifact_id != ''
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: delegate-eval-expected-pr-${{ needs.prepare.outputs.sha7 }}
+          artifact-ids: ${{ needs.expected-replay.outputs.candidate_artifact_id }}
           path: ./eval-expected
+          merge-multiple: true
 
       # Writes gate.json and replaces report.md with the gate report, which
       # shows holdout cases only as an aggregate. Exits non-zero when the gate

@@ -853,14 +853,3 @@ test("prefetchMirrors fetches every repo, and a repo that fails does not stop th
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /thegoodparty\/ops.*HTTP 401: Bad credentials$/);
 });
-
-// An installation token lasts an hour and a full replay runs longer, so CI
-// must hand both replays a mirror for the up-front fetch to happen at all.
-test("both CI replays of the expected suite use a mirror", () => {
-  const workflow = readFileSync(join(__dirname, "..", "..", "..", ".github", "workflows", "delegate-eval.yml"), "utf-8");
-  const replays = workflow.split("npm run -s review:expect --").slice(1)
-    .map((block) => block.split("\n\n")[0])
-    .filter((block) => block.includes("--mode replay"));
-  assert.equal(replays.length, 2);
-  for (const block of replays) assert.match(block, /--mirror-dir /);
-});
