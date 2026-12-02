@@ -134,10 +134,11 @@ The report lists tune cases with the candidate's and main's pass counts and name
 
 #### Regression mode
 
-`--gate regression` (with `--mode gate`) is for a main that fails cases itself. Strict mode cannot tell a provider switch that broke something from one that did not, because every candidate is red for the cases main already fails. Regression mode asks one question: did a holdout case that main passed on every run stop passing every run of the candidate? Only that fails the gate.
+`--gate regression` (with `--mode gate`) is for a main that fails cases itself. Strict mode cannot tell a provider switch that broke something from one that did not, because every candidate is red for the cases main already fails. Regression mode asks one question: did any case that main passed on every run, tune or holdout, stop passing every run of the candidate? Only that fails the gate. This is the gate `docs/delegate-harness-migration.md` sets for each stage of the provider migration.
 
 - A case main also fails is `failing`. It is reported and does not block.
-- A regression in a tune case is listed under `regressions` and does not block. Tune cases are the ones you iterate on and see in the report; the holdout is the check.
+- A regression blocks in either split. Tune regressions are named in the report; holdout ones are counted, never named.
+- The run must include the holdout. A regression-mode gate that scored no holdout case throws rather than pass on half the check.
 - A case flaky on main, one that did not pass all of its runs there, can never regress under this rule. That is by design: with no clean pass on main there is nothing to lose. A main case with unfinished runs is treated the same way.
 - `costRatio` and `costOver` are reported as before, and never fail the gate.
 - `gate.json` carries `mode` (`strict` or `regression`). `pass` follows the mode, `regressions` lists tune and holdout alike.

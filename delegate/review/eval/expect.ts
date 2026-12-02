@@ -401,8 +401,9 @@ export interface GateCase {
 }
 
 // `strict` fails on any case that does not pass every run, whatever main does.
-// `regression` fails only on a holdout case main passed on every run and the
-// candidate did not, for a main that itself fails cases. Strict is the default.
+// `regression` fails on any case, tune or holdout, that main passed on every
+// run and the candidate did not, for a main that itself fails cases. Strict is
+// the default.
 export type GateMode = "strict" | "regression";
 
 export const parseGateMode = (v: string | undefined): GateMode => {
@@ -413,8 +414,8 @@ export const parseGateMode = (v: string | undefined): GateMode => {
 
 export interface Gate {
   mode: GateMode;
-  // Every regression, both splits. In regression mode only holdout ones fail
-  // the gate; a tune regression is listed here and passes.
+  // Every regression, both splits. Any regression fails the gate in both
+  // modes.
   regressions: string[];
   // Cases already failing on main. Reported apart from regressions so a reader
   // can tell new breakage from old. Both fail a strict gate; a regression gate
@@ -440,7 +441,8 @@ const avgCost = (reports: CaseReport[]): number | null => {
 // pass by omission.
 //
 // `mode: "regression"` is the bar for a main that fails cases itself: pass means
-// no holdout case that main passed on every run regressed. A case flaky on main
+// no case that main passed on every run regressed, tune or holdout, as the
+// migration plan's gate requires. A case flaky on main
 // cannot regress under that rule, by design. `failing` and `costRatio` are still
 // reported.
 export const computeGate = (reports: CaseReport[], baseline: Baseline, mode: GateMode = "strict"): Gate => {
@@ -473,21 +475,19 @@ export const computeGate = (reports: CaseReport[], baseline: Baseline, mode: Gat
   const cand = avgCost(reports);
   const main = avgCost(baseline.reports);
   const costRatio = cand === null || main === null || main === 0 ? null : cand / main;
-  const holdoutCases = cases.filter((c) => c.split === "holdout");
-  // The holdout is the whole check in regression mode, so a run that scored
-  // none of it (a --split tune or a --case list of tune ids) has checked
-  // nothing and must not report a pass.
-  if (mode === "regression" && holdoutCases.length === 0) {
+  // The plan's gate counts the holdout, so a run that scored none of it (a
+  // --split tune or a --case list of tune ids) left part of the check out and
+  // must not report a pass.
+  if (mode === "regression" && !cases.some((c) => c.split === "holdout")) {
     throw new Error("the regression gate scored no holdout cases, so it cannot pass; do not filter the holdout out with --split or --case");
   }
-  const holdoutRegressions = holdoutCases.filter((c) => c.outcome === "regression");
   return {
     mode,
     regressions,
     failing,
     costRatio,
     costOver: costRatio !== null && costRatio > COST_LIMIT,
-    pass: mode === "regression" ? holdoutRegressions.length === 0 : regressions.length === 0 && failing.length === 0,
+    pass: regressions.length === 0 && (mode === "regression" || failing.length === 0),
     cases,
   };
 };
@@ -546,7 +546,7 @@ export const renderExpectReport = (
   const gateLines = gate
     ? [
         gate.mode === "regression"
-          ? `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`, regression mode. The gate fails only when a holdout case main passed on every run does not pass every run of the candidate. Cases main also fails are reported and do not block.`
+          ? `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`, regression mode. The gate fails when any case, tune or holdout, that main passed on every run does not pass every run of the candidate. Cases main also fails are reported and do not block.`
           : `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`. Every case is asserted: the candidate must pass each of its runs, and a run that failed, errored or never ran fails the gate. Main's runs are context, not a waiver.`,
         "",
         gate.mode === "regression"
@@ -555,7 +555,7 @@ export const renderExpectReport = (
         "",
         ...(tuneIds("regression").length > 0
           ? [
-              `Regressions, cases main passes: ${tuneIds("regression").map((id) => `\`${id}\``).join(", ")}${gate.mode === "regression" ? ". A tune regression is reported and does not block in regression mode" : ""}.`,
+              `Regressions, cases main passes: ${tuneIds("regression").map((id) => `\`${id}\``).join(", ")}.`,
               "",
             ]
           : []),

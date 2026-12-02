@@ -822,13 +822,15 @@ test("regression gate: a holdout case main passed on every run, failed once by t
   assert.deepEqual([g.pass, g.regressions, g.failing], [false, [holdout.id], []]);
 });
 
-test("regression gate: the same regression in a tune case is reported and does not fail the gate", () => {
+test("regression gate: the same regression in a tune case fails the gate too, named in the report", () => {
   const { tune, holdout } = gateCases();
   const cand = [mkReport(tune, runsOf(true, true, false)), mkReport(holdout, runsOf(true, true, true))];
   const base = mkBase([mkReport(tune, runsOf(true, true, true)), mkReport(holdout, runsOf(true, true, true))]);
   const g = computeGate(cand, base, "regression");
-  assert.deepEqual([g.pass, g.regressions], [true, [tune.id]]);
-  assert.match(renderExpectReport(cand, "v", base, g), /does not block in regression mode/);
+  assert.deepEqual([g.pass, g.regressions], [false, [tune.id]]);
+  const md = renderExpectReport(cand, "v", base, g);
+  assert.match(md, /\*\*Gate: fail\*\*/);
+  assert.match(md, new RegExp(`Regressions, cases main passes: \`${tune.id}\``));
 });
 
 test("regression gate: a run that scored no holdout case throws instead of passing", () => {
