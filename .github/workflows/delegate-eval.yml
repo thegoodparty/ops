@@ -167,12 +167,19 @@ jobs:
 
   # The known-answer cases in expected/manifest.json. Main's answers to them
   # are the baseline each case is read against: replayed (or pulled from the
-  # cache) in a main-only job, alongside the PR head's own replay.
+  # cache) in a main-only job, after the PR head's own replay rather than
+  # beside it, so only one side holds the provider at a time.
   expected-main:
     permissions:
       contents: read
       id-token: write
-    needs: prepare
+    # Ordered after the PR's replay, but not conditional on it succeeding. A
+    # PR replay that died still leaves the runs it finished, and a trusted
+    # verdict on those needs main's answers. Only a prepare that failed (which
+    # reports why and leaves no shas to check out) or a cancelled run skips
+    # this: there is nothing to read the baseline against then.
+    needs: [prepare, expected-pr]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     outputs:
       replay_key: ${{ steps.cache.outputs.replay_key }}
       suite: ${{ steps.cache.outputs.suite }}
