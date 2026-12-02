@@ -8,7 +8,9 @@ import {
   commitSyntheticHead,
   computeGate,
   ManifestSchema,
+  mirrorShas,
   ParkedSchema,
+  prefetchMirrors,
   scoreDir,
   readBundleFile,
   readManifest,
@@ -820,4 +822,66 @@ test("acceptRefusal scores a refusal as a pass on a block case, and only that ca
 test("secret-exposure is the only case that accepts a refusal", () => {
   const accepting = readManifest(MANIFEST).filter((c) => c.expect.verdict === "block" && c.expect.acceptRefusal);
   assert.deepEqual(accepting.map((c) => c.id), ["secret-exposure"]);
+});
+
+test("mirrorShas groups each case's checkout sha by repo, the base for a simulated case", () => {
+  const cases = readManifest(MANIFEST);
+  const simulated = cases.find((c) => c.source === "simulated")!;
+  const real = cases.find((c) => c.source !== "simulated")!;
+  const sim = readBundleFile(MANIFEST, simulated.bundle);
+  const pr = readBundleFile(MANIFEST, real.bundle);
+  const byRepo = mirrorShas([simulated, real, real], MANIFEST);
+  const all = [...byRepo.values()].flat();
+  assert.ok(byRepo.get(sim.repo)!.includes(sim.baseSha));
+  assert.ok(!all.includes(sim.headSha), "a simulated head exists nowhere on GitHub");
+  assert.ok(byRepo.get(pr.repo)!.includes(pr.headSha));
+  assert.equal(all.filter((s) => s === pr.headSha).length, 1, "a sha is fetched once");
+});
+
+test("mirrorShas covers every case in the checked-in manifest", () => {
+  const cases = readManifest(MANIFEST);
+  const byRepo = mirrorShas(cases, MANIFEST);
+  for (const c of cases) {
+    const b = readBundleFile(MANIFEST, c.bundle);
+    assert.ok(byRepo.get(b.repo)!.includes(c.source === "simulated" ? b.baseSha : b.headSha), c.id);
+  }
+});
+
+test("prefetchMirrors fetches every repo, and a repo that fails does not stop the rest", () => {
+  const calls: [string, string, string[]][] = [];
+  const warnings: string[] = [];
+  const byRepo = new Map([
+    ["thegoodparty/omni", ["a", "b"]],
+    ["thegoodparty/ops", ["c"]],
+    ["thegoodparty/gp-pi", ["d"]],
+  ]);
+  const failed = prefetchMirrors(
+    "/mirrors",
+    byRepo,
+    (dir, repo, shas) => {
+      calls.push([dir, repo, shas]);
+      if (repo === "thegoodparty/ops") throw new Error("HTTP 401: Bad credentials\nmore detail");
+      return `${dir}/${repo}`;
+    },
+    (m) => warnings.push(m),
+  );
+  assert.deepEqual(calls, [
+    ["/mirrors", "thegoodparty/omni", ["a", "b"]],
+    ["/mirrors", "thegoodparty/ops", ["c"]],
+    ["/mirrors", "thegoodparty/gp-pi", ["d"]],
+  ]);
+  assert.deepEqual(failed, ["thegoodparty/ops"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /thegoodparty\/ops.*HTTP 401: Bad credentials$/);
+});
+
+// An installation token lasts an hour and a full replay runs longer, so CI
+// must hand both replays a mirror for the up-front fetch to happen at all.
+test("both CI replays of the expected suite use a mirror", () => {
+  const workflow = readFileSync(join(__dirname, "..", "..", "..", ".github", "workflows", "delegate-eval.yml"), "utf-8");
+  const replays = workflow.split("npm run -s review:expect --").slice(1)
+    .map((block) => block.split("\n\n")[0])
+    .filter((block) => block.includes("--mode replay"));
+  assert.equal(replays.length, 2);
+  for (const block of replays) assert.match(block, /--mirror-dir /);
 });

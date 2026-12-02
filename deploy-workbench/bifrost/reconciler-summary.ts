@@ -63,6 +63,46 @@ export type RevocationSummary = {
 };
 
 /**
+ * The config half's summary: a loop summary plus the one write that is not a
+ * diff.
+ *
+ * `pricingSyncs` is a separate type rather than a field every loop carries
+ * because only this half does it, and a field governance had to set to a constant
+ * 0 would read as "governance synced nothing" rather than "governance does not do
+ * that". It is a count, like `changed`: 1 on a deploy, 0 on a tick, because
+ * decision 16 bounds *config convergence* at one deploy. The tick's own pricing
+ * work is the freshness half below, and it pulls a datasheet only when a served
+ * model has no catalog row.
+ */
+export type ConfigLoopSummary = LoopSummary & {
+  /** How many pricing syncs this run forced. A deploy forces exactly one. */
+  pricingSyncs: number;
+};
+
+/**
+ * The freshness half's summary: the models the workbench set serves that the
+ * catalog could not describe, before and after its one forced sync.
+ *
+ * `outcome` is `converged` on every run that returns at all, because the only
+ * other state is a bare row that survived the sync — and that is reported, not
+ * thrown (`pricing-refresh-core.ts`): the run converges with `bareAfter`, and
+ * the alarm counts the `bifrost-pricing-bare` marker line. Keeping the field
+ * means the three loops read alike and the poll's `LOOP_FIELDS` check still
+ * means what it says.
+ *
+ * `bareBefore` and `bareAfter` are counts of served ids, which is what
+ * `/v1/models` shows; `synced` counts forced datasheet pulls, and 0 is the
+ * healthy case — a run with nothing bare writes nothing, so the five-minute
+ * cadence costs reads and not downloads.
+ */
+export type PricingSummary = {
+  outcome: "converged";
+  bareBefore: number;
+  bareAfter: number;
+  synced: number;
+};
+
+/**
  * The run's own summary: what the function says it did.
  *
  * `outcome` is the field every caller reads. `governance`, `config` and
@@ -76,7 +116,8 @@ export type ReconcilerSummary = {
   trigger: ReconcilerTrigger;
   revocation: RevocationSummary;
   governance: LoopSummary;
-  config: LoopSummary;
+  config: ConfigLoopSummary;
+  pricing: PricingSummary;
 };
 
 /**
@@ -106,11 +147,13 @@ export const summarizeRun = (args: {
   trigger: ReconcilerTrigger;
   revocation: RevocationSummary;
   governance: LoopSummary;
-  config: LoopSummary;
+  config: ConfigLoopSummary;
+  pricing: PricingSummary;
 }): ReconcilerSummary => ({
   outcome:
     args.revocation.outcome === "ok" &&
     args.governance.outcome === "converged" &&
+    args.pricing.outcome === "converged" &&
     configConverged(args) 
       ? "converged"
       : "not-converged",
@@ -118,6 +161,7 @@ export const summarizeRun = (args: {
   revocation: args.revocation,
   governance: args.governance,
   config: args.config,
+  pricing: args.pricing,
 });
 
 /**
@@ -163,7 +207,7 @@ const configConverged = (args: {
  * message both dereference these, and a TypeError inside the poll would report
  * itself as "could not complete" rather than as the unreadable reply it is.
  */
-const LOOP_FIELDS = ["revocation", "governance", "config"] as const;
+const LOOP_FIELDS = ["revocation", "governance", "config", "pricing"] as const;
 
 /** A summary if the value looks like one, otherwise `undefined`. */
 const asSummary = (value: unknown): ReconcilerSummary | undefined => {

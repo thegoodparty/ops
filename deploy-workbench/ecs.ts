@@ -715,7 +715,7 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * `BIFROST_CONFIG`.
  *
  * Why a parameter rather than an `environment` entry with the JSON inlined in
- * the task definition: the file is 3,608 bytes today (`wc -c`, measured on
+ * the task definition: the file is 3,689 bytes today (`wc -c`, measured on
  * `deploy-workbench/bifrost/config.json`) and grows when item 14 adds teams and
  * virtual keys, and task-definition environment entries are the wrong place for
  * a document that changes on its own schedule. Why SSM rather
@@ -733,16 +733,17 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * is in git. Nothing secret is lost, and `describe-parameter` stays a way to
  * see what the gateway is actually running with.
  *
- * Standard tier, which holds 4 KiB. The file is 3,608 bytes today, so there are
- * **488 bytes** of headroom, not the couple of kilobytes an earlier version of
+ * Standard tier, which holds 4 KiB. The file is 3,689 bytes today, so there are
+ * **407 bytes** of headroom, not the couple of kilobytes an earlier version of
  * this comment claimed. Most of that room was recovered rather than always
  * there: the file was 4,085 bytes, 11 bytes under the ceiling, until the three
  * Fireworks alias descriptions moved into
  * `docs/bifrost-fireworks-model-metadata.md` on 2026-11-10. Every addition is
- * still a deliberate byte budget: the last four bytes came from the 2026-12-01
- * swap of `global.zai.glm-5.3` for the slightly longer
- * `global.amazon.ergo-1.0`, which is the size of change this ceiling notices.
- * Past 4 KiB this needs `tier: "Advanced"`
+ * still a deliberate byte budget: the swap of `global.zai.glm-5.3` for the
+ * slightly longer `global.amazon.ergo-1.0` took four of the remaining bytes on
+ * 2026-12-01, and the `framework.pricing` block that shortens the pricing sync
+ * interval to an hour took 81 more, which is the size of change this ceiling
+ * notices. Past 4 KiB this needs `tier: "Advanced"`
  * explicitly (8 KiB, and AWS charges for it), because the provider would
  * otherwise fail the apply rather than truncate.
  * `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES` below pins the ceiling and
@@ -763,7 +764,7 @@ export const BIFROST_CONFIG_PARAMETER_NAME = "/bifrost/config";
  * The standard tier's content limit for an SSM `String` parameter, in bytes.
  *
  * Named rather than written into a comment because `bifrost/config.json` is
- * 3,608 bytes today, which leaves 488 bytes of headroom: the margin is
+ * 3,689 bytes today, which leaves 407 bytes of headroom: the margin is
  * measured, so the suite fails when it is crossed rather than a reviewer. An
  * over-limit value is rejected by `PutParameter` rather than truncated, so the
  * apply fails loudly, but only after a merge. Past this the parameter needs
@@ -840,15 +841,23 @@ export const BIFROST_BOOT_ONLY_PATHS = [
  * the reconciler converges live" a test failure: the two lists must partition
  * the file, so an overlap is a misclassification in one of them.
  *
- * Sources are the rows of "The split": `PUT /api/config` for `client`,
- * `PUT /api/providers/{provider}` for `network_config` and `prompt_cache`,
- * the key update route for `name`/`models`/`aliases`/`weight`/
+ * Sources are the rows of "The split": `PUT /api/config` for `client` and
+ * `framework`, `PUT /api/providers/{provider}` for `network_config` and
+ * `prompt_cache`, the key update route for `name`/`models`/`aliases`/`weight`/
  * `bedrock_key_config`, `PUT /api/models/catalog` for the catalog, and the
  * governance routes for `governance`.
+ *
+ * `framework` is live even though the gateway reads it from the file at boot:
+ * the database row wins over the file (`ResolveFrameworkPricingConfig`, "DB >
+ * config.json > built-in defaults"), so a boot-time file edit is a silent no-op
+ * on a store that already has a row. Converging it is what makes an edit apply
+ * at all, which is why it must not be boot-only (a restart would not have
+ * helped either).
  */
 export const BIFROST_LIVE_PATHS = [
   { path: "$schema", subtree: false },
   { path: "client", subtree: true },
+  { path: "framework", subtree: true },
   { path: "governance", subtree: true },
   { path: "providers.*.network_config", subtree: true },
   { path: "providers.*.prompt_cache", subtree: true },

@@ -103,15 +103,21 @@ and line numbers the table was read at; the image is now pinned at `v2.4.0`
 re-walked at it. What was re-checked at `v2.4.0` is that every route the
 reconciler calls still exists with the same shape (`PUT /api/config`,
 `PUT /api/providers/{provider}`, `PUT /api/providers/{provider}/keys/{key_id}`,
-`PUT /api/models/catalog`, `PUT /api/governance/virtual-keys/{vk_id}`, and
-`GET /api/governance/virtual-keys`), and that the two omissions the loop relies
-on still hold: `network_config` is assigned unconditionally on a provider
-update, and `prompt_cache` is still one of the "only when carried" blocks. The
-line numbers moved; the facts did not.
+`PUT /api/models/catalog`, `PUT /api/governance/virtual-keys/{vk_id}`,
+`GET /api/governance/virtual-keys`, and `POST /api/pricing/force-sync`, the
+last called from `bifrost/config-convergence-core.ts` and
+`bifrost/vk-janitor-handler.ts`), and that the two omissions the loop relies on
+still hold: `network_config` is assigned unconditionally on a provider update,
+and `prompt_cache` is still one of the "only when carried" blocks. The
+force-sync method is pinned rather than assumed:
+`deploy-workbench/bifrost/config-convergence-gateway.test.ts:160` asserts the
+`POST` and records that a `GET` on that path is a 404 at the pin. The line
+numbers moved; the facts did not.
 
 | Setting | Live | Where the proof is |
 |---|---|---|
 | Client config (logging, content logging, retention, auth-on-inference, CORS origins) | yes | `PUT /api/config` decodes only `client_config`, `framework_config` and `auth_config` (`transports/bifrost-http/handlers/config.go:312-339`), updates each field only when the raw body carried it (`:867`), and reloads the client config from the store before answering (`:940`) |
+| Framework pricing config (`pricing_sync_interval`, and the URLs beside it) | yes, through the same `PUT /api/config` | `framework_config` on the same body (`handlers/config.go:389-440`, `:1024-1144`), whose fields are pointers: an omitted one keeps its stored value, and a changed `pricing_sync_interval` persists the row and reloads the sync worker (`UpdateSyncConfig`). It has to be converged rather than left to the file because the **database row wins** over `config.json` (`ResolveFrameworkPricingConfig`, "DB > config.json > built-in defaults"), so a file edit alone is a silent no-op on a running store |
 | Provider metadata (base URL, headers, concurrency, proxy, prompt cache) | yes | `PUT /api/providers/{provider}`; `providerUpdatePayload` at `providers.go:188`, the rule at `:202-219` ("Omission means leave this alone"), route at `:251` |
 | Provider key models, blacklisted models, aliases, weight | yes | `PUT /api/providers/{provider}/keys/{key_id}` (`providers.go:252`); absent fields are preserved from the stored key by `decodeKeyUpdate` (`provider_keys.go:499-533`), which carries `aliases` at `:509`; aliases persist in the key row (`framework/configstore/tables/key.go:33`, reconstructed at `:1111-1119`) and the field is declared at `:134` |
 | Model catalog pricing and attributes | yes | `PUT /api/models/catalog` (`providers.go:265`), handler at `:1774-1794`, which reloads the pricing cache through `framework/modelcatalog/datasheet/cost.go:2467` |
@@ -225,11 +231,11 @@ rather than trusting what is there.
 **Why two parameters and not one.** The SSM `String` standard tier holds 4 KiB
 (AWS's `PutParameter` documentation: standard parameters have a content size
 limit of 4 KB and no charge; advanced parameters hold 8 KB and incur a charge).
-`deploy-workbench/bifrost/config.json` is already 3,794 bytes on its own, and
-`ecs.ts:590-593` records that going past 4 KiB means `tier: "Advanced"`. So the
-two governance documents cannot share a ceiling with anything else. Split, the
-839-byte template has room to grow and the overrides document has the other
-~3 KiB:
+`deploy-workbench/bifrost/config.json` is already 3,689 bytes on its own, which
+leaves 407 bytes under that ceiling, and `ecs.ts:590-593` records that going past
+4 KiB means `tier: "Advanced"`. So the two governance documents cannot share a
+ceiling with anything else. Split, the 839-byte template has room to grow and the
+overrides document has the other ~3 KiB:
 
 - a budget-only override is about 105 bytes as written above, so roughly 25 with
   realistic key lengths and the surrounding JSON syntax;
@@ -298,6 +304,25 @@ computation:
 
 Same desired-state computation, two callers, and the minter is a third
 (decision 7).
+
+**Amendment, 2026-12-01: a third job, on both triggers.** The gateway's model
+metadata comes from a datasheet outside this repository, and a model the
+datasheet lacks is listed bare — no context window, no price — rather than
+refused. That is what left `global.amazon.ergo-1.0` at a 128K window and $0 in
+`gp-pi` for the day after it was added to the model set. So the reconciler also
+carries a **pricing refresh** (`bifrost/pricing-refresh-core.ts`): it reads
+`GET /api/models/details` for every name the committed file serves, grouped by
+the datasheet row each name inherits, and forces `POST /api/pricing/force-sync`
+only when a group is bare. It runs on **both** triggers, which is a deliberate
+departure from decision 16's "one deploy" bound: that bound is about rewriting a
+person's dashboard edit, and this is the opposite kind of work — converging the
+gateway to something outside the repository, with the only write being a refused
+or absent row. The deploy's forced sync stays, as the immediate path for a model
+*this* repository adds; the tick is the only path for a row *upstream* adds,
+which is the direction the incident ran in. The freshness ladder and its failure
+rules are in [`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and
+pricing freshness". The pricing refresh throws nothing for a bare row: see
+decision 20, which reverses the earlier "loud failure" of this same amendment.
 
 **Two triggers, for two different bounds.** The governance loop is a schedule
 because a person's override should land without a deploy, and 5 minutes is a
@@ -752,9 +777,10 @@ naming constraints), and `@` is not in it. Per-person parameters would need an
 encoded name and a lookup table, which is a map with extra steps and a worse
 audit story.
 
-Rejected: **one parameter for both documents.** `config.json` is already 3,794
-bytes against a 4 KiB standard ceiling and `ecs.ts:590-593` already warns about
-it; a combined governance document would grow into the same wall, and the two
+Rejected: **one parameter for both documents.** `config.json` is already 3,689
+bytes against a 4 KiB standard ceiling, 407 bytes short of it, and `ecs.ts:590-593`
+already warns about it; a combined governance document would grow into the same
+wall, and the two
 documents have different lifetimes anyway (the template changes when the fleet's
 shape does, the overrides when a person does).
 
@@ -940,6 +966,51 @@ but the fleet's default has to live in the template or it is a list somebody has
 to maintain by hand, and the reconciler's rule is that a template value applies to
 everybody — which is exactly what a fleet-wide $1500 Bedrock cap is.
 
+### 20. A persistent gap in upstream's table is its own alarm, not a thrown failure
+
+The pricing refresh originally threw `pricing-bare-rows` when a served model was
+still bare after its sync, on the "a wrong price should be loud" argument the
+other failure codes follow. The review found the flaw: `Errors` is one alarm with
+three consecutive periods, so a single upstream row this repository cannot make
+appear held it in ALARM for as long as the gap lasted. A later governance or
+revocation failure — the failures that alarm exists for — would then be a
+datapoint in an already-red alarm, and nobody would be told.
+
+So a bare row is **reported**, not thrown:
+
+- the run converges, and the handler logs `bifrost-pricing-refresh` with
+  `bareAfter`, the affected served ids and the datasheet rows whose absence
+  caused them;
+- when a served model is still bare after the sync the handler also writes a
+  marker line of its own, `bifrost-pricing-bare {…}`. It is a bare phrase rather
+  than a JSON document because the filter has to find it in the line CloudWatch
+  actually stores, which Lambda prefixes with a timestamp, request id and level.
+  A quoted phrase tokenises that whole line, and the quotes are part of the
+  pattern: an unquoted hyphenated term is three terms to CloudWatch and matches
+  nothing. `aws logs test-metric-filter` with `"bifrost-pricing-bare"` over two
+  lines — the marker and the run summary — answers with the marker only;
+- a `LogMetricFilter` on that marker publishes `Bifrost/Reconciler/ServedModelsBare`
+  with `defaultValue: "0"`, so a healthy tick is a 0 rather than silence;
+- `bifrost-vk-janitor-pricing-bare` alarms on six consecutive five-minute periods
+  of that metric, publishing to the same topic. Half an hour is longer than any
+  gateway sync and short enough that somebody is still in a position to act.
+
+`Errors` goes back to meaning exactly "the reconciler threw for its own reasons":
+an unreadable parameter, a refused gateway write, a membership failure. The only
+throw left in the pricing half is `config-unavailable`, a refused catalog read,
+which is an outage rather than an answer about the catalog.
+
+Rejected: **failing the run and filtering the alarm on the code.** A
+metric-filtered alarm needs a distinguishable metric either way, and once the
+line exists the throw adds only the ALARM-in-ALARM problem back. Rejected: **a
+rate over time.** The gap is steady, not bursty, and a rate sleeps through a
+steady trickle. Rejected: **a JSON filter on the run-summary line.** It was the
+first shape, and it asks CloudWatch to find a document at `$` in a line the
+runtime has prefixed with `<ts>\t<rid>\tINFO\t`. Whatever that filter does with
+the prefix, the alarm is now the only thing that would notice if it changed,
+which is the wrong place for a behaviour change to hide: the marker line and a
+phrase filter do not read the document at all.
+
 ## The knobs
 
 Read from the code, not from memory.
@@ -972,13 +1043,14 @@ Notes that belong with the table:
   changes: the function becomes a convergence loop rather than a revocation
   sweep, so it needs the desired state it is converging to. The edits belong to
   step 3, in the same PR as the grant.
-- **`config.json` is 3,794 bytes and two comments undercount it.** `ecs.ts:573`
-  says "~3 KB today" and `ecs.ts:590` says "about 2.5 KB today", while
-  `deploy-workbench/bifrost/README.md:177` says the same. The file is 3,794
-  bytes. Neither figure changes a decision, and both should be corrected in the
-  same housekeeping step that touches the digest's comment block, because a
-  stale size in a comment about a size ceiling is how the ceiling gets crossed
-  without anyone noticing.
+- **`config.json` is 3,689 bytes, 407 bytes under the 4 KiB ceiling, and the
+  comments were the undercount.** `ecs.ts:573` said "~3 KB today" and `ecs.ts:590`
+  said "about 2.5 KB today", while
+  `deploy-workbench/bifrost/README.md:177` said the same. The file is 3,689
+  bytes. Neither figure changed a decision, and both have since been corrected
+  (`ecs.ts:736-737`, `README.md:314`) in the same housekeeping step that touched
+  the digest's comment block, because a stale size in a comment about a size
+  ceiling is how the ceiling gets crossed without anyone noticing.
 
 ## What this is not
 
@@ -1153,7 +1225,7 @@ In this repository:
 | `providers` is a mixed section: `keys[].value` is a reference, `keys[].aliases` and the rest are plain config | `deploy-workbench/bifrost/config.json`; `deploy-workbench/bifrost/config.test.ts`, "references every credential by a name the deployment actually provides" |
 | A config change rolls the task, and why that seam was added | commit `75d30ae`; `deploy-workbench/ecs.test.ts`, the `BIFROST_CONFIG_VERSION` assertions |
 | The parameter is a `String`, standard tier, 4 KiB | `deploy-workbench/ecs.ts:590-593`; `:1074-1085` |
-| `config.json` is 3,794 bytes and its `governance` block holds only `auth_config` | `deploy-workbench/bifrost/config.json` (`wc -c`) |
+| `config.json` is 3,689 bytes, 407 bytes under the 4 KiB standard tier, and its `governance` block holds only `auth_config` | `deploy-workbench/bifrost/config.json` (`wc -c`) |
 | The template is 704 bytes (839 today, since decision 18) and stored as `/bifrost/vk-mint-template` | `deploy-workbench/bifrost/vk-mint-template.json`; `deploy-workbench/bifrost-vk-mint.ts:100`, `:383-392` |
 | The mint reads the template with `ssm:GetParameter` | `deploy-workbench/bifrost/vk-mint-handler.ts:394-399`; the grant at `bifrost-vk-mint.ts:236-239` |
 | The janitor's interval, timeout, concurrency and its schedule | `deploy-workbench/bifrost-vk-janitor.ts:99`, `:107`, `:120`, `:389-421` |

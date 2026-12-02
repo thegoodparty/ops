@@ -1,10 +1,10 @@
 /**
  * The reconciler's contract with the outside world: how often it runs, how long
- * a run may take, how long the deploy keeps retrying a throttled invoke, and
- * what one invocation returns.
+ * a run may take, how long the deploy keeps retrying a throttled invoke, what
+ * one invocation returns, and the marker line the pricing alarm counts.
  *
  * Step 4 of `docs/bifrost-reconciler.md`, and it is one module because these
- * four things are one decision each about a number another file has to agree
+ * things are one decision each about a value another file has to agree
  * with. It is a plain module with no `@pulumi/aws`, no `fetch` and no AWS SDK: the
  * Pulumi program (`deploy-workbench/bifrost-vk-janitor.ts`), the Lambda's
  * summary (`bifrost/reconciler-summary.ts` has the classification, which
@@ -114,6 +114,21 @@ export const VK_JANITOR_RETRY_WINDOW_SECONDS = 300;
  */
 export const VK_JANITOR_RETRY_INITIAL_MS = 2_000;
 export const VK_JANITOR_RETRY_MAX_MS = 15_000;
+
+/**
+ * The first token of the line the model-pricing alarm's metric filter counts,
+ * and therefore a contract between three things: the handler writes it
+ * (`vk-janitor-handler.ts`, only when a served model is still bare after the
+ * sync), the Pulumi program derives the filter pattern from it
+ * (`bifrost-vk-janitor.ts`), and `bifrost-vk-janitor.test.ts` pins both sides.
+ *
+ * A bare phrase rather than a JSON field because the filter is a quoted phrase:
+ * CloudWatch tokenises the whole line the runtime wrote, which Lambda has already
+ * prefixed with a timestamp, request id and level, so finding the marker does not
+ * depend on a JSON filter locating a document inside that prefix. One string here
+ * means the marker and the pattern cannot drift apart.
+ */
+export const VK_JANITOR_PRICING_BARE_MARKER = "bifrost-pricing-bare";
 
 export type JanitorBudget = {
   readonly timeoutSeconds: number;

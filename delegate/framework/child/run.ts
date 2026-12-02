@@ -133,6 +133,14 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       // SDK exists. The reverse direction (`ToolSet` -> the SDK) is the one that
       // does not hold, and nothing here needs it.
       tools: tools as unknown as Parameters<typeof generateText>[0]["tools"],
+      // Anthropic caches nothing unless a breakpoint is asked for, and the AI
+      // SDK sets none by default. Without this, every step of every run pays the
+      // full prompt rate for a conversation it has already sent, which is what
+      // let a 40-file PR cost more than the $10 spend cap before it answered.
+      // A top-level `cacheControl` puts one breakpoint on the last block, and the
+      // provider moves it forward as the conversation grows, so each tool step
+      // reads the previous step's prompt at the cache rate.
+      providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
       stopWhen: stepCountIs(spec.maxSteps),
       // The one mechanic the plan says does not dissolve: a review both calls
       // tools and ends in an object, and `generateText` resolves `output` only

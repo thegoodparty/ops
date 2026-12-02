@@ -171,6 +171,45 @@ export const ensureInMirror = (mirrorDir: string, repo: string, shas: string[]):
   return mirror;
 };
 
+// The sha each case's checkout needs, grouped by repo: a simulated case is
+// built on its base, a real PR's head is fetched as is.
+export const mirrorShas = (cases: ExpectedCase[], manifestPath: string): Map<string, string[]> => {
+  const byRepo = new Map<string, string[]>();
+  for (const c of cases) {
+    const b = readBundleFile(manifestPath, c.bundle);
+    const sha = c.source === "simulated" ? b.baseSha : b.headSha;
+    const shas = byRepo.get(b.repo) ?? [];
+    if (!shas.includes(sha)) shas.push(sha);
+    byRepo.set(b.repo, shas);
+  }
+  return byRepo;
+};
+
+// Everything a replay will check out is fetched here, before the first case
+// starts, so the replays themselves only read the mirror and never reach
+// GitHub. In CI the clone credential is a GitHub App installation token that
+// expires an hour after it is minted, and a replay of every case runs longer
+// than that; a clone per case started after the hour failed with a 401 and was
+// scored as a failed case. A repo that cannot be fetched here is reported and
+// left to each checkout, which fails only its own cases.
+export const prefetchMirrors = (
+  mirrorDir: string,
+  byRepo: Map<string, string[]>,
+  ensure: typeof ensureInMirror = ensureInMirror,
+  warn: (message: string) => void = console.error,
+): string[] => {
+  const failed: string[] = [];
+  for (const [repo, shas] of byRepo) {
+    try {
+      ensure(mirrorDir, repo, shas);
+    } catch (err) {
+      failed.push(repo);
+      warn(`could not prefetch ${repo} into ${mirrorDir}: ${(err as Error).message.split("\n")[0]}`);
+    }
+  }
+  return failed;
+};
+
 export const checkoutFor = (synthetic: Set<string>, mirrorDir?: string): CheckoutFn => (bundle, repoDir) => {
   const git = (args: string[], timeout = 120_000) =>
     execFileSync("git", args, { cwd: repoDir, stdio: "pipe", timeout });
@@ -642,12 +681,14 @@ const main = async () => {
   }
 
   if (mode === "replay" || mode === "all") {
+    const mirrorDir = flags["mirror-dir"] ? resolve(flags["mirror-dir"]) : undefined;
+    if (mirrorDir && flags["dry-run"] !== "true") prefetchMirrors(mirrorDir, mirrorShas(cases, manifestPath));
     await runReplaySuite("delegate/review/eval/suites/expected.eval.ts", {
       out, workDir, replays: runs, variant, manifest: manifestPath,
       case: flags.case,
       split: flags.split,
       planOnly: flags["dry-run"] === "true",
-      mirrorDir: flags["mirror-dir"] ? resolve(flags["mirror-dir"]) : undefined,
+      mirrorDir,
     }, concurrency);
     if (flags["dry-run"] === "true") return;
   }
