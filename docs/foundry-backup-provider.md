@@ -5,12 +5,15 @@
 > records the decisions, the reasoning, what it costs and what it does not buy.
 > It changes no infrastructure: no `config.json`, no Pulumi, no test.
 
-> Written 2026-11-30. Repository facts were read at `main` (`67a85d4`) and
-> upstream facts at the pinned tag, `maximhq/bifrost@transports/v2.4.0`
+> Written 2026-11-30, revised 2026-12-02 (three further review points: the
+> subscription boundary, the project name, and budgeting). Repository facts were
+> read at `main` (`67a85d4`) and upstream facts at the pinned tag,
+> `maximhq/bifrost@transports/v2.4.0`
 > ([`deploy-workbench/bifrost/gateway.Dockerfile:39`](../deploy-workbench/bifrost/gateway.Dockerfile)).
-> Azure platform facts were read from Microsoft Learn on the same date and are
-> cited where they carry weight; anything that needs the Azure portal to settle
-> is marked **portal** rather than asserted.
+> Azure platform facts were read from Microsoft Learn on 2026-11-30, and the
+> subscription-creation and quota facts on 2026-12-02, and are cited where they
+> carry weight; anything that needs the Azure portal to settle is marked
+> **portal** rather than asserted.
 
 ## What this document decides
 
@@ -286,10 +289,13 @@ reach product data ([`workbench-account.md`](./workbench-account.md), "Why a
 separate account"). Azure has no SCP, so the *enforcement* is different, but the
 *shape* is the same and buys the same three things:
 
-- **Quota is per subscription.** Azure OpenAI quota is granted per subscription
-  per model per deployment type. Sharing a subscription with anything else means
-  a quota conversation is a conversation about someone else's capacity too, and
-  a fallback provider is exactly the thing that gets the smallest quota nobody
+- **Quota is per subscription, per region.** Azure OpenAI quota is assigned to
+  the *subscription*, per region, per model, per deployment type, in TPM
+  ([Microsoft Learn, "Manage Azure OpenAI in Microsoft Foundry Models
+  quota"](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/quota),
+  read 2026-12-02). Sharing a subscription with anything else means a quota
+  conversation is a conversation about someone else's capacity too, and a
+  fallback provider is exactly the thing that gets the smallest quota nobody
   defends. A dedicated subscription makes "we have 0 TPM on the fallback" a fact
   about one subscription rather than a surprise inside another team's.
 - **Blast radius is legible.** The deploy identity's RBAC is scoped to a
@@ -298,10 +304,67 @@ separate account"). Azure has no SCP, so the *enforcement* is different, but the
 - **Cost is separable without tags.** §11's cost blind spot is easier to close
   when the subscription *is* the fallback.
 
+**What a resource group would and would not bound, because it is the obvious
+cheaper answer.** A resource group is an authorization and visibility boundary:
+RBAC assigned on the group applies to everything in it, and the group is a
+complete inventory of what it holds — which is why item 3 of §7.1 creates one and
+§3.3's RBAC rows are scoped to it. It is **not** a quota boundary. Quota is
+assigned to the subscription, and no resource-group edge moves or partitions it,
+so a resource group in a host subscription gives the deploy SP a legible blast
+radius and gives cost views a filter while leaving the two things this section is
+buying untouched: the fallback still competes for TPM with whatever else is in
+that subscription, and the fallback's unspent allocation is still the first thing
+offered up when the host workload asks for more. That is the whole argument for
+the subscription, and it is why §7.1 keeps **item 1 (the subscription)** and
+**item 13 (the quota request)** as separate items: the first decides who may
+allocate capacity inside this boundary, the second asks for the capacity itself.
+
+**Can Pulumi create the subscription?** Factually yes, and it still does not make
+the subscription an IaC act this repo can own. `@pulumi/azure-native` exposes
+`azure-native.subscription.Alias`, the `Microsoft.Subscription/aliases` resource,
+with `aliasName`, `billingScope`, `displayName` and `workload`
+([Pulumi Registry, `azure-native.subscription.Alias`](https://www.pulumi.com/registry/packages/azure-native/api-docs/subscription/alias/),
+v3.32.0, read 2026-12-02). It is an ARM call against a **billing scope**, not
+against the subscription it creates: Microsoft documents it as needing an owner,
+contributor or Azure subscription creator role on an invoice section, or
+owner/contributor on a billing profile or billing account, and the new
+subscription lands in the **root management group**, where
+`azure-native.management.ManagementGroupSubscription` can associate it elsewhere
+([Microsoft Learn, "Programmatically create Azure subscriptions for a Microsoft
+Customer Agreement with the latest
+APIs"](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/programmatically-create-subscription-microsoft-customer-agreement),
+read 2026-12-02).
+
+**So the subscription is a precondition of the stack, not a resource in it**, and
+three things make that true — any one of them is enough:
+
+- The deploy SP is scoped to a resource group *inside* the subscription (§7.1's
+  RBAC table). Before the subscription exists there is nothing to scope it to, so
+  the identity that would run the stack cannot exist yet either.
+- The role that may call the alias is a **billing** role. Granting it to the
+  deploy SP would put subscription-creation authority into a pipeline that is
+  meant to hold one resource family, which is the opposite of what §7.1's RBAC
+  table is built for.
+- The stack's AWS role, workflow and environment are created by PRs in this repo
+  (§7.1), and every one of those has to be configured with a subscription id. A
+  stack that creates its own subscription cannot supply the id its own
+  configuration needs.
+
+It therefore stays a **human act before step 3's first apply**: `az account alias
+create` under a billing role, or the portal's subscription-creation form
+(**portal**), recorded in the runbook with the alias name and the resulting
+subscription id. Which of the two, and which agreement type the billing account
+is (**portal** — MCA, EA and MPA each have their own role page), is the
+engineer's to confirm; nothing in this plan depends on the answer beyond the id
+landing in a repository variable (§7.1's workflow bullets). What *would* change
+the answer is giving the pipeline a billing role and a separate tenant-scoped
+stack to hold the alias — a grant wider than everything else this plan asks for,
+and not proposed here.
+
 The cost is real and is not hidden: a subscription is an ownership and billing
 decision (who is the account owner, which billing account it rolls up to, which
-support plan), and it is not something this repository can create. It is item 1
-of the checklist in §7.1 and the first thing the engineer must settle.
+support plan), and it is not something this repository's stack can create. It is
+item 1 of the checklist in §7.1 and the first thing the engineer must settle.
 
 **The alternative, and why it is second.** A resource group in an existing
 subscription is one afternoon instead of one procurement cycle, and RBAC scopes
@@ -359,11 +422,49 @@ a different apply from the object that decides "where it is" — which is the cl
 of split that produced the `DEPLOY`-ordering paragraphs in
 [`workbench-account.md`](./workbench-account.md).
 
-So: one project, `deploy-foundry/`, one stack, `organization/foundry/main`, and
+So: one project, **`deploy-azure/`**, one stack, `organization/azure/main`, and
 one component module that owns the account, its deployments and nothing else.
 The model list is imported rather than declared (§5.5), for the same reason
 `bedrockInvokeResources` imports from `utils/bedrock-models.ts`: one list that
 both the resource and the gateway read cannot drift from itself.
+
+### 3.5 Why `deploy-azure/` and not `deploy-foundry/`
+
+**Recommendation: name the tree, the workflow and the GitHub environment after
+the cloud — `deploy-azure/`, `.github/workflows/deploy-azure.yml`,
+`environment: azure-deploy` — not after the one service this plan buys.** §7.1
+pins the Entra federated credential's subject to the environment name, so the
+name chosen here is also a credential's subject: renaming the workflow later is
+a credential change, not a rename, and it lands with a token-exchange failure
+that reads like a trust bug (**§7.1's trap three** is the same shape, and
+`deploy-workbench.yml`'s header records what a rename costs when the filename is
+pinned in a role).
+
+The argument is that the tree already is an Azure tenant presence, not a Foundry
+project. It holds the Entra app registrations, the resource group, the Policy
+assignments that bound the subscription (§3.3), one subscription id in the stack
+configuration and one scoped AWS role — none of which is a property of Foundry.
+
+- **Under `deploy-azure/`, a second Azure-sold service** (an Azure OpenAI
+  endpoint, a Log Analytics workspace, a Key Vault) is another component module
+  in the same project or a sibling project under the same tree, using the same
+  deploy SP, the same environment and the same role. The credential, the
+  subscription and the boundary are already there; the new service adds
+  resources and, if it needs its own RBAC, a row in §7.1's table.
+- **Under `deploy-foundry/`, the same second service** either lives in a project
+  named for something it is not — after which "what is in `deploy-foundry/`" has
+  no answer that survives a reading of the directory — or forces the rename,
+  which rotates the environment name, the federated credential's subject, the
+  AWS role's trust and the workflow filename, all in a change that creates no
+  capability. The cheap path is the wrong one, and it is chosen by default if the
+  name is `-foundry`.
+
+The cost is naming precision today: the project does one service, and the name
+says two. That is the trade this plan takes, because the alternative is a
+credential rotation the first time the answer to "could we put something else on
+Azure?" is yes. `organization/azure/main` follows for the same reason — Pulumi
+state paths are keyed by project name (`ci-roles/policies.ts:609-648`), so the
+stack name is as load-bearing as the workflow's.
 
 ## 4. Residency: Global Standard, decided
 
@@ -614,12 +715,12 @@ is worse: putting those four in `FOUNDRY_GAPS` would be false and would corrupt
 the runbook's list of classes that genuinely do not fail over. `FOUNDRY_PENDING`
 is a class that *has* an Azure destination and does not have a deployment yet,
 which is a different fact from either, and it is deleted entry by entry as each
-promotion PR lands, before step 8 can close (§9). The test asserts all three
+promotion PR lands, before step 7 can close (§9). The test asserts all three
 lists partition the served classes, so a stale pending entry is red.
 
 Four consumers, and that is the point of a module rather than a JSON file:
 
-1. `deploy-foundry/` creates exactly `FOUNDRY_DEPLOYMENTS` — so a name in the
+1. `deploy-azure/` creates exactly `FOUNDRY_DEPLOYMENTS` — so a name in the
    list is a deployment that exists.
 2. `config.json`'s Azure key carries exactly `foundryDeploymentNames()` —
    enforced by a test beside the existing class assertions.
@@ -767,9 +868,9 @@ Entra federated identity credentials match **issuer + subject only**; there is n
 `job_workflow_ref` equivalent, so the Azure analogue cannot pin the workflow
 file. The nearest equivalent in effect is an **environment** subject:
 
-> **Recommendation: `repo:thegoodparty/ops:environment:foundry-deploy`**, with
+> **Recommendation: `repo:thegoodparty/ops:environment:azure-deploy`**, with
 > issuer `https://token.actions.githubusercontent.com` and audience
-> `api://AzureADTokenExchange`, and a GitHub environment named `foundry-deploy`
+> `api://AzureADTokenExchange`, and a GitHub environment named `azure-deploy`
 > whose deployment-branch policy admits `main` only.
 
 Why that rather than `:ref:refs/heads/main`:
@@ -777,7 +878,7 @@ Why that rather than `:ref:refs/heads/main`:
 - A job that declares the environment presents the environment subject
   *instead of* the ref, so the credential is not assumable by an ordinary `main`
   run of an existing workflow. A new workflow that wants it must declare
-  `environment: foundry-deploy`, which is a visible, reviewed line — weaker than
+  `environment: azure-deploy`, which is a visible, reviewed line — weaker than
   AWS's file pin, but the same shape of protection.
 - It gives the apply an approval gate, which is the only place a reviewer can
   stand in front of a provider that is meant to be dormant.
@@ -798,7 +899,7 @@ the Policy assignments deliberately *outside* its authority.
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments; cannot create role assignments; cannot touch other resource groups |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
-| Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments, the budget and the two app registrations. Nothing standing. The budget needs `Microsoft.Consumption/budgets/write`, which `Owner` holds and no role in this table does — see step 6 |
+| Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments and the two app registrations. Nothing standing. No row in this table is granted a billing-role action for the subscription itself — that is the human's pre-step act in §3.2, not part of this table |
 
 `Contributor` is the wrong answer for the deploy identity in both places it is
 tempting: at subscription scope it carries `*/write` over everything, and it
@@ -823,19 +924,19 @@ residual applies to today's design: with the assignments out of the pipeline, th
 only residual is Azure's own audit trail, not a permission the deploy identity
 holds.
 
-**The workflow.** `.github/workflows/deploy-foundry.yml`:
+**The workflow.** `.github/workflows/deploy-azure.yml`:
 
-- `on: push, branches: ["main"], paths: ["deploy-foundry/**",
-  ".github/workflows/deploy-foundry.yml", "utils/foundry-models.ts"]` — the last
+- `on: push, branches: ["main"], paths: ["deploy-azure/**",
+  ".github/workflows/deploy-azure.yml", "utils/foundry-models.ts"]` — the last
   entry for the same reason `deploy-workbench.yml` lists
   `utils/bedrock-models.ts`: editing the model list must re-apply the stack.
 - **No `pull_request` trigger**, like the other deploy workflows: the environment
   subject above is a `main` subject, so a pull_request run would fail the token
   exchange with an error that reads like a config mistake.
-- `environment: foundry-deploy`, `permissions: { contents: read, id-token: write }`.
+- `environment: azure-deploy`, `permissions: { contents: read, id-token: write }`.
 - Steps: `azure/login` with `client-id`/`tenant-id`/`subscription-id` (a
   repository variable, not a secret — none of the three is sensitive), then
-  `npm ci`, then `./deploy-foundry/deploy.sh`. The Azure login and the AWS role
+  `npm ci`, then `./deploy-azure/deploy.sh`. The Azure login and the AWS role
   are both needed: Pulumi state lives in S3 (§ below).
 - **Its relationship to `deploy-workbench.yml`**: none structurally, and that is
   the point of a separate file. Different stack, different lock, different cloud,
@@ -854,7 +955,7 @@ the Azure apply also needs an AWS identity — for state and the passphrase only
 ([`ci-roles/policies.ts:609-648`](../deploy/components/ci-roles/policies.ts)).
 The workbench role holds `pulumiBackendStatements("workbench")` and nothing else
 ([`:924`](../deploy/components/ci-roles/policies.ts)), so a stack at
-`organization/foundry/main` is outside every object statement it holds and
+`organization/azure/main` is outside every object statement it holds and
 `pulumi login` fails with S3 `AccessDenied`. Adding the filename to that trust is
 necessary and not sufficient.
 
@@ -869,21 +970,21 @@ incompatible.** Every scoped deploy role's trust pins
 `sub = repo:thegoodparty/ops:ref:refs/heads/main` (`OPS_MAIN_SUBJECT`,
 [`policies.ts:424`](../deploy/components/ci-roles/policies.ts),
 [`:436-463`](../deploy/components/ci-roles/policies.ts)). A job declaring
-`environment: foundry-deploy` presents
-`repo:thegoodparty/ops:environment:foundry-deploy` **instead of** the ref, so it
+`environment: azure-deploy` presents
+`repo:thegoodparty/ops:environment:azure-deploy` **instead of** the ref, so it
 cannot assume any of them as written. The Azure federated credential wants the
 environment subject because Entra has no `job_workflow_ref` pin; the AWS trust
 wants the ref subject because AWS does. One job cannot present both, and this is
 the finding that makes the earlier "one-line trust edit" recommendation wrong.
 
-> **Recommendation: give `deploy-foundry.yml` its own scoped AWS role, and say
+> **Recommendation: give `deploy-azure.yml` its own scoped AWS role, and say
 > plainly that this is the one new role the plan creates.** It contradicts "one
 > deploy role, one pull-request role"
 > ([`deploy-role-trust.md`](./deploy-role-trust.md), "One deploy role, one
 > pull-request role") — the rule this document quotes elsewhere — and the plan
 > records the exception rather than bending the rule to fit. The role is spelled
-> the way the existing scoped ones are: `opsWorkflowTrust("deploy-foundry.yml")`
-> for the trust, permissions a single `...pulumiBackendStatements("foundry")`
+> the way the existing scoped ones are: `opsWorkflowTrust("deploy-azure.yml")`
+> for the trust, permissions a single `...pulumiBackendStatements("azure")`
 > and nothing else. No cross-account assume, no workbench state paths, no
 > administrator policy. Both files it lands in are already human-owned
 > ([`.github/CODEOWNERS:176-177`](../.github/CODEOWNERS)), so this role needs no
@@ -897,7 +998,7 @@ the finding that makes the earlier "one-line trust edit" recommendation wrong.
 > second role is genuinely unacceptable it is the trade to make explicitly.
 > §12 carries it as a question either way.
 >
-> The stack **must** be `organization/foundry/main` with `foundry` state paths
+> The stack **must** be `organization/azure/main` with `azure` state paths
 > granted; reusing `workbench` paths is not an option, because two stacks
 > sharing one state path collide on the lock.
 
@@ -918,12 +1019,12 @@ plainly rather than discover:
   out loud rather than accept it in a diff.
 - The lockfile grows by tens of megabytes. Check that the worker image build
   time and layer size do not move enough to matter; if they do, the fallback is
-  a separate `deploy-foundry/package.json`, which is a different project shape
+  a separate `deploy-azure/package.json`, which is a different project shape
   and a bigger decision than this plan should make by default.
 
 **CODEOWNERS: one new tree needs no line, and one existing tree does.** The new
 one first. `*` already owns everything
-([`.github/CODEOWNERS:163`](../.github/CODEOWNERS)), so `deploy-foundry/` gets a
+([`.github/CODEOWNERS:163`](../.github/CODEOWNERS)), so `deploy-azure/` gets a
 human on `@thegoodparty/gp-contrib` with **no new line** — the opt-out list is
 opt-out precisely so a new tree cannot land unowned. What it needs is a statement
 in review that it stays that way: do not add it to the opt-out list. A tree
@@ -1025,7 +1126,7 @@ callers, and a constant in a test would have the runtime importing from a test �
 which this repo does nowhere.
 
 **Pulumi state and bootstrap order.** Same backend
-(`pulumi login s3://goodparty-iac-state`), new stack `organization/foundry/main`,
+(`pulumi login s3://goodparty-iac-state`), new stack `organization/azure/main`,
 created by CI with `--create` exactly as
 [`deploy-workbench/deploy.sh:117-129`](../deploy-workbench/deploy.sh) does.
 Bootstrap order is **identity before project**, and here it comes from **merge
@@ -1036,7 +1137,7 @@ workflow exists nothing can assume the credential
 plan cannot use that trick, because the role and the workflow are the same
 change: the workflow name has to exist for the trust to name it, and the trust
 has to be applied before the workflow runs. So the order is explicit and it is
-two PRs (`deploy/` first, then `deploy-foundry/`), with `deploy.yml` applying the
+two PRs (`deploy/` first, then `deploy-azure/`), with `deploy.yml` applying the
 role before the second one merges — the same grant-then-consumer rule as
 [`workbench-account.md`](./workbench-account.md), "Apply ordering between
 workflows". `deploy.yml` runs on every push to `main` and the new workflow fires
@@ -1048,8 +1149,11 @@ Every item names what it blocks. "Phase N" refers to §9.
 
 1. **Subscription** (§3.2). *Where*: the existing billing account, a new
    subscription named `goodparty-foundry`. *Who*: the engineer, with whoever owns
-   billing. *Blocks*: everything. *Decision needed*: new subscription vs a
-   resource group in an existing one.
+   billing, under a billing role — **before any PR**, because the subscription id
+   is a variable item 2 supplies and there is no stack yet to create it (§3.2).
+   *Blocks*: everything. *Decision needed*: dedicated subscription vs a resource
+   group in an existing one — and, if the subscription is kept, which billing
+   scope it lands in (**portal**).
 2. **Resource providers registered** on that subscription:
    `Microsoft.CognitiveServices`, `Microsoft.Authorization`, `Microsoft.Resources`,
    and `Microsoft.ManagedIdentity` only if item 6's identity becomes a UAMI.
@@ -1076,23 +1180,23 @@ Every item names what it blocks. "Phase N" refers to §9.
 6. **Federated identity credential** on that app: issuer
    `https://token.actions.githubusercontent.com`, audience
    `api://AzureADTokenExchange`, subject
-   `repo:thegoodparty/ops:environment:foundry-deploy`. *Blocks*: step 3.
+   `repo:thegoodparty/ops:environment:azure-deploy`. *Blocks*: step 3.
    *Verify*: it is created successfully even when the subject is wrong, and the
    error only appears at token exchange — so the first `pulumi up` is the test.
-7. **The `foundry-deploy` GitHub environment**: deployment branch policy `main`
+7. **The `azure-deploy` GitHub environment**: deployment branch policy `main`
    only; required reviewers optional but recommended. *Blocks*: step 3.
 8. **RBAC**: `Cognitive Services Contributor` for the deploy SP on `rg-foundry`;
    `Reader` for the preview SP (§7.1's table). *Blocks*: step 4.
 9. **Preview app registration + federated credential**, subject
    `repo:thegoodparty/ops:pull_request`, if PR previews are wanted. *Note*: that
    subject is the one AWS deliberately refuses, so this is a real widening and it
-   is why the preview SP holds `Reader` and nothing else. *Blocks*: step 9, and
-   step 9 is deferrable.
-10. **`deploy-foundry.yml`** with the `foundry-deploy` environment. *Blocks*:
+   is why the preview SP holds `Reader` and nothing else. *Blocks*: step 8, and
+   step 8 is deferrable.
+10. **`deploy-azure.yml`** with the `azure-deploy` environment. *Blocks*:
     step 3.
 11. **A new scoped AWS role for that workflow** — `opsWorkflowTrust` extended to
     admit the environment subject beside `OPS_MAIN_SUBJECT`, and permissions a
-    single `...pulumiBackendStatements("foundry")` and nothing else, in
+    single `...pulumiBackendStatements("azure")` and nothing else, in
     [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts). Merged
     and **applied** before the first workflow run — the grant/consumer ordering
     rule from [`workbench-account.md`](./workbench-account.md), "Apply ordering
@@ -1108,9 +1212,9 @@ Every item names what it blocks. "Phase N" refers to §9.
     longest lead time in the whole plan (§11).
 14. **Runtime app registration + service principal** for Bifrost, with
     `disableLocalAuth: true` on the account and `Cognitive Services OpenAI User`
-    on it. *Blocks*: step 7.
+    on it. *Blocks*: step 6.
 15. **The three runtime secrets**, written into `bifrost/gateway` out of band by
-    `fill-secrets.sh` (§7.2). *Blocks*: step 5 (as the sentinel) and step 7 (as the real values).
+    `fill-secrets.sh` (§7.2). *Blocks*: step 5 (as the sentinel) and step 6 (as the real values).
 
 ### 7.2 Runtime: what Bifrost itself uses
 
@@ -1456,11 +1560,11 @@ therefore carries one genuinely dangerous change (classification) instead of two
 
 ## 9. Implementation plan
 
-One step per pull request — except step 7, which has none (§9 explains how its
-status is recorded). Nine steps, and two phases are split on purpose.
+One step per pull request — except step 6, which has none (§9 explains how its
+status is recorded). Eight steps, and two phases are split on purpose.
 Phase 1 is steps 2 and 3 because `deploy/` has to apply before the workflow that
-assumes it exists. Phase 3 is steps 5, 6 and 7 because the provider has to be
-provably unreachable, and the budget has to exist, before the credential is real.
+assumes it exists. Phase 3 is steps 5 and 6 because the provider has to be
+provably unreachable before the credential is real.
 Both splits exist for the same reason — nothing orders two workflows that fire on
 one merge — and each is explained where it happens. A PR names this plan and its
 step in its body, each on its own line:
@@ -1507,19 +1611,19 @@ fault. So `deploy/` lands and applies first — the grant-then-consumer rule fro
 workflows" — and the consumer lands once it is applied.
 
 2. **The scoped AWS role, and nothing that uses it.**
-   `opsWorkflowTrust("deploy-foundry.yml")` extended to admit the environment
+   `opsWorkflowTrust("deploy-azure.yml")` extended to admit the environment
    subject beside `OPS_MAIN_SUBJECT`, and permissions
-   `...pulumiBackendStatements("foundry")` and nothing else, in
+   `...pulumiBackendStatements("azure")` and nothing else, in
    [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts).
    **Acceptance:** merged, `deploy.yml` applied, and
    `aws iam get-role --role-name <the new role>` shows the trust with both
-   subjects and the inline policy with exactly the foundry state paths. Nothing
+   subjects and the inline policy with exactly the azure state paths. Nothing
    has run against it, because nothing can yet.
    **Rollback:** delete the role. Nothing uses it.
 
-3. **The project and its workflow, now that the role exists.** `deploy-foundry/`
+3. **The project and its workflow, now that the role exists.** `deploy-azure/`
    with `Pulumi.yaml`, `deploy.sh` copied from the workbench shape,
-   `.github/workflows/deploy-foundry.yml` with the `foundry-deploy` environment,
+   `.github/workflows/deploy-azure.yml` with the `azure-deploy` environment,
    and `@pulumi/azure-native` added. The stack contains one output (the
    resolved subscription id) and no resources.
    **Acceptance:** the workflow runs on `main`, exchanges the GitHub token for an
@@ -1528,7 +1632,7 @@ workflows" — and the consumer lands once it is applied.
    the subject (one character) produces a token-exchange failure, which proves
    the credential is real rather than tolerated.
    **§7.1 items 5–7 must be live before this merges**: the app
-   registration, the federated credential and the `foundry-deploy` environment.
+   registration, the federated credential and the `azure-deploy` environment.
    **Rollback:** delete the workflow and the federated credential. No Azure
    resource exists.
 
@@ -1558,11 +1662,11 @@ workflows" — and the consumer lands once it is applied.
    **What is deliberately not asserted here: that a call succeeds.** After this
    step the only identity in the subscription is the deploy SP, holding a
    control-plane role that cannot make an inference call, and the runtime SP and
-   its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 7.
+   its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 6.
    A positive-path check would need a data-plane identity that does not exist
-   yet, so the **positive half moves to step 7**, where a real credential and a
+   yet, so the **positive half moves to step 6**, where a real credential and a
    hand-minted key exist. That leaves this step proving the two denials (no local
-   auth, no region outside the policy) and step 7 proving the allow, which is
+   auth, no region outside the policy) and step 6 proving the allow, which is
    the honest split rather than a check that would silently pass by failing.
 
    **Rollback:** `pulumi destroy` in the new stack. It removes the account, its
@@ -1578,13 +1682,18 @@ reachable state. This is the phase that changes the two parity tests.**
 The staging matters more than the steps, and an earlier draft of this plan got
 it wrong: as a single PR it put a live Global Standard deployment, the real
 `AZURE_*` credential, and an unproven enforcement claim together, with no spend
-cap (the Azure budget was phase 4, and an unpriced deployment name exports
-`cost = 0`, §6.3). If the §2 trace is wrong — and §11 says it was read, not run —
-then every managed key reaches Azure with no cap the moment the task is
-replaced, and the only recovery is a revert that stops the one gateway task.
-Phase 3 is therefore **three steps** — 5 (the provider, provably unreachable), 6
-(the budget, before there is anything to spend) and 7 (the credential) — and 7 is
-the one that makes Azure reachable.
+cap at all (and an unpriced deployment name exports `cost = 0`, §6.3). If the §2
+trace is wrong — and §11 says it was read, not run — then every managed key
+reaches Azure with no cap the moment the task is replaced, and the only recovery
+is a revert that stops the one gateway task. Phase 3 is therefore **two steps** —
+5 (the provider, provably unreachable) and 6 (the credential) — and 6 is the one
+that makes Azure reachable. The Azure budget and its alerting are out of this
+plan (see §11's cost section): the spend cap is *not* a prerequisite the ordering
+turns on any more, so the phase rests on the negative test in step 5 rather than
+on a budget existing first. **Do not read step 6 as authorised to go live until
+step 5's acceptance has been run and captured** — with no budget in front of it,
+the negative test is the only thing in the sequence standing between a wrong §2
+trace and uncapped spend.
 
 5. **The provider exists and is unreachable.** The Azure provider block in
    `config.json` carrying a **visibly fake, non-empty** credential — the
@@ -1599,7 +1708,10 @@ the one that makes Azure reachable.
    document, the parity tests *and* the two callers that make the validator run —
    `governance-parameters.ts`, `scripts/preflight-governance.ts` — plus all four
    tests from §7.1 (`governance-parameters.test.ts`, `preflight-governance.test.ts`,
-   `bifrost-vk-mint.test.ts`, `bifrost-vk-janitor.test.ts`). **Seven patterns in
+   `bifrost-vk-mint.test.ts`, `bifrost-vk-janitor.test.ts`), which now include the
+   **two call-site tests** that do not exist today: a bad overrides document makes
+   `createBifrostGovernanceParameters` throw, and makes the preflight script exit
+   non-zero (§7.1). **Seven patterns in
    total: the `deploy-workbench/bifrost/` directory and six files.** All of it
    lives under `deploy-workbench/`, one of the four owner-less trees
    ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)).
@@ -1613,9 +1725,9 @@ the one that makes Azure reachable.
 
    Step 5 also writes the **`docs/runbooks.md` Foundry section**: the sentinel
    swap, the `--force-new-deployment` rotation, the EIP re-pin, and the
-   hand-minted key. Steps 7 and 8 both say step 5 writes it, so it is named here
+   hand-minted key. Steps 6 and 7 both say step 5 writes it, so it is named here
    as a deliverable and in the acceptance list — a `Step: 5` PR that shipped
-   without it would leave step 7 closing on a runbook nobody wrote, which is the
+   without it would leave step 6 closing on a runbook nobody wrote, which is the
    circularity this ordering exists to avoid. A `docs/` edit cannot be
    bot-approved, which is what makes it visible in review.
 
@@ -1698,36 +1810,7 @@ the one that makes Azure reachable.
    place this step can fail without taking the gateway down. An earlier draft had
    no rollback entry here at all.
 
-6. **The Azure budget, before the credential.** An Azure budget with actual and
-   forecast alerts, sized to the fallback's expected ceiling, and its alert
-   address one a human reads.
-
-   **Where it lives, which the first draft left unstated.** Not in
-   `deploy-foundry/`: the deploy SP holds `Cognitive Services Contributor` on the
-   resource group, and `Microsoft.Consumption/budgets` is a subscription-scope
-   resource needing `Cost Management Contributor` (or `Reader` plus budget
-   writes) that nothing in §7.1's RBAC table grants. So it is a **portal act by
-   the human bootstrap identity**, recorded in the runbook beside the EIP re-pin.
-
-   **This step's artifact is a `docs/runbooks.md` edit, and that is how it gets a
-   PR and a status.** The portal act itself leaves no git trace, so the step
-   lands as the runbook entry that records what was created, at what amount, with
-   which alert address and subscriber — a `docs/` PR, which cannot be
-   bot-approved. Without that the step would be tracked only in ClickUp alongside
-   step 7, and "the budget exists before the credential" would be uncheckable,
-   which is the one ordering this step exists to enforce. The Pulumi alternative
-   is offered in that PR for the engineer to choose, with the extra grant priced
-   in.
-
-   **Acceptance:** the runbook entry names the budget, both thresholds, the
-   alert address and the subscriber; the budget exists at that amount; and a
-   deliberately low threshold fired once. That last part is captured in the PR,
-   because the whole point is that it is proven before there is anything to
-   spend.
-
-   **Rollback:** delete the budget. It holds no state.
-
-7. **The credential goes live.** The real `AZURE_*` values overwrite the sentinel
+6. **The credential goes live.** The real `AZURE_*` values overwrite the sentinel
    in `bifrost/gateway` — `fill-secrets.sh --env-file … --force` — followed by
    **`aws ecs update-service --force-new-deployment`**, because §7.3's whole
    point is that writing the secret rolls no task and the running task keeps the
@@ -1774,18 +1857,18 @@ the one that makes Azure reachable.
    one.** Decision 11 of [`plan-gated-merges.md`](./plan-gated-merges.md) derives a
    step from the PRs that name it, and names the exception: an operational step
    that is not a PR is recorded in ClickUp, which is the only thing git cannot
-   express. Step 7 is that case, and so is phase 0's item 1 if it turns out to
+   express. Step 6 is that case, and so is phase 0's item 1 if it turns out to
    need a support case. Its status is a ClickUp entry naming the step, the date,
    and the run id of the `--force-new-deployment`, written when it is executed —
    not by this document, which carries no status.
 
    The artifact that *does* land in the repo is `docs/runbooks.md`'s Foundry
-   section, written in **step 5** alongside the sentinel rather than in step 8:
-   the procedure has to exist before somebody follows it, and step 8 then *tests*
+   section, written in **step 5** alongside the sentinel rather than in step 7:
+   the procedure has to exist before somebody follows it, and step 7 then *tests*
    it rather than authoring it. That ordering is the correction to a circularity
-   the first draft had — step 7 closing on a runbook step 8 writes from step 7.
+   the first draft had — step 6 closing on a runbook step 7 writes from step 6.
 
-   **Acceptance for step 7:** one Azure call succeeds through the gateway using
+   **Acceptance for step 6:** one Azure call succeeds through the gateway using
    the hand-minted key, `usage-export`'s `cost` column is non-zero for it or a
    pricing override is added until it is, and a *minted* key is refused with
    `provider_blocked` again — now against a provider that really is reachable.
@@ -1794,8 +1877,10 @@ the one that makes Azure reachable.
 
    **Rollback:** blank the secret to the sentinel, `--force-new-deployment`, and
    the gateway is back to step 5's state. A git revert does none of that, which
-   is why this step has no PR to revert. Deleting the budget is step 6's rollback
-   and is separate, because the budget should outlive the credential.
+   is why this step has no PR to revert. There is no budget to delete, because
+   budgeting and forecasting are out of this plan (§11) — the credential is still
+   the last step of the phase, and step 5's negative test is what stands in front
+   of it.
 
 The classification decision, stated because it is the trap: every leaf of
 `providers.azure.keys[].azure_key_config.*` is claimed by **neither**
@@ -1810,7 +1895,7 @@ task, and leaves every check green. It must be **boot-only**:
 `endpoint` is boot-only for the same reason `value` is: it is read when the
 provider is constructed.
 
-One more thing step 7 must assert, because only one of the two failure modes is
+One more thing step 6 must assert, because only one of the two failure modes is
 reachable: a missing *secret key* cannot be tested — the preflight check fails
 the deploy before the task is replaced (`missingSecretKeys`,
 `preflight-secrets.ts:565-598`), deliberately, since ECS would otherwise discover
@@ -1822,27 +1907,25 @@ restarting.
 
 **Phase 4 — make it actually usable, and make it observable.**
 
-8. **The fallback runbook and the cost guard.** The hand-minted-key procedure
+7. **The fallback runbook, executed.** The hand-minted-key procedure
    (dashboard, Azure `provider_configs` only, no Lambda marker, an owner and an
    expiry), the pre-flight smoke call, the `--force-new-deployment` rotation
    procedure, and the EIP-allowlist re-pin step. This step does not *write* the
    runbook — step 5 does, because the procedure has to exist before it is
    followed — it **executes it end to end and records what actually happened**.
-   The budget is step 6's and already exists.
    **Acceptance:** the runbook has been *executed once* end to end by whoever
    will execute it under pressure — mint a key, call a model, confirm
    `usage-export`'s `cost` column is non-zero for it, rotate the secret with
-   `--force-new-deployment`, call again. The budget's alert reaches an address a
-   human reads (proven in step 6, re-checked here against the real spend).
+   `--force-new-deployment`, call again.
    **If the smoke call fails, the phase does not close**, and the answer is
    whether Azure is worth keeping rather than a note in the runbook.
 
 **Phase 5 — deferrable, and deliberately last.**
 
-9. **PR previews for the Azure stack.** The preview app registration and
+8. **PR previews for the Azure stack.** The preview app registration and
    federated credential (`:pull_request` subject) and the `pulumi-preview.yml`
    matrix entry.
-   **Acceptance:** a PR touching `deploy-foundry/**` gets a preview comment and
+   **Acceptance:** a PR touching `deploy-azure/**` gets a preview comment and
    no credentials it should not have; the fork skip in `pulumi-preview.yml`
    covers the new project.
    **Deferrable because** it is review ergonomics, not a control, and because
@@ -1856,7 +1939,7 @@ would ship an Azure entry whose only useful property is that it exists. So the
 rest of §5.2's mapped list is a **phase 3 obligation, promoted one class at a
 time from `FOUNDRY_PENDING`**, with a gate:
 
-> **Step 8 does not close until `FOUNDRY_PENDING` is empty**, or every class
+> **Step 7 does not close until `FOUNDRY_PENDING` is empty**, or every class
 > still in it is moved to `FOUNDRY_GAPS` with a reason the engineer has accepted
 > — the honest statements being "quota refused" or "the model is not generally
 > available on the decided SKU". An empty `FOUNDRY_PENDING` and a populated
@@ -1873,10 +1956,10 @@ the count below is a base plus one per class rather than a single figure.
 
 **Effort, stated plainly.** Phase 0 is a day. Phase 1 is a day plus whatever the
 Azure subscription takes. Phase 2 is a day of Pulumi plus a quota wait that is not
-in our control. Phase 3 is three to four days across its three steps, most of it
+in our control. Phase 3 is three to four days across its two steps, most of it
 the negative test, the override refusal and the classification. Phase 4 is a day,
 and it is the one that decides whether this was worth doing. Phase 5 is a day.
-**Eight PRs plus one per promoted model class, and multi-week elapsed time**,
+**Seven PRs plus one per promoted model class, and multi-week elapsed time**,
 with the calendar dominated by the subscription, the quota and the review rounds
 rather than by code — which is the honest shape of "managed as IaC" for a cloud
 this repo has never deployed to.
@@ -1898,33 +1981,35 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 
 | # | Item | Blocking? | Blocks |
 |---|---|---|---|
-| 1 | **The subscription decision**: new dedicated subscription or a resource group in an existing one (§3.2) | **Blocking** | Steps 2–9 entirely, and the RBAC scope in every one |
-| 2 | **Tenant id, deploy app's client id, subscription id**, and the federated credential on `repo:thegoodparty/ops:environment:foundry-deploy` | **Blocking** | Step 3's first apply |
+| 1 | **The subscription decision**: new dedicated subscription or a resource group in an existing one (§3.2) | **Blocking** | Steps 2–8 entirely, and the RBAC scope in every one. This is also the pre-step act §3.2 describes: the subscription exists before the stack, and its id is the variable item 2 supplies |
+| 2 | **Tenant id, deploy app's client id, subscription id**, and the federated credential on `repo:thegoodparty/ops:environment:azure-deploy` | **Blocking** | Step 3's first apply |
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
 | 4 | **Policy assignments in place** before the first account: allowed locations (Deny, US list) and the permitted deployment SKU | **Blocking** | Step 4 — afterwards is too late to be a control |
-| 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account | **Blocking** | Step 7 (and step 4 cannot assert the positive path without it) |
+| 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account | **Blocking** | Step 6 (and step 4 cannot assert the positive path without it) |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
-| 7 | **Quota** for those deployments on Global Standard | Blocking for *serving*, not for merging | Step 4's deployment, step 7's smoke call |
+| 7 | **Quota** for those deployments on Global Standard | Blocking for *serving*, not for merging | Step 4's deployment, step 6's smoke call |
 
 ### Tier 2 — needed before it is usable
 
 | # | Item | Blocking? | Blocks |
 |---|---|---|---|
-| 8 | The **hand-minted key** decision: who holds it, where it is stored, how it is revoked | **Blocking** | Steps 5 and 7 — this *is* the access path |
-| 9 | The **Azure budget and alert address**, and an identity that may create one (`Cost Management Contributor`, or the portal act recorded in the runbook) | **Blocking** | Step 6 — before the credential, not after (§11) |
-| 10 | The **data-class answer** (§12 question 1) | Blocking for keeping Global Standard | §4's decision, if the answer is not "coding only" |
-| 11 | The **residency sign-off**, if counsel wants one, given Global Standard | Not blocking to build; blocking to enable | Step 7 |
+| 8 | The **hand-minted key** decision: who holds it, where it is stored, how it is revoked | **Blocking** | Step 5 and step 6 — this *is* the access path |
+| 9 | The **data-class answer** (§12 question 1) | Blocking for keeping Global Standard | §4's decision, if the answer is not "coding only" |
+| 10 | The **residency sign-off**, if counsel wants one, given Global Standard | Not blocking to build; blocking to enable | Step 6 |
 
 ### Tier 3 — genuinely deferrable
 
 | # | Item | Blocking? |
 |---|---|---|
-| 12 | Preview app registration and PR previews (step 9) | No |
-| 13 | A Key Vault for the client secret, and rotation automation | No — the runbook covers it |
-| 14 | Private connectivity to Azure | No, and see the correction in §11: it is a different project, not a deferred one |
-| 15 | Partner/Marketplace models | No — deferred by §5 |
-| 16 | Data Zone Standard | No — it is the exit path, not the plan |
-| 17 | ~~The remaining model deployments~~ | **Moved into phase 3** — step 8 gates on `FOUNDRY_PENDING` being empty, because a one-model fallback contradicts §8.1 |
+| 11 | Preview app registration and PR previews (step 8) | No |
+| 12 | A Key Vault for the client secret, and rotation automation | No — the runbook covers it |
+| 13 | Private connectivity to Azure | No, and see the correction in §11: it is a different project, not a deferred one |
+| 14 | Partner/Marketplace models | No — deferred by §5 |
+| 15 | Data Zone Standard | No — it is the exit path, not the plan |
+| 16 | ~~The remaining model deployments~~ | **Moved into phase 3** — step 7 gates on `FOUNDRY_PENDING` being empty, because a one-model fallback contradicts §8.1 |
+
+Budgeting and forecasting are deliberately absent from all three tiers: they
+were step 6 in an earlier draft and are now handled separately, after this plan.
 
 ## 11. Risks, and the costs we are accepting
 
@@ -1983,11 +2068,25 @@ spend".** Three separate gaps:
    the ones the Bedrock cap is enforced against — would report an Azure request
    as free.
 
-**Therefore an Azure budget with alerts is a prerequisite for the credential
-going live, not a nicety** — which is why it sits in step 6, ahead of the real
-`AZURE_*` values, rather than in phase 4 where this plan first put it. A provider
-that is dormant, unpriced in the gateway, and invisible to the only budget we
-have is a provider whose spend nobody would see until the invoice.
+**Budgeting and forecasting are deliberately out of this plan, and the three
+gaps above are the reason that is a stated risk rather than an omission.** An
+earlier draft made an Azure budget with alerts a prerequisite and a step of its
+own, ahead of the real `AZURE_*` values. The engineer has taken it out to handle
+separately and later, so this plan does not build one and does not depend on one.
+What that leaves is worth stating plainly, because it is the cost the ordering
+change pays: until the budget lands, a provider that is dormant and unpriced in
+the gateway is also invisible to the only budget we have, so overspend would be
+discovered on the invoice. Nothing in §9's sequence is therefore gated on a spend
+cap, and step 6's credential is gated only on step 5's negative test — which is
+why that test's capture is not optional (§9).
+
+The other side of the same trade is that the **cost column is still a
+prerequisite for the fallback being usable in a budget sense**, independent of
+Azure Budgets: step 6's acceptance requires `usage-export`'s `cost` to be non-zero
+for the smoke call or a pricing override added until it is. That is what makes
+the gateway's own per-key numbers — the ones the existing AWS budget is enforced
+against — continue to mean something for Azure traffic. It is not a replacement
+for an Azure budget; it is the part that does not wait for one.
 
 **The invariant has three ways to break, and a review round found the second.**
 Listed together because they are the same question asked of three documents:
@@ -2054,8 +2153,8 @@ phase without an answer.
    carries coding traffic only, then the residency decision is a fact about
    today rather than a property, and the next caller to be pointed at it
    invalidates Global Standard silently. If the rule cannot be written down,
-   §4's exit path is mandatory before step 7, and it is not one line (§4).
-   **Blocks step 7 — the credential going live — and the answer is a sentence in
+   §4's exit path is mandatory before step 6, and it is not one line (§4).
+   **Blocks step 6 — the credential going live — and the answer is a sentence in
    this document rather than a code change.**
 2. **Is an untested fallback worth maintaining, or is a documented
    switch-over runbook with a rehearsal the better shape?** The alternative is
@@ -2066,7 +2165,7 @@ phase without an answer.
    permanent policy layer and an unexercised path. It also has a real cost the
    IaC path does not: the account does not exist, so the first person to need it
    starts from a subscription rather than a config line. If the answer is "the
-   runbook is enough", steps 2–9 disappear and the effort estimate
+   runbook is enough", steps 2–8 disappear and the effort estimate
    returns to an engineer-day. **Blocks step 2.**
 3. **Which subscription, and who owns it?** §3.2 recommends a dedicated one; that
    is a billing and ownership decision, not an engineering one.
@@ -2087,9 +2186,9 @@ phase without an answer.
    fallback is none" — but that is a judgement about risk appetite, and if the
    answer is "no", §5's deferral of partner models is the thing to revisit first,
    with every consequence in §6 attached.
-6. **Is a second AWS role acceptable for the Foundry workflow?** §7.1 recommends
+6. **Is a second AWS role acceptable for the Azure workflow?** §7.1 recommends
    one, because the three obvious alternatives each fail: the workbench role is
-   denied `foundry` state paths *and* carries a workbench-account assume; the
+   denied `azure` state paths *and* carries a workbench-account assume; the
    admin deploy role is wrong for a read-state job; and any existing scoped role
    pins the ref subject while the Azure federated credential needs the
    environment subject. "One deploy role, one pull-request role" is the repo's
