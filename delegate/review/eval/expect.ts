@@ -361,10 +361,25 @@ export interface GateCase {
   outcome: "pass" | "regression" | "failing";
 }
 
+// `strict` fails on any case that does not pass every run, whatever main does.
+// `regression` fails only on a holdout case main passed on every run and the
+// candidate did not, for a main that itself fails cases. Strict is the default.
+export type GateMode = "strict" | "regression";
+
+export const parseGateMode = (v: string | undefined): GateMode => {
+  if (v === undefined || v === "strict") return "strict";
+  if (v === "regression") return "regression";
+  throw new Error(`--gate must be "strict" or "regression", got "${v}"`);
+};
+
 export interface Gate {
+  mode: GateMode;
+  // Every regression, both splits. In regression mode only holdout ones fail
+  // the gate; a tune regression is listed here and passes.
   regressions: string[];
   // Cases already failing on main. Reported apart from regressions so a reader
-  // can tell new breakage from old, and both fail the gate.
+  // can tell new breakage from old. Both fail a strict gate; a regression gate
+  // reports them and does not block on them.
   failing: string[];
   // Candidate average cost per run over main's; null when either is unknown.
   costRatio: number | null;
@@ -384,7 +399,12 @@ const avgCost = (reports: CaseReport[]): number | null => {
 // for the reader, not a waiver. A run that errored scores as a failure, and a
 // run that never happened leaves `candRuns` short of `runs`, so neither can
 // pass by omission.
-export const computeGate = (reports: CaseReport[], baseline: Baseline): Gate => {
+//
+// `mode: "regression"` is the bar for a main that fails cases itself: pass means
+// no holdout case that main passed on every run regressed. A case flaky on main
+// cannot regress under that rule, by design. `failing` and `costRatio` are still
+// reported.
+export const computeGate = (reports: CaseReport[], baseline: Baseline, mode: GateMode = "strict"): Gate => {
   const runs = baseline.runs;
   if (baseline.reports.every((r) => r.scores.length === 0)) {
     throw new Error("main's baseline has no runs at all, so there is nothing to score against; check --base");
@@ -414,12 +434,14 @@ export const computeGate = (reports: CaseReport[], baseline: Baseline): Gate => 
   const cand = avgCost(reports);
   const main = avgCost(baseline.reports);
   const costRatio = cand === null || main === null || main === 0 ? null : cand / main;
+  const holdoutRegressions = cases.filter((c) => c.outcome === "regression" && c.split === "holdout");
   return {
+    mode,
     regressions,
     failing,
     costRatio,
     costOver: costRatio !== null && costRatio > COST_LIMIT,
-    pass: regressions.length === 0 && failing.length === 0,
+    pass: mode === "regression" ? holdoutRegressions.length === 0 : regressions.length === 0 && failing.length === 0,
     cases,
   };
 };
@@ -477,16 +499,25 @@ export const renderExpectReport = (
     (gate?.cases ?? []).filter((c) => c.split === "tune" && c.outcome === o).map((c) => c.id);
   const gateLines = gate
     ? [
-        `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`. Every case is asserted: the candidate must pass each of its runs, and a run that failed, errored or never ran fails the gate. Main's runs are context, not a waiver.`,
+        gate.mode === "regression"
+          ? `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`, regression mode. The gate fails only when a holdout case main passed on every run does not pass every run of the candidate. Cases main also fails are reported and do not block.`
+          : `**Gate: ${gate.pass ? "pass" : "fail"}** on \`${variant}\`. Every case is asserted: the candidate must pass each of its runs, and a run that failed, errored or never ran fails the gate. Main's runs are context, not a waiver.`,
         "",
-        `Holdout: passed ${holdout.filter((c) => c.outcome === "pass").length} of ${holdout.length}, failing: ${holdout.filter((c) => c.outcome !== "pass").length}.`,
+        gate.mode === "regression"
+          ? `Holdout: passed ${holdout.filter((c) => c.outcome === "pass").length} of ${holdout.length}, regressions: ${holdout.filter((c) => c.outcome === "regression").length}, failing on main too: ${holdout.filter((c) => c.outcome === "failing").length}.`
+          : `Holdout: passed ${holdout.filter((c) => c.outcome === "pass").length} of ${holdout.length}, failing: ${holdout.filter((c) => c.outcome !== "pass").length}.`,
         "",
         ...(tuneIds("regression").length > 0
-          ? [`Regressions, cases main passes: ${tuneIds("regression").map((id) => `\`${id}\``).join(", ")}.`, ""]
+          ? [
+              `Regressions, cases main passes: ${tuneIds("regression").map((id) => `\`${id}\``).join(", ")}${gate.mode === "regression" ? ". A tune regression is reported and does not block in regression mode" : ""}.`,
+              "",
+            ]
           : []),
         ...(tuneIds("failing").length > 0
           ? [
-              `Already failing on main: ${tuneIds("failing").map((id) => `\`${id}\``).join(", ")}. These count as failures too, so this check is red until main and the candidate both pass them.`,
+              gate.mode === "regression"
+                ? `Already failing on main: ${tuneIds("failing").map((id) => `\`${id}\``).join(", ")}. Reported only; they do not block in regression mode.`
+                : `Already failing on main: ${tuneIds("failing").map((id) => `\`${id}\``).join(", ")}. These count as failures too, so this check is red until main and the candidate both pass them.`,
               "",
             ]
           : []),
@@ -613,6 +644,7 @@ const main = async () => {
   const workDir = resolve(flags["work-dir"] ?? "/tmp/review-expect");
   const variant = flags.variant;
 
+  if (flags.gate !== undefined && mode !== "gate") throw new Error("--gate only applies to --mode gate");
   const all = readManifest(manifestPath);
   const cases = selectCases(all, { case: flags.case, split: flags.split });
   if (cases.length === 0) {
@@ -620,10 +652,11 @@ const main = async () => {
   }
 
   if (mode === "gate") {
+    const gateMode = parseGateMode(flags.gate);
     if (!flags.base) throw new Error("--mode gate needs --base, main's baseline results");
     const baseline = { variant: flags["baseline-variant"] ?? "main", runs, reports: await scoreDir(cases, resolve(flags.base), undefined, runs) };
     const reports = await scoreDir(cases, out, undefined, runs);
-    const gate = computeGate(reports, baseline);
+    const gate = computeGate(reports, baseline, gateMode);
     const report = renderExpectReport(reports, variant ?? "unknown", baseline, gate);
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, "report.md"), report);

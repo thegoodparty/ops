@@ -128,9 +128,21 @@ An expected-result case has one known right answer, so every case is a hard asse
 - `regressions` names the cases main passes on every run and the candidate does not. `failing` names the cases main also does not pass. Both fail the gate.
 - `costRatio` is the candidate's average cost per run over main's (null when either is unknown). Above `1.10` sets `costOver`, which is reported but never fails the gate.
 - `pass` is true only with no `regressions` and no `failing`. The exit code is non-zero when `pass` is false.
-- `gate.json`: `{ regressions, failing, costRatio, costOver, pass, cases: [{ id, split, mainPassed, mainCompleted, candPassed, candRuns, outcome }] }`. `outcome` is `pass`, `regression` or `failing`.
+- `gate.json`: `{ mode, regressions, failing, costRatio, costOver, pass, cases: [{ id, split, mainPassed, mainCompleted, candPassed, candRuns, outcome }] }`. `outcome` is `pass`, `regression` or `failing`.
 
 The report lists tune cases with the candidate's and main's pass counts and names regressions and already-failing tune cases, and shows holdout only as `passed X of Y, failing: N`. `gate.json` and `report.json` still name holdout ids, so they stay in the workflow artifact and are not posted. In the workflow, `expected-main` replays main's three runs (from the cache when its replay inputs are unchanged), `expected-pr` replays the PR head's three runs, and `expected-score` scores and gates them in one pass with main's code, no AWS credentials and no artifact stitching: it posts the gate report (never the score report, which names holdout cases) and goes red on failure.
+
+#### Regression mode
+
+`--gate regression` (with `--mode gate`) is for a main that fails cases itself. Strict mode cannot tell a provider switch that broke something from one that did not, because every candidate is red for the cases main already fails. Regression mode asks one question: did a holdout case that main passed on every run stop passing every run of the candidate? Only that fails the gate.
+
+- A case main also fails is `failing`. It is reported and does not block.
+- A regression in a tune case is listed under `regressions` and does not block. Tune cases are the ones you iterate on and see in the report; the holdout is the check.
+- A case flaky on main, one that did not pass all of its runs there, can never regress under this rule. That is by design: with no clean pass on main there is nothing to lose. A main case with unfinished runs is treated the same way.
+- `costRatio` and `costOver` are reported as before, and never fail the gate.
+- `gate.json` carries `mode` (`strict` or `regression`). `pass` follows the mode, `regressions` lists tune and holdout alike.
+
+Strict stays the default, and the workflow does not pass `--gate` yet. Use regression mode when comparing against a main that is red, such as while a provider migration is measured. Switch back to strict once main passes the manifest. `review:arms` runs only tune cases, so it has no holdout to gate on and keeps strict.
 
 A case that no prompt change can pass does not belong in the manifest. It goes to `expected/parked.json` with its reason, which is a visible, reviewed change to a file that names every argument for parking it, and moving it back is equally visible. There is no per-case flake exemption: once a case is active it is asserted like every other.
 

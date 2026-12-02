@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import {
   commitSyntheticHead,
   computeGate,
+  parseGateMode,
   ManifestSchema,
   ParkedSchema,
   scoreDir,
@@ -799,4 +800,61 @@ test("every parked case has a reason, a valid case and an id the manifest no lon
   const parked = ParkedSchema.parse(JSON.parse(readFileSync(join(dirname(MANIFEST), "parked.json"), "utf-8")));
   const ids = new Set(readManifest(MANIFEST).map((c) => c.id));
   for (const p of parked) assert.equal(ids.has(p.case.id), false, p.case.id);
+});
+
+test("regression gate: a candidate identical to main passes while main fails cases, listing them as failing", () => {
+  const { tune, holdout } = gateCases();
+  const mainRuns = [mkReport(tune, runsOf(true, false, false)), mkReport(holdout, runsOf(true, true, true))];
+  const g = computeGate(mainRuns, mkBase(mainRuns), "regression");
+  assert.deepEqual([g.mode, g.pass, g.regressions, g.failing], ["regression", true, [], [tune.id]]);
+  assert.equal(computeGate(mainRuns, mkBase(mainRuns)).pass, false);
+});
+
+test("regression gate: a holdout case main passed on every run, failed once by the candidate, fails the gate", () => {
+  const { holdout } = gateCases();
+  const g = computeGate(
+    [mkReport(holdout, runsOf(true, true, false))],
+    mkBase([mkReport(holdout, runsOf(true, true, true))]),
+    "regression",
+  );
+  assert.deepEqual([g.pass, g.regressions, g.failing], [false, [holdout.id], []]);
+});
+
+test("regression gate: the same regression in a tune case is reported and does not fail the gate", () => {
+  const { tune } = gateCases();
+  const g = computeGate(
+    [mkReport(tune, runsOf(true, true, false))],
+    mkBase([mkReport(tune, runsOf(true, true, true))]),
+    "regression",
+  );
+  assert.deepEqual([g.pass, g.regressions], [true, [tune.id]]);
+  assert.match(renderExpectReport([mkReport(tune, runsOf(true, true, false))], "v", mkBase([mkReport(tune, runsOf(true, true, true))]), g), /does not block in regression mode/);
+});
+
+test("regression gate: a holdout case flaky on main cannot regress, by design", () => {
+  const { holdout } = gateCases();
+  const g = computeGate(
+    [mkReport(holdout, runsOf(false, false, false))],
+    mkBase([mkReport(holdout, runsOf(true, true, false))]),
+    "regression",
+  );
+  assert.deepEqual([g.pass, g.regressions, g.failing], [true, [], [holdout.id]]);
+});
+
+test("regression gate: still reports cost, and the report names the mode without holdout ids", () => {
+  const { tune, holdout } = gateCases();
+  const base = mkBase([mkReport(tune, runsOf(true, true, true), 1), mkReport(holdout, runsOf(true, true, true), 1)]);
+  const cand = [mkReport(tune, runsOf(true, true, true), 1.5), mkReport(holdout, runsOf(true, false, true), 1.5)];
+  const g = computeGate(cand, base, "regression");
+  assert.deepEqual([g.pass, g.costRatio, g.costOver], [false, 1.5, true]);
+  const md = renderExpectReport(cand, "v", base, g);
+  assert.match(md, /regression mode/);
+  assert.match(md, /Holdout: passed 0 of 1, regressions: 1, failing on main too: 0/);
+  assert.ok(!md.includes(holdout.id));
+});
+
+test("gate mode defaults to strict and rejects unknown values", () => {
+  assert.equal(parseGateMode(undefined), "strict");
+  assert.equal(parseGateMode("regression"), "regression");
+  assert.throws(() => parseGateMode("loose"), /--gate must be/);
 });
