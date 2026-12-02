@@ -12,15 +12,8 @@ import type { AgentConfig } from "./types";
 
 // What `runAgent` is now, and what these tests pin.
 //
-// Under S2 the implementation was the Claude Agent SDK and `agent.test.ts`
-// compared `claudeOptions` against the option object the SDK had been given
-// before the refactor, with `forceSynchronousTaskHook` and `toPreToolUseHook`
-// pinned as the harness's own vocabulary. **All four are gone in S5** and their
-// tests with them, because the harness they described is gone: there is no option
-// object, no `PreToolUse` hook, and no session.
-//
-// What replaces them is the part of S5 that is delegate's own: the step counter,
-// the spend counter and the abort. The plan asks for a "test that each fires", and
+// `runAgent` is delegate's own step counter, spend counter and abort over the AI
+// SDK, so these tests pin those, not a provider's option object. The plan asks for a "test that each fires", and
 // the tests below are that, plus the pieces the counters read.
 
 const baseConfig = (overrides: Partial<AgentConfig> = {}): AgentConfig => ({
@@ -411,6 +404,18 @@ describe("toolNamesFor", () => {
       subagents: { scout: { description: "d", prompt: "p" } },
     });
     assert.deepEqual(toolNamesFor(config, {}), ["Read"]);
+  });
+
+  it("carries no default allowlist, so `Skill` stays out even when the agent declares nothing", () => {
+    // The answer is `Object.keys(config.tools)`, so an agent that declares no
+    // tools has none. A default list is the shape that would bring `Skill` back,
+    // and nothing in this runtime implements it.
+    const config = baseConfig({ tools: { Read: {} } });
+    const names = toolNamesFor(config, {});
+    assert.deepEqual(names, ["Read"]);
+    assert.equal(names.includes("Skill"), false);
+    // An agent that declares no tools at all gets an empty list, not a default.
+    assert.deepEqual(toolNamesFor(baseConfig({}), {}), []);
   });
 });
 

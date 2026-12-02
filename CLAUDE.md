@@ -11,7 +11,7 @@ own.
 
 ## Repo Structure
 
-- `delegate/` — AI agent framework powered by Claude Agent SDK
+- `delegate/` — AI agent framework on the Vercel AI SDK
 - `scripts/` — Operational automation scripts, run via `npm run script <name>`
 - `utils/` — Shared utilities (Grafana log search, People API client)
 - `deploy/` — Pulumi IaC for AWS infrastructure (ECS, Lambda, etc.)
@@ -145,7 +145,7 @@ The delegate system runs `pr-reviewer`, the agent behind the required
 is `agent-swarm/`, not this. Architecture:
 
 ```
-GitHub webhook → Lambda (webhook handler) → ECS Fargate task → review/run.ts + Claude Agent SDK → review and status on GitHub
+GitHub webhook → Lambda (webhook handler) → ECS Fargate task → review/run.ts + AI SDK → review and status on GitHub
 ```
 
 ### Key directories

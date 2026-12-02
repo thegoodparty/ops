@@ -30,7 +30,7 @@ npm run script poll-problem <arg>
 
 ## Delegate
 
-The delegate system runs `pr-reviewer`, the AI code reviewer (powered by [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk)) behind the required `pr-reviewer` check. A GitHub webhook reaches a Lambda, which dispatches an ECS Fargate task that reviews the PR and posts the review. The Delegate persona in Slack is served by [`agent-swarm/`](./agent-swarm), not by this system.
+The delegate system runs `pr-reviewer`, the AI code reviewer behind the required `pr-reviewer` check. A GitHub webhook reaches a Lambda, which dispatches an ECS Fargate task that reviews the PR and posts the review. The Delegate persona in Slack is served by [`agent-swarm/`](./agent-swarm), not by this system.
 
 ### Architecture
 
@@ -38,7 +38,7 @@ The delegate system runs `pr-reviewer`, the AI code reviewer (powered by [Claude
 GitHub pull_request / issue_comment webhook
   → Lambda Function URL (signature verification, routing)
     → ECS Fargate task (ephemeral, 1 vCPU / 4GB RAM)
-      → pr-reviewer (Claude Agent SDK, read-only tools)
+      → pr-reviewer (AI SDK, read-only tools)
         → Posts the review and the pr-reviewer status to GitHub
 ```
 

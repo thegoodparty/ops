@@ -72,6 +72,12 @@ export type ReviewTrigger = ReviewRecord["trigger"];
 // `CLAUDE_CODE_DISABLE_*` lines in the eval workflows) and nothing in the AI SDK
 // reads one. Keeping the prefixes would carry two namespaces of dead configuration
 // into a process whose environment is meant to be a short, reviewable list.
+//
+// Of the `ANTHROPIC_*` names, `@ai-sdk/anthropic` reads exactly two,
+// `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, and only those are allowed. The
+// model is an argument to `createAnthropic()`, so `ANTHROPIC_MODEL` is refused: a
+// name in this set is a name the child can read, and a dead one is leftover
+// surface.
 const ENV_ALLOW_EXACT = new Set([
   // The child is a Node process: enough to start and to print.
   "PATH",
@@ -86,10 +92,10 @@ const ENV_ALLOW_EXACT = new Set([
   // Region, for anything that resolves an AWS endpoint by name. Not credentials.
   "AWS_DEFAULT_REGION",
   "AWS_REGION",
-  // The provider key, by name. One today; S7 and S9 add theirs beside it.
+  // The provider key and base URL, by name. One key today; S7 and S9 add theirs
+  // beside it.
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_BASE_URL",
-  "ANTHROPIC_MODEL",
 ]);
 
 export const agentEnv = (
