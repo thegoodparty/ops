@@ -154,6 +154,9 @@ test("fireworks: resolves to the US router on the US base URL, and the key is re
   }
 });
 
-test("Bedrock's structured output mode is pinned, not left to the model id", () => {
-  assert.deepEqual(PROVIDER_OPTIONS, { bedrock: { structuredOutputMode: "outputFormat" } });
+test("every call carries Anthropic's cache breakpoint and Bedrock's pinned output mode", () => {
+  assert.deepEqual(PROVIDER_OPTIONS, {
+    anthropic: { cacheControl: { type: "ephemeral" } },
+    bedrock: { structuredOutputMode: "outputFormat" },
+  });
 });

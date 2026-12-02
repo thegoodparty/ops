@@ -25,8 +25,18 @@ const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
  * end in an object. `jsonTool` would instead add a forced `json` tool next to the
  * review tools, which lets the model end the loop at step one. Options are keyed
  * by provider name, so the other providers ignore this block.
+ *
+ * Anthropic caches nothing unless a breakpoint is asked for, and the AI SDK
+ * sets none by default. Without one, every step of every run pays the full
+ * prompt rate for a conversation it has already sent, which is what let a
+ * 40-file PR cost more than the $10 spend cap before it answered. A top-level
+ * `cacheControl` puts one breakpoint on the last block, and the provider moves
+ * it forward as the conversation grows, so each tool step reads the previous
+ * step's prompt at the cache rate. Bedrock does not read this key; caching
+ * there is a separate `cachePoint` and is checked in Stage B's cost read.
  */
 export const PROVIDER_OPTIONS = {
+  anthropic: { cacheControl: { type: "ephemeral" } },
   bedrock: { structuredOutputMode: "outputFormat" },
 } as const;
 
