@@ -110,11 +110,15 @@ describe("the workbench account's Bedrock invoke grants", () => {
   // Every file, by name, so adding a fourth is a review question rather than a
   // quiet widening. `utils/bedrock-models.ts` is here because its docstring
   // explains the grant and it defines no action of its own; `deploy-org/`
-  // because an SCP exempts the service from its region deny, which is routing
+  // `deploy-infrastructure/delegate-bedrock.ts` holds delegate's own two roles
+  // in the infrastructure account, scoped to its own application profiles
+  // (`deploy-infrastructure/delegate-bedrock.test.ts` pins that);
+  // `deploy-org/` because an SCP exempts the service from its region deny, which is routing
   // and can only subtract permission (asserted below).
-  it("mentions the invoke actions in exactly three policy files and the list", () => {
+  it("mentions the invoke actions in exactly four policy files and the list", () => {
     const files = [...new Set(mentions().map((hit) => hit.file))].sort();
     assert.deepEqual(files, [
+      "deploy-infrastructure/delegate-bedrock.ts",
       "deploy-org/policies.ts",
       "deploy-workbench/ecs.ts",
       "deploy/components/identity-center/policies.ts",
