@@ -54,6 +54,10 @@ export interface Result {
   // every reader here uses status, findings and the verdict.
   output: ReviewOutput | StoredReviewOutput | null;
   error?: string;
+  // The model declined to review. Kept apart from `error` because a case may
+  // accept a refusal (`acceptRefusal`), and a string match would be the wrong way
+  // to find out.
+  refused?: boolean;
   costUsd: number | null;
   // Token counts for the run that produced this result, beside `costUsd`.
   // Present only on results recorded after S2: a result file written before it
@@ -321,6 +325,7 @@ export const replayCase = async (
     leads?: LeadTrace[],
     gating?: ResultGating,
     usage?: TokenUsage | null,
+    refused?: boolean,
   ): Result => {
     // **A run that reported tokens and priced at zero is a failure.** The plan
     // makes this assertion automatic in every eval round, and `agent.ts` claims
@@ -346,6 +351,7 @@ export const replayCase = async (
       variant,
       output: zeroCostWithTokens ? null : output,
       ...(finalError !== undefined ? { error: finalError } : {}),
+      ...(refused ? { refused: true } : {}),
       costUsd,
       // Always written, even as `null`, so a result file records what the run
       // answered about its own spend instead of leaving the question open. That
@@ -403,6 +409,7 @@ export const replayCase = async (
       traceLeads(pass.subagentCalls, null),
       undefined,
       usage,
+      pass.refused === true,
     );
   }
 

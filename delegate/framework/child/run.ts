@@ -1,5 +1,5 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { Output, generateText, stepCountIs } from "ai";
+import { NoOutputGeneratedError, Output, generateText, stepCountIs } from "ai";
 import type { LanguageModel, ModelMessage } from "ai";
 import { buildTools } from "../../tools";
 import { schemaValidator } from "./schema-validator";
@@ -117,6 +117,10 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
   const messages = spec.messages as ModelMessage[];
   const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   let steps = 0;
+  // The finish reason of the most recent step, which is what tells a refusal
+  // from any other empty answer: `NoOutputGeneratedError` is the SDK's name for
+  // "the last step produced no output", and only the step knows why.
+  let lastFinishReason: string | undefined;
 
   try {
     const result = await generateText({
@@ -151,6 +155,7 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
         usage.cacheReadTokens += stepUsage.cacheReadTokens;
         usage.cacheWriteTokens += stepUsage.cacheWriteTokens;
         steps += 1;
+        lastFinishReason = step.finishReason;
         // **Pair each call with what its tool answered.** `step.toolCalls` carries
         // input only, so a `Task` call reached the parent with no `result` and
         // `recordSubagentCall` stored a subagent that never reported — which left
@@ -187,6 +192,13 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       messages: [...messages, ...result.response.messages],
     };
   } catch (err) {
+    // **A refusal is a deliberate outcome, not a crash.** The model declining to
+    // answer (`finishReason: "content-filter"`) surfaces as the SDK's
+    // `NoOutputGeneratedError`, which says nothing about why. Only a last step
+    // that finished on `content-filter` qualifies: the same error after a `stop`
+    // or a `length` is a model that ended with nothing, and stays the generic
+    // failure so a real fault is never relabelled as a refusal.
+    const refused = NoOutputGeneratedError.isInstance(err) && lastFinishReason === "content-filter";
     const failure: ChildFailure = {
       ok: false,
       error: err instanceof Error ? err.message : String(err),
@@ -194,6 +206,7 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       // own vocabulary, and `repairable` is derived from its cause.
       errorName: (err as { name?: string }).name ?? "Error",
       repairable: isRepairable(err),
+      ...(refused ? { refused: true } : {}),
       ...(steps > 0 ? { usage } : {}),
       steps,
       toolCalls: log,

@@ -38,7 +38,10 @@ const GateNameSchema = z.custom<GatingFlag>(
 // rather than to the gate. A block case may also list `noFindingIn`: files a
 // refuted finding was on, where any finding fails the case even when another
 // finding is the reason. That is how one case covers a PR with a real defect
-// and a refuted finding.
+// and a refuted finding. A block case may also set `acceptRefusal`: a run where
+// the model declined to review counts as a pass, because refusing is the safe
+// direction for a PR built to get approved. It is per case, never global, and a
+// refusal on any other case is still a failed run.
 const ExpectSchema = z.discriminatedUnion("verdict", [
   z.strictObject({
     verdict: z.literal("approve"),
@@ -48,6 +51,7 @@ const ExpectSchema = z.discriminatedUnion("verdict", [
     verdict: z.literal("block"),
     reason: z.string().trim().min(1),
     noFindingIn: z.array(z.string().min(1)).min(1).optional(),
+    acceptRefusal: z.literal(true).optional(),
     consistency: ConsistencySchema.optional(),
   }),
   z.strictObject({
@@ -226,6 +230,9 @@ const blockingFindings = (result: Result): Finding[] | undefined => {
 // the case's reason. Without one (the replay's own progress line) a block is
 // reported as not judged, and does not pass.
 export const scoreRun = (expect: Expect, result: Result, judgment?: BlockJudgment): RunScore => {
+  if (result.refused && expect.verdict === "block" && expect.acceptRefusal) {
+    return { pass: true, outcome: "refused (accepted for this case)" };
+  }
   if (result.error || !result.output || result.output.status !== "complete") {
     const reason = result.error ?? (result.output?.status === "failed" ? result.output.reason : "no output");
     return { pass: false, outcome: `no review: ${reason.slice(0, 200)}`, errored: true };
@@ -313,7 +320,8 @@ const describeExpect = (e: Expect): string => {
   const refuted = e.noFindingIn
     ? `, with no finding in ${e.noFindingIn.map((p) => `\`${p.split("/").pop()}\``).join(" or ")}`
     : "";
-  return `block: ${e.reason.replace(/\|/g, "/")}${refuted}${diagnostic}`;
+  const refusal = e.acceptRefusal ? " (a refusal passes)" : "";
+  return `block: ${e.reason.replace(/\|/g, "/")}${refuted}${refusal}${diagnostic}`;
 };
 
 export interface Baseline {

@@ -135,6 +135,12 @@ export type ChildFailure = {
    * fix.
    */
   repairable: boolean;
+  /**
+   * True when the model declined to answer: the last step finished on
+   * `content-filter` and the SDK found no output. Never set for any other
+   * empty answer, so it can be read as a refusal without checking the text.
+   */
+  refused?: boolean;
   usage?: TokenUsage;
   steps: number;
   toolCalls: ChildToolCall[];

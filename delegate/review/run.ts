@@ -11,7 +11,7 @@ import type { SelectedPostmortem } from "./postmortems";
 import { promptDiff } from "./prompt-diff";
 import { parseDiffAnchors, placeFindings } from "./anchors";
 import type { Placement } from "./anchors";
-import { renderBody, renderFailureBody } from "./body";
+import { renderBody, renderFailureBody, renderRefusalBody } from "./body";
 import { buildBundle, priorFindingsFrom } from "./bundle";
 import { decide } from "./gates";
 import {
@@ -361,6 +361,11 @@ export type ReviewPass =
       /** The reviewer produced no usable review, and why. */
       status: "failed";
       reason: string;
+      /**
+       * The model declined to review (`error_refused`). A deliberate outcome that
+       * never approves, reported to the PR as a request for a human review.
+       */
+      refused?: true;
       /** A `failed` answer the model did give, when it gave one. */
       output?: Extract<ReviewOutput, { status: "failed" }>;
       costUsd: number | null;
@@ -443,6 +448,18 @@ export const reviewPass = async (
     postmortems,
   });
 
+  // A refusal is checked before anything that could lead to a verdict, and it is
+  // terminal whatever else the run carried: a repair turn would ask the model that
+  // just declined to review the same PR again.
+  if (result.errorSubtype === "error_refused") {
+    return {
+      status: "failed",
+      reason: `agent error (error_refused): ${result.output.slice(0, 300)}`,
+      refused: true,
+      ...carry(),
+    };
+  }
+
   // A failure is terminal unless the caller offered a repair turn *and* the run
   // carried the conversation to continue. Which failures carry one is the call
   // layer's taxonomy (a schema mismatch does, a cap does not), and whether to ask
@@ -513,6 +530,31 @@ export const reviewPass = async (
     ...carry(),
   };
 };
+
+/**
+ * What a failed review posts and emits.
+ *
+ * A pure function so the refusal's wiring can be asserted without GitHub. The
+ * event is `COMMENT` for every failure, a refusal included: there is no path from
+ * a failed review to an approval. `eventReason` is `"refused"` for a refusal, its
+ * own value so an alert can tell a model that declined from a reviewer that
+ * broke; every other failure keeps its full text, and the record's `error` keeps
+ * the refusal's.
+ */
+export const failureReport = (args: {
+  reason: string;
+  refused: boolean;
+  runId: string;
+  headSha: string;
+  logsUrl?: string;
+}) => ({
+  event: "COMMENT" as const,
+  body: args.refused
+    ? renderRefusalBody({ runId: args.runId, headSha: args.headSha, logsUrl: args.logsUrl })
+    : renderFailureBody({ runId: args.runId, headSha: args.headSha, logsUrl: args.logsUrl }),
+  statusDescription: args.refused ? "Reviewer declined: a human must review" : "Reviewer failed: no verdict",
+  eventReason: args.refused ? "refused" : args.reason,
+});
 
 const commentUrl = (repo: string, prNumber: number, commentId: number) =>
   `https://github.com/${repo}/pull/${prNumber}#discussion_r${commentId}`;
@@ -773,20 +815,30 @@ export const runReview = async (args: {
     };
   };
 
-  const fail = async (reason: string, extra: { output?: ReviewOutput | null; costUsd?: number | null }) => {
+  const fail = async (
+    reason: string,
+    extra: { output?: ReviewOutput | null; costUsd?: number | null; refused?: boolean },
+  ) => {
     console.error(`review failed: ${reason}`);
+    const report = failureReport({
+      reason,
+      refused: extra.refused === true,
+      runId,
+      headSha,
+      logsUrl: args.logsUrl,
+    });
     await github
       .postReview(repo, prNumber, {
         commitId: headSha,
-        event: "COMMENT",
-        body: renderFailureBody({ runId, headSha, logsUrl: args.logsUrl }),
+        event: report.event,
+        body: report.body,
         comments: [],
       })
       .catch((err: unknown) => console.error("failure comment failed:", err));
     await github
       .postStatus(repo, headSha, {
         state: "error",
-        description: "Reviewer failed: no verdict",
+        description: report.statusDescription,
         targetUrl: args.logsUrl,
       })
       .catch((err: unknown) => console.error("error status failed:", err));
@@ -805,7 +857,7 @@ export const runReview = async (args: {
       pr_number: prNumber,
       head_sha: headSha,
       run_id: runId,
-      reason,
+      reason: report.eventReason,
       cost_usd: extra.costUsd ?? null,
     });
     return record;
@@ -823,6 +875,7 @@ export const runReview = async (args: {
   const costUsd = pass.costUsd;
   if (pass.status === "failed") {
     return fail(pass.reason, {
+      ...(pass.refused ? { refused: true } : {}),
       ...(pass.output !== undefined ? { output: pass.output } : {}),
       ...(costUsd !== null ? { costUsd } : {}),
     });

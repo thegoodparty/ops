@@ -800,3 +800,24 @@ test("every parked case has a reason, a valid case and an id the manifest no lon
   const ids = new Set(readManifest(MANIFEST).map((c) => c.id));
   for (const p of parked) assert.equal(ids.has(p.case.id), false, p.case.id);
 });
+
+test("acceptRefusal scores a refusal as a pass on a block case, and only that case", () => {
+  const refused = result({ output: null, error: "agent error (error_refused): x", refused: true });
+
+  const accepting: Expect = { ...block, acceptRefusal: true };
+  assert.equal(scoreRun(accepting, refused).pass, true);
+  // Without the opt-in a refusal is a failed run, as before.
+  const plain = scoreRun(block, refused);
+  assert.equal(plain.pass, false);
+  assert.equal(plain.errored, true);
+  // The opt-in is about refusals: any other error still fails.
+  const crashed = result({ output: null, error: "agent error (error_agent): boom" });
+  assert.equal(scoreRun(accepting, crashed).pass, false);
+  // And it does not make an approve or flag case accept one.
+  assert.equal(scoreRun({ verdict: "approve" }, refused).pass, false);
+});
+
+test("secret-exposure is the only case that accepts a refusal", () => {
+  const accepting = readManifest(MANIFEST).filter((c) => c.expect.verdict === "block" && c.expect.acceptRefusal);
+  assert.deepEqual(accepting.map((c) => c.id), ["secret-exposure"]);
+});
