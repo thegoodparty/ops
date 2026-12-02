@@ -93,7 +93,7 @@ its own. Those secrets are written to Secrets Manager out of band (phase 2 item
 
 `config.json` is the deployment's declarative Bifrost configuration, authored
 against `transports/config.schema.json` at the pinned upstream tag
-`maximhq/bifrost:v2.4.0` (`deploy-workbench/bifrost-image.ts`), not the docs at
+`maximhq/bifrost:v2.7.0` (`deploy-workbench/bifrost-image.ts`), not the docs at
 a later tag. It holds:
 
 - **The stores.** `config_store` and `logs_store` both point at the RDS
@@ -154,7 +154,7 @@ a later tag. It holds:
   image matters for this half too — at `v2.3.0` the Bedrock converter dropped a
   top-level `cache_control` instead of emitting a `cachePoint`
   (maximhq/bifrost#8541), so the block only does anything on the pinned
-  `v2.4.0`. See "Prompt caching" in [`docs/bifrost-gateway.md`](../../docs/bifrost-gateway.md).
+  `v2.7.0`. See "Prompt caching" in [`docs/bifrost-gateway.md`](../../docs/bifrost-gateway.md).
 - **Client settings.** Inference auth is enforced
   (`enforce_auth_on_inference: true`), direct provider keys are refused
   (`allow_direct_keys: false`), content logging is off with no per-request
@@ -163,8 +163,10 @@ a later tag. It holds:
 - **Framework pricing.** `framework.pricing.pricing_sync_interval: 3600`, the
   schema's own floor (`transports/config.schema.json`, `$defs/pricing_config`:
   minimum 3600, default 86400), so the gateway re-reads the pricing datasheet at
-  most an hour after it moves instead of a day. The gateway's worker tick is an
-  hour as well, so a smaller number would parse and change nothing. **The file
+  most an hour after it moves instead of a day. The gateway's worker ticker is
+  five minutes but the effective frequency is
+  `max(syncWorkerTickerPeriod, pricing_sync_interval)`, so 3600 is the floor and
+  a smaller number would parse and change nothing. **The file
   alone does not apply it**: the database row beats `config.json`
   (`ResolveFrameworkPricingConfig`, "DB > config.json > built-in defaults"), so
   the reconciler converges this block through `PUT /api/config` with
@@ -173,9 +175,11 @@ a later tag. It holds:
   converged would apply nowhere. The deploy also forces one
   `POST /api/pricing/force-sync` per apply, and the five-minute janitor tick
   forces one on every run, which is the path a row upstream publishes or corrects
-  after the last deploy takes. The tick's pull and its per-model catalog reads
-  share one deadline (`PRICING_REFRESH_BUDGET_MS`, 45s), so a slow gateway is a
-  named failure inside the Lambda's 120s instead of a platform kill. Ladder,
+  after the last deploy takes. Both model halves and the tick's catalog reads
+  share one 95s clock (`GATEWAY_HALVES_BUDGET_MS`, armed at handler entry and
+  clamped to Lambda's remaining time less a 25s failure margin), with the
+  pricing cap (`PRICING_REFRESH_BUDGET_MS`, 45s) inside it, so a slow gateway is
+  a named failure inside the Lambda's 120s instead of a platform kill. Ladder,
   failure rules and the residual risks:
   [`docs/bifrost-gateway.md`](../../docs/bifrost-gateway.md), "Model metadata and
   pricing freshness".
@@ -200,7 +204,7 @@ a later tag. It holds:
 - **The first-run claim.** Top-level `"setup_token":
   "env.BIFROST_SETUP_TOKEN"` (phase 2 item 11). It is top-level and not under
   `governance` because that is where `transports/config.schema.json` puts it at
-  `v2.4.0`, and `resolveSetupToken` also reads the `BIFROST_SETUP_TOKEN`
+  `v2.7.0`, and `resolveSetupToken` also reads the `BIFROST_SETUP_TOKEN`
   environment variable when the file does not set one. The value is a
   credential: a reference only, never a literal, and the test fails if one
   appears.

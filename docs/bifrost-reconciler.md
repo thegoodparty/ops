@@ -338,6 +338,25 @@ now pins `v2.7.0`. It runs on both triggers for the same reason the pricing
 refresh does. The design is below ("Committed model metadata") and the decision
 is 19.
 
+**Amendment, 2026-12-02: one run-level clock for the two model halves, armed at
+handler entry.** A per-call bound is not a bound on the run. With the pull
+unconditional, a tick makes twelve bounded calls — one sync, then one
+`GET /api/models/details` per served model — and twelve 60s bounds add up past
+the function's 120s timeout, which the platform answers with a kill that counts
+toward the `Errors` alarm and leaves no `failed` line to read. Both halves
+therefore share one `GATEWAY_HALVES_BUDGET_MS` (95s) clock, and the metadata half
+also takes the same signal so its per-entry reads cannot sum either. The clock
+is armed **before the first await**, not where the halves start: revocation,
+governance and the deploy's config half spend from the same invocation, so a
+slow one of those leaves the halves a shortened or already-expired signal
+(`remaining - GATEWAY_HALVES_FAILURE_MARGIN_MS` when Lambda's context is
+available) rather than a fresh 95s that pushes the abort past the platform's
+deadline. Expiry is named, not silent: `metadata-deadline` for the metadata
+half, `config-unavailable` for the pricing half, and the pricing half's own
+`PRICING_REFRESH_BUDGET_MS` (45s) stays inside the shared clock because a cap
+may only shorten it. The failure margin is what keeps the "95s of the 120"
+claim true on a late or part-spent lease, and what makes it testable at all.
+
 **Two triggers, for two different bounds.** The governance loop is a schedule
 because a person's override should land without a deploy, and 5 minutes is a
 bound an alarm can be built on. Config convergence is an invoke from the deploy
@@ -546,8 +565,10 @@ file when upstream disagrees (that is a review, and decision 19 says why).
 ### What the governance API accepts, and why that is enough
 
 `UpdateVirtualKeyRequest` at `governance.go:436-479` — line numbers in this
-paragraph are `transports/v2.4.0`'s, the current pin, because a provider entry
-now carries a `budgets` field that the older ones did not — accepts, and the
+paragraph are `transports/v2.4.0`'s, the tag this list was read at, because a
+provider entry now carries a `budgets` field that the older ones did not. Re-read
+at `v2.7.0`, the current pin, the struct is unchanged and every field line below
+is the same — accepts, and the
 handler applies: `budgets` as `[]CreateBudgetRequest`, which "replaces all VK-level
 budgets" (`:458`); `provider_configs[]` with `allowed_models`,
 `blacklisted_models`, `budgets`, `model_budgets`, `rate_limit`, `weight` and
@@ -983,7 +1004,8 @@ per-provider number and not a fleet-wide one for a reason the evidence supports:
 Bedrock is where the expensive models are, and a person who has exhausted
 Bedrock for the month can still reach Fireworks.
 
-**What it enforces, and what it does not.** At `transports/v2.4.0` the create and
+**What it enforces, and what it does not.** At `transports/v2.4.0` (the tag this
+was read at; the pin has since moved to `v2.7.0`) the create and
 update routes both take `budgets` inside a `provider_configs` entry
 (`transports/bifrost-http/handlers/governance.go:379` and `:445`), and the entry's
 budgets are written to that entry's virtual-key-scoped model config
@@ -1145,6 +1167,7 @@ Read from the code, not from memory.
 | `healthCheckGracePeriodSeconds` | `ecs.ts:504` | `160`, derived | unchanged |
 | Target-group timing | `ingress.ts:284`, `:311-314` | 30s deregistration, 10s interval, 2 healthy, 3 unhealthy | unchanged |
 | Reconciler timeout / concurrency | `bifrost-vk-janitor.ts:107`, `:110-117`, `:120` | 120s / 1 | unchanged; the deploy's retry window is pinned above the 120s timeout, because a throttle must not read as a convergence failure |
+| Model-halves clock | `bifrost/vk-janitor-handler.ts`, `GATEWAY_HALVES_BUDGET_MS` | none (per-call 60s only) | 95s shared by the metadata and pricing halves, armed at handler entry and clamped to Lambda's `getRemainingTimeInMillis()` less `GATEWAY_HALVES_FAILURE_MARGIN_MS` (25s); the pricing cap (`PRICING_REFRESH_BUDGET_MS`, 45s) stays inside it |
 
 Notes that belong with the table:
 
@@ -1360,7 +1383,7 @@ In this repository:
 | The spend-alert wiring an alarm would join | `deploy-workbench/index.ts:290-352`; `deploy-infrastructure/group-sync-lambda.ts:355-400` (the topic and its CloudWatch policy) |
 
 In Bifrost, at `transports/v2.3.2` (commit `a05ea20`), which is the tag these
-lines were read at; the pin has since moved to `v2.4.0` and the line numbers
+lines were read at; the pin has since moved to `v2.7.0` and the line numbers
 below are the `v2.3.2` ones:
 
 | Fact | Source |
@@ -1384,8 +1407,9 @@ below are the `v2.3.2` ones:
 | A budget duration is validated, and duplicates are refused | `governance.go:905-919` |
 | There are 66 config-store tables at this tag | `framework/configstore/tables/`, 66 `TableName()` methods |
 
-At the current pin, `transports/v2.4.0`, read for decision 18 (the line numbers
-above describe `v2.3.2` and have drifted):
+At `transports/v2.4.0`, read for decision 18 (the pin has since moved to
+`v2.7.0`; this table is the `v2.4.0` reading, and the line numbers above
+describe `v2.3.2` and have drifted):
 
 | Fact | Source |
 |---|---|

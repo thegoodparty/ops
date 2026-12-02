@@ -187,6 +187,23 @@ export type JanitorDeps = {
   now: () => Date;
   /** Overridable so a test can prove the shared clock without waiting 95s. */
   gatewayHalvesBudgetMs?: number;
+  /** Overridable so a test can prove the failure margin without waiting 25s. */
+  gatewayHalvesFailureMarginMs?: number;
+};
+
+/**
+ * The one field of the Lambda context this handler reads.
+ *
+ * Structural rather than `aws-lambda`'s `Context`: the handler needs a number
+ * and nothing else, and importing the whole runtime type to spell it would tie
+ * the tests to a shape they never construct.
+ */
+export type JanitorContext = {
+  /**
+   * How long the invocation has left, from the platform's own clock. The real
+   * context always has it; an optional method lets a test pass a bare object.
+   */
+  getRemainingTimeInMillis?: () => number;
 };
 
 /**
@@ -272,8 +289,21 @@ export type JanitorRun = {
  */
 export const createJanitorHandler =
   (deps: JanitorDeps) =>
-  async (event: unknown): Promise<JanitorRun> => {
+  async (event: unknown, context?: JanitorContext): Promise<JanitorRun> => {
     const trigger = reconcilerTrigger(event);
+    // Armed here, before anything else runs, and not after the config half: the
+    // platform's timeout covers the whole invocation, so revocation, governance
+    // and config spend from the same clock the two model halves do
+    // (`gatewayHalvesBudgetMs`).
+    const halvesBudgetMs = gatewayHalvesBudgetMs({
+      configuredMs: deps.gatewayHalvesBudgetMs,
+      failureMarginMs: deps.gatewayHalvesFailureMarginMs,
+      remainingMs: context?.getRemainingTimeInMillis?.(),
+    });
+    const gatewayHalvesDeadline =
+      halvesBudgetMs > 0
+        ? AbortSignal.timeout(halvesBudgetMs)
+        : AbortSignal.abort();
     let revocation: JanitorResult;
     let governance: ReconcileResult;
     let config: ConfigConvergenceResult;
@@ -331,18 +361,13 @@ export const createJanitorHandler =
         });
         governance = abortedReconcile();
         config = await runConfigConvergence(deps, setupToken, trigger);
-        {
-          const gatewayHalvesDeadline = AbortSignal.timeout(
-            deps.gatewayHalvesBudgetMs ?? GATEWAY_HALVES_BUDGET_MS,
-          );
-          metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
-          pricing = await runPricingRefresh(
-            deps,
-            setupToken,
-            config.pricingSync.outcome === "synced",
-            gatewayHalvesDeadline,
-          );
-        }
+        metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
+        pricing = await runPricingRefresh(
+          deps,
+          setupToken,
+          config.pricingSync.outcome === "synced",
+          gatewayHalvesDeadline,
+        );
         return finishRun(
           deps,
           trigger,
@@ -390,20 +415,17 @@ export const createJanitorHandler =
       logConvergence(deps, governance);
 
       config = await runConfigConvergence(deps, setupToken, trigger);
-      {
-        // One clock for the two model halves, started here so revocation and
-        // config have already been paid for and are not inside it.
-        const gatewayHalvesDeadline = AbortSignal.timeout(
-          deps.gatewayHalvesBudgetMs ?? GATEWAY_HALVES_BUDGET_MS,
-        );
-        metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
-        pricing = await runPricingRefresh(
-          deps,
-          setupToken,
-          config.pricingSync.outcome === "synced",
-          gatewayHalvesDeadline,
-        );
-      }
+      // The same clock the earlier phases spent from. A slow revocation or
+      // config half leaves these halves a signal that is already expired, which
+      // is a named `metadata-deadline`/`config-unavailable` inside the
+      // function's timeout rather than a run the platform kills.
+      metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
+      pricing = await runPricingRefresh(
+        deps,
+        setupToken,
+        config.pricingSync.outcome === "synced",
+        gatewayHalvesDeadline,
+      );
     } catch (error) {
       deps.log({
         event: "vk-janitor",
@@ -1047,30 +1069,71 @@ export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
  * (`config-unavailable`).
  *
  * Forty-five seconds is this half's own cap, and it is a cap rather than the
- * bound: the two model halves share one `GATEWAY_HALVES_BUDGET_MS` clock, and
- * this signal is combined with it, so the pricing half gets whichever expires
- * first. The two can therefore never sum past the shared clock — which is the
- * property the earlier "105s of the 120" arithmetic assumed and did not hold,
- * because the metadata half was only bounded per call. A metadata half that used
- * the whole budget leaves this one an already-expired signal, and that is a
- * named `config-unavailable` rather than a platform kill. A healthy tick needs a
- * handful of seconds for the pull plus eleven local searches, so this is slack,
- * not a target.
+ * bound: the two model halves share one `GATEWAY_HALVES_BUDGET_MS` clock armed at
+ * handler entry, and this signal is combined with it, so the pricing half gets
+ * whichever expires first. The two can therefore never sum past the shared clock
+ * — which is the property the earlier "105s of the 120" arithmetic assumed and
+ * did not hold, because the metadata half was only bounded per call. A metadata
+ * half that used the whole budget leaves this one an already-expired signal, and
+ * that is a named `config-unavailable` rather than a platform kill. A healthy
+ * tick needs a handful of seconds for the pull plus eleven local searches, so
+ * this is slack, not a target.
  */
 /**
- * The two model halves' shared bound, measured from when they start.
+ * The two model halves' shared bound, measured from the invocation's own clock.
  *
  * 95s of the invocation's 120s covers the metadata half and the pricing half
- * together. Revocation, governance and the deploy's config half have finished
- * and been logged by the time this clock starts, so their time is not inside
- * it; the remaining 25s covers cold start, the failure line and the summary
- * reply. Before this, the metadata half was bounded only per call, so a slow
- * gateway could take the run past the function timeout and be killed with no
- * `failed` line to read.
+ * together. The clock is armed at handler entry, not when the halves start
+ * (`gatewayHalvesDeadline`), because the platform's timeout covers the whole
+ * invocation: a slow revocation, governance or config half spends from the same
+ * 95s, so it cannot leave a stalled model half running past the platform kill.
+ * The remaining 25s covers cold start, the failure line and the summary reply.
+ * `PRICING_REFRESH_BUDGET_MS` is the freshness half's own, shorter cap.
  */
 export const GATEWAY_HALVES_BUDGET_MS = 95_000;
 
 export const PRICING_REFRESH_BUDGET_MS = 45_000;
+
+/**
+ * How much of the model halves' budget has to be left for a failure to be
+ * reported when the platform hands the handler its own remaining time.
+ *
+ * `getRemainingTimeInMillis()` counts from the invocation's own deadline, which
+ * includes the harness writing the `failed` line and the platform recording the
+ * error. Spending that last stretch inside a gateway wait would trade a named
+ * failure for the kill this whole budget exists to avoid, so the clock is
+ * capped at 95s and then clamped to `remaining - 25s`. Below the floor there is
+ * no budget to hand a half at all: the clock is already expired, which is the
+ * named `metadata-deadline` / `config-unavailable` rather than a kill.
+ */
+export const GATEWAY_HALVES_FAILURE_MARGIN_MS = 25_000;
+
+/**
+ * The shared clock's length for this invocation.
+ *
+ * `configuredMs` is the caller's override (a test's 50ms, or a deployed
+ * value); `remainingMs` is Lambda's own countdown when the runtime passes a
+ * context. The clock is the smaller of the budget and `remaining - margin`, so
+ * a lease that started late, or an invocation already part-spent, shortens it
+ * rather than pushing the abort past the platform's deadline. With no context
+ * the budget stands alone, which is what the tests and any other caller get.
+ *
+ * A non-positive result is not an error: it means the invocation has less than
+ * the failure margin left, and the caller arms an already-aborted signal so the
+ * model halves refuse to start a call with no budget
+ * (`pricing-refresh-core.ts`'s `deadline?.aborted` guard, `model-metadata.ts`'s
+ * `outOfTime`).
+ */
+export const gatewayHalvesBudgetMs = (args: {
+  configuredMs?: number;
+  failureMarginMs?: number;
+  remainingMs?: number;
+}): number => {
+  const budget = args.configuredMs ?? GATEWAY_HALVES_BUDGET_MS;
+  if (args.remainingMs === undefined) return budget;
+  const margin = args.failureMarginMs ?? GATEWAY_HALVES_FAILURE_MARGIN_MS;
+  return Math.min(budget, args.remainingMs - margin);
+};
 
 export const createConfigGateway = (args: {
   baseUrl: string;

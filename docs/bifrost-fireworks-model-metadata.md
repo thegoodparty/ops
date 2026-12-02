@@ -69,7 +69,9 @@ one the gateway serves. Fireworks documents the US routers
 list does not enumerate them. So even a perfect passthrough could deliver a
 context window and nothing else, and could deliver that for the base model only.
 
-**Hop 2.** `core/providers/fireworks/fireworks.go` at `transports/v2.4.0`,
+**Hop 2.** `core/providers/fireworks/fireworks.go` at `transports/v2.4.0` (the
+line numbers here are that tag's; the file is unchanged by the `v2.7.0` re-check
+below),
 `ListModels`/`listModelsByKey` (lines 80-98, unchanged from `v2.3.0`): "Fireworks serverless has no
 usable OpenAI-style /v1/models endpoint ... so models are sourced from config
 rather than a live API call". It passes the key's `models`, `blacklisted_models`
@@ -290,12 +292,20 @@ file move together.
   `bifrost-pricing-bare` marker line is what the alarm counts, because a gap in
   someone else's table is not this reconciler throwing. It still cannot fix it:
   nothing here can make upstream publish a row.
-- **Overrides patch cost only** (`patchPricing`, `datasheet/overrides.go:471`).
-  There is still no config key for context or output limits.
-- **A tag bump would not help.** `transports/v2.4.0` changes the Fireworks
-  provider only by a `disable_store` flag, and enrichment still uses
-  `GetPricingEntryForModel`. Upstream #8914 and #9201 (open, unmerged) are about
-  the live-response path of OpenAI-compatible providers, which Fireworks does not
+- **"Overrides patch cost only" is no longer true, and this is what the bump
+  fixed.** It read `patchPricing` (`datasheet/overrides.go`) and concluded there
+  was no way to set a context window or an output cap from outside the datasheet.
+  `v2.6.0` added `datasheet/entryoverrides.go` and `v2.7.0`, the current pin,
+  exposes the routes that apply one (`PUT`/`DELETE
+  /api/models/datasheet/overrides`), so a window, a cap and a price are all
+  assertable from `bifrost/model-metadata-overrides.json`, and a row upstream has
+  never carried can be synthesized with `is_custom: true`.
+- **A tag bump did not fix the Fireworks gap, and was not taken for that.**
+  `transports/v2.4.0` changed the Fireworks provider only by a `disable_store`
+  flag, and enrichment still uses `GetPricingEntryForModel` — that is still true
+  at `v2.7.0`. The bump to `v2.7.0` is for the entry-override mechanism above,
+  not for enrichment. Upstream #8914 and #9201 (open, unmerged) are about the
+  live-response path of OpenAI-compatible providers, which Fireworks does not
   use.
 - **Billing is not reconciled.** The price is Fireworks' published rate through
   Bifrost's catalog, not an invoice, so `bifrost-gateway.md` item 16 is still

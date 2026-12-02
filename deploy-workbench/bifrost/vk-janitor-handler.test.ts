@@ -108,6 +108,14 @@ const harness = (options: {
   metadataGateway?: (base: ModelMetadataGateway) => ModelMetadataGateway;
   /** Overridable so a test can prove the shared clock without waiting 95s. */
   gatewayHalvesBudgetMs?: number;
+  /** Overridable so a test can prove the failure margin without waiting 25s. */
+  gatewayHalvesFailureMarginMs?: number;
+  /**
+   * How long the revocation half's key list takes. The model halves' clock is
+   * armed at handler entry, so a slow earlier phase is what proves the clock is
+   * anchored there rather than at the moment the halves start.
+   */
+  gatewayListDelayMs?: number;
   /** What `listOverrides` answers, for a test about the `retired` list. */
   storedOverrides?: Array<{
     id: string;
@@ -133,7 +141,14 @@ const harness = (options: {
     listMemberUserIds: async () => options.members ?? ["user-1"],
   };
   const gateway: JanitorGateway = {
-    list: async () => ({ keys: options.keys ?? [], totalCount: options.keys?.length ?? 0 }),
+    list: async () => {
+      if (options.gatewayListDelayMs) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.gatewayListDelayMs),
+        );
+      }
+      return { keys: options.keys ?? [], totalCount: options.keys?.length ?? 0 };
+    },
     update: async (id, body) => {
       updates.push({ id, body });
       return key({ name: "updated", id });
@@ -234,6 +249,7 @@ const harness = (options: {
     },
     now: () => NOW,
     gatewayHalvesBudgetMs: options.gatewayHalvesBudgetMs,
+    gatewayHalvesFailureMarginMs: options.gatewayHalvesFailureMarginMs,
   };
 
   return {
@@ -1056,6 +1072,141 @@ describe("the janitor handler", () => {
       "the run must stop at the deadline, not hang the invocation",
     );
     assert.equal((settled as { code?: string }).code, "metadata-deadline");
+  });
+
+  it("spends the model halves' clock from handler entry, not from the moment they start", async () => {
+    // The platform's 120s covers the whole invocation, so a slow earlier phase
+    // (here the revocation half's key list) has to come out of the same budget.
+    // Started where the halves run rather than at handler entry -- the shape
+    // this test exists to refuse -- the metadata half would still get its full
+    // 300ms and the run would settle past the invocation's own deadline, which
+    // in production is the platform's kill with no `failed` line.
+    const metadataText = JSON.stringify({
+      entries: [
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/a",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "anchoring test",
+        },
+      ],
+    });
+    const hang = (deadline?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        deadline?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted at the deadline")),
+          { once: true },
+        );
+      });
+    const startedAt = Date.now();
+    const { handler } = harness({
+      keys: [],
+      members: ["user-1"],
+      metadataText,
+      // An earlier phase that consumes most of the invocation. The revocation
+      // half lists the keys once and the governance half lists them again, so
+      // two 200ms reads is ~400ms of a 300ms budget: by the time the metadata
+      // half runs, there is nothing left.
+      gatewayListDelayMs: 200,
+      gatewayHalvesBudgetMs: 300,
+      metadataGateway: (base) => ({
+        ...base,
+        getDatasheetEntry: async (_p, _m, _mode, deadline) => hang(deadline),
+      }),
+    });
+    let timer: NodeJS.Timeout;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 2_000);
+    });
+    const settled = await Promise.race([
+      handler({ action: "reconcile", trigger: "schedule" }).then(
+        () => null,
+        (error) => error,
+      ),
+      hung,
+    ]);
+    clearTimeout(timer!);
+    assert.notEqual(
+      settled,
+      "hung",
+      "the run must stop at the shared clock, not wait out a fresh one",
+    );
+    assert.equal(
+      (settled as { code?: string }).code,
+      "metadata-deadline",
+      "the run settles with a named failure rather than an overrun",
+    );
+    // Measured and not just named: a clock armed where the halves start would
+    // hand the stalled metadata read its full 300ms *after* the 400ms earlier
+    // phase, settling at ~700ms. Anchored at handler entry it is already
+    // expired by then, so the run ends with the earlier phase.
+    assert.ok(
+      Date.now() - startedAt < 600,
+      "the earlier phase came out of the halves' budget instead of being added to it",
+    );
+  });
+
+  it("caps the shared clock at Lambda's own remaining time less the failure margin", async () => {
+    // A context that is handed a lease with less than a full budget left is the
+    // other half of the anchoring fix: the clock must shorten to
+    // `remaining - margin`, so the `failed` line and the reply still have room
+    // after the halves stop.
+    const metadataText = JSON.stringify({
+      entries: [
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/a",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "context test",
+        },
+      ],
+    });
+    const hang = (deadline?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        deadline?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted at the deadline")),
+          { once: true },
+        );
+      });
+    const startedAt = Date.now();
+    const { handler } = harness({
+      keys: [],
+      members: ["user-1"],
+      metadataText,
+      gatewayHalvesBudgetMs: 60_000,
+      gatewayHalvesFailureMarginMs: 40,
+      metadataGateway: (base) => ({
+        ...base,
+        getDatasheetEntry: async (_p, _m, _mode, deadline) => hang(deadline),
+      }),
+    });
+    let timer: NodeJS.Timeout;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 1_000);
+    });
+    const settled = await Promise.race([
+      handler(
+        { action: "reconcile", trigger: "schedule" },
+        { getRemainingTimeInMillis: () => 140 },
+      ).then(
+        () => null,
+        (error) => error,
+      ),
+      hung,
+    ]);
+    clearTimeout(timer!);
+    assert.notEqual(settled, "hung", "the context's countdown must end the run");
+    assert.equal((settled as { code?: string }).code, "metadata-deadline");
+    assert.ok(
+      Date.now() - startedAt < 500,
+      "the clock is remaining-minus-margin, not the configured 60s budget",
+    );
   });
 });
 

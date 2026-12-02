@@ -1,16 +1,26 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as path from "node:path";
 
 import {
   createConfigGateway,
   GATEWAY_HALVES_BUDGET_MS,
+  GATEWAY_HALVES_FAILURE_MARGIN_MS,
+  gatewayHalvesBudgetMs,
   PRICING_REFRESH_BUDGET_MS,
 } from "./vk-janitor-handler";
 import { VK_JANITOR_TIMEOUT_SECONDS } from "./vk-janitor-contract";
 import { refreshPricing, type ServedModel } from "./pricing-refresh-core";
 import { JanitorFailure } from "./vk-janitor-core";
+
+/** The handler's source, so the anchoring can be asserted where no constant reaches. */
+const HANDLER_SOURCE = fs.readFileSync(
+  path.resolve(__dirname, "vk-janitor-handler.ts"),
+  "utf8",
+);
 
 /**
  * The freshness half's deadline, over real transport rather than a fake gateway:
@@ -125,17 +135,81 @@ describe("the freshness half's deadline over real HTTP", () => {
   });
 
   it("keeps the two halves a tick runs inside the function's timeout", () => {
+    // These are the arithmetic invariants, and they are necessary rather than
+    // sufficient: a 95s clock that starts after revocation has already spent 95s
+    // was exactly the bug this pair could not see. What pins the anchoring is
+    // the handler's behavioural tests (`vk-janitor-handler.test.ts`, "spends the
+    // model halves' clock from handler entry") plus the source assertions at the
+    // bottom of this block, which refuse a second `AbortSignal.timeout` inside
+    // the handler's body.
     assert.ok(
       GATEWAY_HALVES_BUDGET_MS < VK_JANITOR_TIMEOUT_SECONDS * 1000,
       "the shared clock must sit inside the function timeout",
     );
     assert.ok(
-      VK_JANITOR_TIMEOUT_SECONDS * 1000 - GATEWAY_HALVES_BUDGET_MS >= 25_000,
-      "at least 25s of headroom for cold start, the failure line and the reply",
+      VK_JANITOR_TIMEOUT_SECONDS * 1000 - GATEWAY_HALVES_BUDGET_MS >=
+        GATEWAY_HALVES_FAILURE_MARGIN_MS,
+      "the failure margin inside the timeout must be at least what a failure line and reply need",
     );
     assert.ok(
       PRICING_REFRESH_BUDGET_MS <= GATEWAY_HALVES_BUDGET_MS,
       "the pricing cap may only shorten the shared clock, never lengthen it",
+    );
+    // With Lambda's own countdown the clock is capped at `remaining - margin`,
+    // so an invocation that started late, or already spent part of its lease,
+    // shortens the clock rather than pushing the abort past the platform kill.
+    assert.equal(gatewayHalvesBudgetMs({}), GATEWAY_HALVES_BUDGET_MS);
+    assert.equal(
+      gatewayHalvesBudgetMs({ remainingMs: 120_000 }),
+      GATEWAY_HALVES_BUDGET_MS,
+      "a full 120s lease uses the whole budget, which is what the constant is for",
+    );
+    assert.equal(
+      gatewayHalvesBudgetMs({ remainingMs: 60_000 }),
+      60_000 - GATEWAY_HALVES_FAILURE_MARGIN_MS,
+      "a part-spent lease shortens the clock to leave the failure margin",
+    );
+    assert.ok(
+      gatewayHalvesBudgetMs({ remainingMs: 10_000 }) <= 0,
+      "a lease with less than the reserve left has no budget to hand a half",
+    );
+  });
+
+  it("arms the clock once, at handler entry, and reuses it", () => {
+    // The anchoring is a property of the handler's body, and no constant can
+    // express it: the pre-fix code created the signal inside the block after
+    // the config half and again in the aborted-group branch. One creation in
+    // the function, and no other, is what makes every earlier phase spend from
+    // the same clock.
+    const body = HANDLER_SOURCE.slice(
+      HANDLER_SOURCE.indexOf("export const createJanitorHandler"),
+      HANDLER_SOURCE.indexOf("/**\n * The config half: the parameter's text"),
+    );
+    assert.equal(
+      body.match(/AbortSignal\.timeout\(/g)?.length,
+      1,
+      "one timed signal for the whole invocation, created before the first await",
+    );
+    assert.match(
+      body,
+      /const halvesBudgetMs = gatewayHalvesBudgetMs\(\{/,
+      "the signal comes from the budget helper, which the context can shorten",
+    );
+    assert.ok(
+      body.indexOf("AbortSignal.timeout(") < body.indexOf("deps.createDirectory"),
+      "armed before anything is awaited, so an earlier phase cannot escape it",
+    );
+    // Both halves receive it; neither may create its own. A second
+    // `AbortSignal.timeout` naming the halves' budget would be the old shape.
+    assert.equal(
+      body.match(/runModelMetadata\([^)]*gatewayHalvesDeadline/g)?.length,
+      2,
+      "both branches hand the metadata half the one clock",
+    );
+    assert.equal(
+      body.match(/runPricingRefresh\([\s\S]{0,200}?gatewayHalvesDeadline/g)?.length,
+      2,
+      "both branches hand the pricing half the same clock",
     );
   });
 });

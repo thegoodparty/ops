@@ -153,8 +153,9 @@ export type JanitorFailureCode =
    * The metadata half ran out of the run's shared budget.
    *
    * Reported rather than left to the platform: the model halves share one
-   * deadline (`GATEWAY_HALVES_BUDGET_MS`), and an expired one is abandoned with
-   * this name so a reader gets a code instead of an unexplained kill.
+   * deadline (`GATEWAY_HALVES_BUDGET_MS`), armed at handler entry so the earlier
+   * phases spend from it too, and an expired one is abandoned with this name so
+   * a reader gets a code instead of an unexplained kill.
    */
   | "metadata-deadline"
   /**

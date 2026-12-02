@@ -438,7 +438,9 @@ through Google SSO, so the future scraper has to read `/metrics` over loopback
 from a sidecar in the task — not over the ALB, where the default action sends
 it to the proxy's sign-in flow.
 
-At the pinned tag the routes Bifrost registers are `/api/*`, `/v1/*`,
+At `transports/v2.4.0` — the tag this list was read at; the pin is now `v2.7.0`
+and the list has not been re-walked at it — the routes Bifrost registers are
+`/api/*`, `/v1/*`,
 `/anthropic/*`, `/openai/*`, `/genai/*`, `/cohere/*`, `/litellm/*`,
 `/langchain/*`, `/pydanticai/*`, `/bedrock/*`, `/typesafe/*`, `/cursor/*`,
 `/azure/*`, the eight `*_passthrough/*` prefixes (`openai`, `anthropic`,
@@ -1073,7 +1075,7 @@ Two causes, both fixed:
   discarded a top-level `cache_control` and nested a `cachePoint` inside
   `toolResult.content` instead, which Bedrock accepts while caching nothing
   (maximhq/bifrost#8541, fixed by #8595 in `v2.3.1`). The image is pinned at
-  `v2.4.0`, so the marker that reaches the converter becomes a `cachePoint`
+  `v2.7.0`, so the marker that reaches the converter becomes a `cachePoint`
   after the last cacheable block. A config-only fix on `v2.3.0` would have
   looked applied and cached nothing.
 
@@ -1162,18 +1164,16 @@ in the same run.
 repository* adds. It cannot cover a row upstream publishes for a model already in
 the set, which is the direction the incident ran in. The janitor already runs
 every five minutes, has the gateway's address over Cloud Map and the setup token,
-and reads the model set from `/bifrost/config`; it now also reads
-`GET /api/models/details` for each served name and, when one has no context
-window and no price, forces one sync, re-reads, and reports the counts as
-`pricing.bareAfter` / `pricing.synced` plus `pricing.ids` and `pricing.sources`
-in the run summary
-(`bifrost/pricing-refresh-core.ts`). The pull is conditional on the bare check,
-not rare because of it: while a row is missing upstream the condition holds on
-every tick, so the gap forces a 5.1 MB datasheet pull every five minutes (up to
-288 a day, some 1.5 GB of egress, measured 2026-12-01). That state is bounded by
-the thirty-minute `bifrost-vk-janitor-pricing-bare` alarm rather than by
-`Errors`, and it is accepted because the alternative is the gateway's own hourly
-sync worker, which is up to a day of $0 requests.
+and reads the model set from `/bifrost/config`; each run pulls the datasheet once
+and then reads `GET /api/models/details` for every served name, and reports the
+counts as `pricing.bareAfter` / `pricing.synced` plus `pricing.ids` and
+`pricing.sources` in the run summary (`bifrost/pricing-refresh-core.ts`). The
+pull is unconditional, so the gap forces a 5.1 MB datasheet pull every five
+minutes (up to 288 a day, some 1.5 GB of egress, measured 2026-12-01) whatever
+the catalog says. A bare group is bounded by the thirty-minute
+`bifrost-vk-janitor-pricing-bare` alarm rather than by `Errors`, and the
+unconditional cadence is accepted because the alternative is the gateway's own
+hourly sync worker, which is up to a day of $0 requests.
 
 Names that inherit their metadata are one group. `config.json` serves three
 Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two
@@ -1282,11 +1282,15 @@ question asked again on every run.
   "pricing synced successfully" means the catalog reloaded, not that the
   datasheet moved.
 - **A slow datasheet can cost the Lambda its run, unless the client bounds it.**
-  The fetch is bounded at 60s inside the gateway, the janitor's own timeout is
-  120s, and every admin call the reconciler makes is abandoned at 60s
-  (`GATEWAY_REQUEST_TIMEOUT_MS`, `vk-janitor-handler.ts`), so a pull stalled
-  behind a busy gateway becomes a reported refused sync rather than an invocation
-  the platform kills.
+  The fetch is bounded at 60s inside the gateway and the janitor's own timeout is
+  120s, so a pull stalled behind a busy gateway would otherwise become an
+  invocation the platform kills. Instead every admin call is abandoned at 60s
+  (`GATEWAY_REQUEST_TIMEOUT_MS`, `vk-janitor-handler.ts`) and the two model
+  halves share one 95s clock armed at handler entry (`GATEWAY_HALVES_BUDGET_MS`,
+  capped further by Lambda's own `getRemainingTimeInMillis()` less a 25s failure
+  margin), so a stalled pull in a run whose earlier phases were already slow
+  becomes a reported refused sync or a named `metadata-deadline` rather than a
+  kill.
 - **The pull costs the task that serves requests.** It runs in the gateway
   process, so the tick's unconditional pull is gateway CPU. Measured on
   2026-12-01: the datasheet is 5.09 MB and 8,489 rows, and it parses in 16.5 ms
@@ -1430,7 +1434,7 @@ Virtual keys are Bifrost's primary governance entity
   "snapshot into the same VPC plus the same Secrets Manager values". A
   restore must be rehearsed once, because a backup nobody has restored is a
   belief.
-- **Upgrade.** Pin the image by tag and digest (`maximhq/bifrost:v2.4.0` at
+- **Upgrade.** Pin the image by tag and digest (`maximhq/bifrost:v2.7.0` at
   the time of writing) and update it in a PR that also bumps the digest. The
   procedure is: RDS snapshot, register a new task definition, update the
   service, watch `/health` and the logs. Bifrost runs store migrations at
@@ -1906,21 +1910,24 @@ network or a permission can land before the item that creates it.
 The plan is based on the upstream repository at tag **`transports/v2.3.0`**
 (2026-10-13) and the matching container image
 **`docker.io/maximhq/bifrost:v2.3.0`** (published 2026-10-13). The image the
-gateway runs is pinned at **`v2.4.0`** (`transports/v2.4.0`, published
-2026-10-29): the v2.3.1 Bedrock cache-point fix, the v2.3.2 `crypto/x509`
-security release, and v2.4.0's own additions. v2.4.0 **does** carry store
-migrations. None of them drops a table or column v2.3.2 created, and none
-deletes or rewrites stored rows; the one that is not purely additive widens two
-OAuth2 `client_id` columns to `text`, and this deployment configures no OAuth2
-server so both are empty. An older binary therefore ignores what it did not
+gateway runs is pinned at **`v2.7.0`** (`transports/v2.7.0`), the release line
+that carries the datasheet entry overrides the reconciler's metadata half uses;
+`deploy-workbench/bifrost-image.ts` records the digest resolution and the
+migration-by-migration comparison from the previous pin (`v2.4.0`), which
+carried the v2.3.1 Bedrock cache-point fix and the v2.3.2 `crypto/x509`
+security release. The store migrations the jump adds are additive or widenings
+— not one drops a table or column an earlier version created, and none deletes
+or rewrites stored rows. An older binary therefore ignores what it did not
 write, and the pin can be rolled back on the previous digest alone — the
 mechanism is that `framework/migrator` does not reject a migration ledger ahead
-of the binary's list (`ValidateUnknownMigrations` defaults to false in both
-versions). The RDS snapshot stays item 24's rollback of last resort, and that
-rehearsal is still outstanding. The facts this plan
+of the binary's list (`ValidateUnknownMigrations` defaults to false at both
+`v2.4.0` and `v2.7.0`). The RDS snapshot stays item 24's rollback of last
+resort, and that rehearsal is still outstanding. The facts this plan
 states were read at `v2.3.0` and re-checked at `v2.4.0` where a bump could have
-changed them; see
-"Prompt caching" under Provider configuration. Its docs
+changed them; `v2.7.0` was re-checked for the two things a bump can break at
+boot — the injected `config.json` against `transports/config.schema.json`, and
+the Bedrock cache-point functions behind the two `prompt_cache` blocks — and
+neither moved. See "Prompt caching" under Provider configuration. Its docs
 under `docs/`. The Helm chart at `transports/v2.4.0` is `2.1.46` with a stale
 `appVersion: 2.3.1`; the image tag, not the chart `appVersion`, is the
 version that matters. The repository's default branch is `dev`, and the

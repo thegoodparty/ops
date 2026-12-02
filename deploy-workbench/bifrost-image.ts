@@ -40,24 +40,25 @@ export const BIFROST_UPSTREAM_TAG = "v2.7.0";
  *
  * Resolved from the Docker Hub registry API (there is no docker, crane or
  * skopeo here): a pull token from `auth.docker.io`, then a manifest GET on
- * `registry-1.docker.io/v2/maximhq/bifrost/manifests/v2.4.0` with both the OCI
+ * `registry-1.docker.io/v2/maximhq/bifrost/manifests/v2.7.0` with both the OCI
  * index and manifest-list `Accept` headers, reading `Docker-Content-Digest` and
  * re-hashing the body to confirm it. Re-resolving a tag later is the only way to
  * prove the digest a re-push would produce, so a future bump repeats that rather
- * than guessing. The per-platform `v2.4.0-amd64` and `v2.4.0-arm64` tags were
+ * than guessing. The per-platform `v2.7.0-amd64` and `v2.7.0-arm64` tags were
  * cross-checked against the index entries and agree.
  *
  * v2.3.1 rather than v2.3.0 is the floor for Bedrock prompt caching: at v2.3.0
  * the Bedrock converter dropped a top-level `cache_control` and instead nested
  * a `cachePoint` inside `toolResult.content`, which Bedrock accepts while
- * caching nothing (maximhq/bifrost#8541, fixed by #8595). v2.4.0 keeps that fix
- * and adds one more of the same kind (a single-text-block tool result now
- * renders like the equivalent string, so a cached prefix holds across turns).
+ * caching nothing (maximhq/bifrost#8541, fixed by #8595). The pin kept that fix
+ * through v2.4.0, which also added one more of the same kind (a single-text-block
+ * tool result now renders like the equivalent string, so a cached prefix holds
+ * across turns), and v2.4.0 is the version the migration note below describes.
  * The injector (`core/providers/utils/promptcache.go`) and the converter's
  * cache-point functions (`applyBedrockAutomaticCachePoint`,
  * `isBedrockCacheableBlock`, `newBedrockCachePoint`,
- * `withoutTopLevelCacheControl`, `checkAutomaticCachePointTTL`) are byte-identical
- * to v2.3.2, so the two injection points in `config.json` mean what they meant.
+ * `withoutTopLevelCacheControl`, `checkAutomaticCachePointTTL`) are unchanged at
+ * v2.7.0, so the two injection points in `config.json` mean what they meant.
  *
  * v2.4.0 does carry store migrations, and this is the part a bump has to be
  * careful about. Read from `framework/configstore/migrations.go` and

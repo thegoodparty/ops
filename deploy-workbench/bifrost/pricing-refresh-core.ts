@@ -51,8 +51,9 @@
  * number to read off CloudWatch after the first deploy (`docs/bifrost-gateway.md`,
  * "Committed model metadata"). Two things bound the risk in the meantime: the
  * pull is one per run rather than one per served model, and the whole half runs
- * under one deadline (`PRICING_REFRESH_BUDGET_MS`, on top of the 60s per-call
- * bound `GATEWAY_REQUEST_TIMEOUT_MS`), so a slow gateway ends in a named
+ * under one deadline — the run's shared `GATEWAY_HALVES_BUDGET_MS` clock, capped
+ * shorter by `PRICING_REFRESH_BUDGET_MS`, on top of the 60s per-call bound
+ * `GATEWAY_REQUEST_TIMEOUT_MS` — so a slow gateway ends in a named
  * `config-unavailable` failure rather than in an invocation the platform kills
  * at 120s.
  *
@@ -115,12 +116,14 @@
  * then one `GET /api/models/details` per served model — and twelve bounds add up
  * past the function's 120s timeout. The run then dies at the platform's kill,
  * which counts toward the three-in-a-row `Errors` alarm with no `failed` line to
- * read. So `refreshPricing` takes the run's `AbortSignal` for the half
- * (`PRICING_REFRESH_BUDGET_MS` in `vk-janitor-handler.ts`), checks it before each
- * read and hands it to every call, and a deadline that expires is the same
- * `config-unavailable` a refused read is: the catalog did not answer, which is
- * not a verdict about any model. A signal rather than a clock keeps this module
- * free of time; the test arms one with `AbortSignal.timeout(50)`.
+ * read. So `refreshPricing` takes the run's `AbortSignal` for the half (the
+ * handler combines the shared `GATEWAY_HALVES_BUDGET_MS` clock, armed at handler
+ * entry, with this half's own `PRICING_REFRESH_BUDGET_MS` cap before passing it
+ * here), checks it before each read and hands it to every call, and a deadline
+ * that expires is the same `config-unavailable` a refused read is: the catalog
+ * did not answer, which is not a verdict about any model. A signal rather than a
+ * clock keeps this module free of time; the test arms one with
+ * `AbortSignal.timeout(50)`.
  *
  * `reservedConcurrentExecutions: 1` on the function means two ticks cannot
  * overlap, so the tick path is one sync at a time by construction. A deploy's
