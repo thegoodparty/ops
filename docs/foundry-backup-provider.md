@@ -2144,7 +2144,8 @@ endpoint as a later phase would be misleading.
 ## 12. Open questions for review
 
 Each is somebody else's decision, and the plan does not proceed past the named
-phase without an answer.
+phase without an answer. Questions 1, 2, 3, 6 and 7 are the ones that gate a
+step; 4 and 5 are recorded so a choice is not made by accident later.
 
 1. **What is the rule for what may be pointed at this gateway, and where is it
    written down?** Today's answer is "coding traffic" and it is verifiable
@@ -2196,3 +2197,13 @@ phase without an answer.
    is no, the fallback is to drop the GitHub environment — which loses the
    approval gate and the only protection standing in for Entra's missing
    `job_workflow_ref` pin. **Blocks step 2.**
+7. **Confirm the cloud-shaped name, `deploy-azure/` rather than
+   `deploy-foundry/`?** §3.5 recommends it, and the reason is not cosmetic: the
+   Entra federated credential's subject is the GitHub environment name, so the
+   name is a credential, and renaming later rotates it. A second Azure-sold
+   service is a component module under the same tree and the same environment,
+   with no credential touched; under `-foundry` it is either a rename or a
+   directory whose name stops being true. The plan is written for `-azure`; if
+   the answer is `-foundry`, §3.5 and every occurrence it lists change together,
+   and the rotation is recorded as an accepted cost. **Blocks step 2**, because
+   the workflow, environment and role are named by it.
