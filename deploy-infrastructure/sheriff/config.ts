@@ -59,6 +59,20 @@ export const ENGINEERS_GROUP_ID = "383193a0-7001-70d9-a321-ffe6d8af7378";
  */
 export const SSO_PORTAL_URL = `https://${IDENTITY_STORE_ID}.awsapps.com/start`;
 
+/**
+ * The data platform workspace. SCIM reads (resolving a requester or approver
+ * and their groups) go here; rule-set writes go to the account API.
+ */
+export const DATABRICKS_WORKSPACE_HOST =
+  "https://dbc-3d8ca484-79f3.cloud.databricks.com";
+
+/**
+ * How long a Databricks OAuth token can outlive the grant. A token minted just
+ * before the Assume grant is removed keeps the role until it expires, so the
+ * worst case is the window plus this, the same shape as the AWS session.
+ */
+export const DATABRICKS_TOKEN_LIFETIME_SECONDS = 60 * 60;
+
 /** Where the request and every outcome are posted. No DMs. */
 export const DEFAULT_APPROVAL_CHANNEL = "#sensitive-access-requests";
 

@@ -9,12 +9,15 @@
  * the membership but does not end a session that is already open.
  */
 import {
+  DATABRICKS_TOKEN_LIFETIME_SECONDS,
+  DATABRICKS_WORKSPACE_HOST,
   DEFAULT_DURATION_VALUE,
   DURATION_OPTIONS,
   SESSION_DURATION_SECONDS,
   SSO_PORTAL_URL,
 } from "./config";
 import type { Decision, GrantRecord, RequestRecord } from "./policy";
+import { ROLES, roleConfigOf, type RoleConfig } from "./roles";
 
 type Block = Record<string, unknown>;
 
@@ -34,9 +37,12 @@ export const APPROVE_ACTION_ID = "breakglass_approve";
 export const DENY_ACTION_ID = "breakglass_deny";
 
 /**
- * The `/breakglass` modal: duration (bounded select), required reason, required
- * incident/ticket link. Deliberately no account field: escalation is global by
- * design (open question 4, settled).
+ * The `/breakglass` modal: role, duration (bounded select), required reason,
+ * required incident/ticket link. Every role is listed whether or not the
+ * requester may ask for it; eligibility is checked on submit, with an inline
+ * error. The role has no default, so nobody asks for AWS admin by accident.
+ * There is still no account field: AWS escalation is global by design (open
+ * question 4, settled).
  */
 export const buildRequestModal = (): Block => ({
   type: "modal",
@@ -45,6 +51,20 @@ export const buildRequestModal = (): Block => ({
   submit: { type: "plain_text", text: "Request" },
   close: { type: "plain_text", text: "Cancel" },
   blocks: [
+    {
+      type: "input",
+      block_id: "role_block",
+      label: { type: "plain_text", text: "Role" },
+      element: {
+        type: "static_select",
+        action_id: "role",
+        placeholder: { type: "plain_text", text: "Choose a role" },
+        options: ROLES.map((role) => ({
+          text: { type: "plain_text", text: role.label },
+          value: role.id,
+        })),
+      },
+    },
     {
       type: "input",
       block_id: "duration_block",
@@ -67,7 +87,7 @@ export const buildRequestModal = (): Block => ({
         max_length: 1000,
         placeholder: {
           type: "plain_text",
-          text: "What do you need admin for?",
+          text: "What do you need this access for?",
         },
       },
     },
@@ -88,6 +108,7 @@ export const buildRequestModal = (): Block => ({
 });
 
 const requestFields = (request: RequestRecord) => [
+  { type: "mrkdwn", text: `*Role*\n${roleConfigOf(request).label}` },
   {
     type: "mrkdwn",
     text: `*Requester*\n<@${request.requesterSlackId}>`,
@@ -108,16 +129,38 @@ const requestFields = (request: RequestRecord) => [
   { type: "mrkdwn", text: `*Ticket*\n${request.ticket}` },
 ];
 
+/** One line naming what a grant gives, for the approval and revoke copy. */
+export const grantSummary = (role: RoleConfig): string =>
+  role.system === "aws"
+    ? "`AdministratorAccess` in all three accounts (via `Admins`)"
+    : `Assume on the Databricks \`${role.group}\` role`;
+
+/** How to use a Databricks grant, and the honest token caveat. */
+const databricksGrantContext = (grant: GrantRecord, role: RoleConfig) =>
+  `:white_check_mark: Access granted: Assume on the Databricks \`${role.group}\` role until ${grant.expiresAt}.\n` +
+  `Pick \`${role.group}\` in the role switcher at ${DATABRICKS_WORKSPACE_HOST}, or run \`databricks auth login --profile ${role.group}\` and choose the role. Keep it off your default profile, so an agent started without a profile stays analyst.\n` +
+  `The grant window is ${minutes(grant.durationSeconds)} minutes. A token minted before it ends keeps the role until the token expires (up to ${minutes(
+    DATABRICKS_TOKEN_LIFETIME_SECONDS,
+  )} minutes more).`;
+
 /** The SSO portal link and the honest session caveat, shared by both surfaces. */
-const grantContext = (grant: GrantRecord): string =>
+const grantContext = (grant: GrantRecord): string => {
+  const role = roleConfigOf(grant);
+  if (role.system === "databricks") return databricksGrantContext(grant, role);
+  return awsGrantContext(grant);
+};
+
+const awsGrantContext = (grant: GrantRecord): string =>
   `:white_check_mark: Access granted: *AdministratorAccess* via the \`Admins\` group until ${grant.expiresAt}.\n` +
   `Sign out and back in at the SSO portal to see the role: ${SSO_PORTAL_URL}\n` +
   `The grant window is ${minutes(grant.durationSeconds)} minutes. Removing the membership does not end a session that is already open, so if you are already signed in you keep the role until that session expires (up to ${minutes(
     SESSION_DURATION_SECONDS,
   )} minutes more). The honest worst case is roughly twice the requested duration.`;
 
-const grantFailedContext = (): string =>
-  `:x: The approval was recorded but the grant failed, so no access was granted. The failure is logged. If it persists, ask an engineer to check the \`sheriff-grant\` role and the Identity Center directory.`;
+const grantFailedContext = (role: RoleConfig): string =>
+  role.system === "databricks"
+    ? `:x: The approval was recorded but the grant failed, so no access was granted. The failure is logged. If it persists, ask a data engineer to check the \`sheriff-databricks\` service principal and its manager rule on \`${role.group}\`.`
+    : `:x: The approval was recorded but the grant failed, so no access was granted. The failure is logged. If it persists, ask an engineer to check the \`sheriff-grant\` role and the Identity Center directory.`;
 
 /** The approval post, with Approve/Deny bound to the request id. */
 export const buildApprovalBlocks = (request: RequestRecord): Block[] => [
@@ -134,7 +177,7 @@ export const buildApprovalBlocks = (request: RequestRecord): Block[] => [
     elements: [
       {
         type: "mrkdwn",
-        text: "Approving grants `AdministratorAccess` in all three accounts (via `Admins`) until the requested duration ends.",
+        text: `Approving grants ${grantSummary(roleConfigOf(request))} until the requested duration ends.`,
       },
     ],
   },
@@ -179,7 +222,7 @@ export const buildDecidedBlocks = (
       ? grant && grant.state === "granted"
         ? grantContext(grant)
         : grant && grant.state === "failed"
-          ? grantFailedContext()
+          ? grantFailedContext(roleConfigOf(request))
           : "The approval is recorded; the grant is in progress."
       : "No access was granted.";
   return [
@@ -202,6 +245,12 @@ export const buildDecisionOutcomeText = (
   if (grant && grant.state === "failed") {
     return `:x: <@${decidedBy}> approved <@${request.requesterSlackId}>'s break-glass request, but the grant failed. No access was granted.`;
   }
+  if (grant && grant.state === "granted" && roleConfigOf(grant).system === "databricks") {
+    const role = roleConfigOf(grant);
+    return `:white_check_mark: <@${decidedBy}> approved <@${request.requesterSlackId}>'s break-glass request. Assume on the Databricks \`${role.group}\` role is granted until ${grant.expiresAt}. Pick it in the workspace role switcher; a token minted before then can keep it up to ${minutes(
+      DATABRICKS_TOKEN_LIFETIME_SECONDS,
+    )} minutes longer.`;
+  }
   if (grant && grant.state === "granted") {
     return `:white_check_mark: <@${decidedBy}> approved <@${request.requesterSlackId}>'s break-glass request. *AdministratorAccess* is granted until ${grant.expiresAt}. Sign out and back in at ${SSO_PORTAL_URL} to see the role; an already-open session can keep it up to ${minutes(
       SESSION_DURATION_SECONDS,
@@ -218,7 +267,29 @@ export const buildDecisionOutcomeText = (
 export const buildRevokedBlocks = (
   grant: GrantRecord,
   revokedAt: string,
-): Block[] => [
+): Block[] => {
+  const role = roleConfigOf(grant);
+  if (role.system === "databricks") {
+    return [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text:
+            `:lock: *Break-glass access revoked* for <@${grant.requesterSlackId}> ` +
+            `(request \`${grant.requestId}\`) at ${revokedAt}.\n` +
+            `Assume on the Databricks \`${role.group}\` role is removed. ` +
+            `A token minted before now can keep the role until it expires (up to ${minutes(
+              DATABRICKS_TOKEN_LIFETIME_SECONDS,
+            )} minutes more).`,
+        },
+      },
+    ];
+  }
+  return awsRevokedBlocks(grant, revokedAt);
+};
+
+const awsRevokedBlocks = (grant: GrantRecord, revokedAt: string): Block[] => [
   {
     type: "section",
     text: {
@@ -238,6 +309,12 @@ export const buildRevokedBlocks = (
 export const buildRevokeOutcomeText = (
   grant: GrantRecord,
   revokedAt: string,
-): string =>
-  `:lock: Break-glass access for <@${grant.requesterSlackId}> (request \`${grant.requestId}\`) was revoked at ${revokedAt}. ` +
-  "`AdministratorAccess` via the `Admins` group is removed.";
+): string => {
+  const role = roleConfigOf(grant);
+  return (
+    `:lock: Break-glass access for <@${grant.requesterSlackId}> (request \`${grant.requestId}\`) was revoked at ${revokedAt}. ` +
+    (role.system === "databricks"
+      ? `Assume on the Databricks \`${role.group}\` role is removed.`
+      : "`AdministratorAccess` via the `Admins` group is removed.")
+  );
+};
