@@ -14,8 +14,9 @@
  *   `roles/group.manager` on exactly the three role groups, which is what lets
  *   it rewrite their rule sets.
  * - a workspace-level token from the same client id and secret, for SCIM
- *   reads: resolving a Slack email to a user and reading that user's groups.
- *   The principal is a plain workspace user, which is enough to read SCIM.
+ *   reads: resolving a Slack email to a Databricks user. The principal is a
+ *   plain workspace user, which can find users but cannot see group members,
+ *   so eligibility is checked in Identity Center, not here.
  *
  * The client id, the client secret and the account id live in the `sheriff`
  * secret as `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET` and
@@ -105,8 +106,8 @@ export class DatabricksError extends Error {
   }
 }
 
-/** A user resolved from workspace SCIM: the principal and its direct groups. */
-export type DatabricksUser = { userName: string; groups: string[] };
+/** A user resolved from workspace SCIM. */
+export type DatabricksUser = { id: string; userName: string };
 
 export const createDatabricksClient = (
   credentials: DatabricksCredentials,
@@ -129,8 +130,9 @@ export const createDatabricksClient = (
       body: `grant_type=client_credentials&scope=${encodeURIComponent(scope)}`,
     });
     if (!response.ok) {
+      const text = await response.text().catch(() => "");
       throw new DatabricksError(
-        `Databricks token request failed (${response.status})`,
+        `Databricks token request to ${new URL(tokenUrl).host} failed (${response.status}): ${text.slice(0, 300)}`,
         response.status,
       );
     }
@@ -189,26 +191,19 @@ export const createDatabricksClient = (
     encodeURIComponent(`${attribute} eq "${value.replace(/"/g, "")}"`);
 
   /**
-   * The user whose `userName` is this email, with their direct group names, or
-   * null when there is none. Databricks user names are email addresses and
-   * SCIM matches them case-insensitively.
+   * The user whose `userName` is this email, or null when there is none.
+   * Databricks user names are email addresses and SCIM matches them
+   * case-insensitively.
    */
   const findUser = async (email: string): Promise<DatabricksUser | null> => {
     const result = await scim<{
-      Resources?: {
-        userName?: string;
-        groups?: { display?: string }[];
-      }[];
-    }>(`Users?filter=${scimFilter("userName", email)}&attributes=userName,groups`);
+      Resources?: { id?: string; userName?: string }[];
+    }>(`Users?filter=${scimFilter("userName", email)}&attributes=id,userName`);
     const user = result.Resources?.[0];
-    if (!user?.userName) return null;
-    return {
-      userName: user.userName,
-      groups: (user.groups ?? [])
-        .map((group) => group.display)
-        .filter((name): name is string => Boolean(name)),
-    };
+    if (!user?.userName || !user.id) return null;
+    return { id: user.id, userName: user.userName };
   };
+
 
   const groupIds = new Map<string, string>();
 

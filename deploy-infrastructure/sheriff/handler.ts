@@ -19,12 +19,11 @@
  *
  *   POST /breakglass     the slash command; opens the modal.
  *   POST /interactivity  `view_submission`: resolve the requester, gate on
- *                        the chosen role's requester group (`Engineers` for
- *                        AWS, see `roles.ts` for Databricks), write the
- *                        request, then async-post the approval message and
- *                        return `clear`.
+ *                        `Engineers` (and, for a Databricks role, find the
+ *                        Databricks user), write the request, then async-post
+ *                        the approval message and return `clear`.
  *                        `block_actions`: resolve the clicker against the
- *                        role's approver group, then async-decide.
+ *                        `Approvers` group, then async-decide.
  *
  * The async events are:
  *
@@ -48,8 +47,7 @@ import {
   awsAccessAdapter,
   databricksAccessAdapter,
   loadDatabricksClient,
-  lookupDatabricksApprover,
-  lookupDatabricksRequester,
+  findDatabricksPrincipal,
   type AccessAdapter,
 } from "./access";
 import type { DatabricksClient } from "./databricks";
@@ -312,7 +310,13 @@ const postApprovalMessage = async (
 };
 
 type RequesterResolution =
-  | { ok: true; email: string; principal: string }
+  | {
+      ok: true;
+      email: string;
+      principal: string;
+      /** Set for a Databricks role, whose principal is not the Identity Store id. */
+      identityStoreUserId?: string;
+    }
   | { ok: false; message: string };
 
 /**
@@ -354,50 +358,31 @@ const resolveAwsRequester = async (
 };
 
 /**
- * The same gate for a Databricks role: the Slack email resolves to a
- * Databricks user through workspace SCIM, who must be a direct member of one
- * of the role's requester groups.
+ * The gate for a Databricks role: the same `Engineers` check as AWS, then the
+ * Slack email must also be a Databricks user, whose principal the grant lands
+ * on.
  */
 const resolveDatabricksRequester = async (
-  role: RoleConfig,
   slackEmail: string | undefined,
 ): Promise<RequesterResolution> => {
-  let principal: string | undefined;
-  let eligible: boolean | undefined;
-  if (slackEmail) {
-    const client = await loadDatabricksClient();
-    if (!client) {
-      return {
-        ok: false,
-        message:
-          "Databricks roles are not set up yet: the sheriff-databricks credentials are missing from the sheriff secret.",
-      };
-    }
-    const lookup = await lookupDatabricksRequester(client, role, slackEmail);
-    if (lookup.status !== "no-user") {
-      principal = lookup.principal;
-      eligible = lookup.status === "eligible";
-    }
+  const aws = await resolveAwsRequester(slackEmail);
+  if (!aws.ok) return aws;
+  const client = await loadDatabricksClient();
+  if (!client) {
+    return {
+      ok: false,
+      message:
+        "Databricks roles are not set up yet: the sheriff-databricks credentials are missing from the sheriff secret.",
+    };
   }
-  const eligibility = evaluateEligibility({
-    slackEmail,
-    identityStoreUserId: principal,
-    isEngineersMember: eligible,
-  });
-  return eligibility.ok
-    ? {
-        ok: true,
-        email: eligibility.email,
-        principal: eligibility.identityStoreUserId,
-      }
-    : {
-        ok: false,
-        message: eligibilityErrorMessage(
-          eligibility.failure,
-          eligibility.email,
-          role,
-        ),
-      };
+  const principal = await findDatabricksPrincipal(client, aws.email);
+  if (!principal) {
+    return {
+      ok: false,
+      message: `No Databricks user matches ${aws.email}. Ask a data engineer to check your Databricks account.`,
+    };
+  }
+  return { ...aws, principal, identityStoreUserId: aws.principal };
 };
 
 /**
@@ -451,7 +436,7 @@ const handleViewSubmission = async (
 
   const resolved =
     role.system === "databricks"
-      ? await resolveDatabricksRequester(role, slackEmail)
+      ? await resolveDatabricksRequester(slackEmail)
       : await resolveAwsRequester(slackEmail);
   if (!resolved.ok) return submissionError(resolved.message);
   const eligibility = resolved;
@@ -475,7 +460,10 @@ const handleViewSubmission = async (
     requesterSlackId,
     ...(role.system === "aws"
       ? { requesterIdentityStoreId: eligibility.principal }
-      : { requesterPrincipal: eligibility.principal }),
+      : {
+          requesterPrincipal: eligibility.principal,
+          requesterIdentityStoreId: eligibility.identityStoreUserId,
+        }),
     requesterEmail: eligibility.email,
     reason: reason!,
     ticket: ticket!,
@@ -864,15 +852,9 @@ const handleBlockActions = async (
   let lookup: ApproverLookup | null = null;
   if (slackEmail) {
     try {
-      if (role.system === "databricks") {
-        const client = await loadDatabricksClient();
-        lookup = client
-          ? await lookupDatabricksApprover(client, role, slackEmail)
-          : { status: "error" };
-      } else {
-        const client = await assumeGrantRole();
-        lookup = await lookupApprover(client, slackEmail);
-      }
+      // Every role, Databricks included, is approved by `Approvers`.
+      const client = await assumeGrantRole();
+      lookup = await lookupApprover(client, slackEmail);
     } catch (err) {
       // AssumeRole failed, so Identity Store was never consulted. `lookup`
       // stays null and the gate below refuses the decision.
@@ -883,7 +865,7 @@ const handleBlockActions = async (
   const approver = evaluateApproverLookup({ slackEmail, lookup });
   if (!approver.ok) {
     await ephemeral(
-      approverErrorMessage(approver.failure, approver.email, role),
+      approverErrorMessage(approver.failure, approver.email),
     );
     return OK;
   }

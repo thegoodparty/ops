@@ -2,10 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import type { AccessAdapter } from "./sheriff/access";
-import {
-  lookupDatabricksApprover,
-  lookupDatabricksRequester,
-} from "./sheriff/access";
+import { findDatabricksPrincipal } from "./sheriff/access";
 import {
   buildApprovalBlocks,
   buildDecisionOutcomeText,
@@ -19,7 +16,6 @@ import {
   databricksCredentialsFrom,
   withAssumer,
   withoutAssumer,
-  type DatabricksClient,
 } from "./sheriff/databricks";
 import { handleRevoke, handleSweep, readSubmittedValues } from "./sheriff/handler";
 import {
@@ -98,20 +94,6 @@ describe("roles", () => {
         "databricks:admin",
       ],
     );
-  });
-
-  it("gates Databricks approval on data-engineers", () => {
-    for (const role of ROLES.filter((r) => r.system === "databricks")) {
-      assert.equal(role.approverGroup, "data-engineers");
-    }
-  });
-
-  it("lets dbt-users request pii_viewer but only data-engineers the others", () => {
-    assert.deepEqual(PII_VIEWER.requesterGroups, ["data-engineers", "dbt-users"]);
-    assert.deepEqual(TRANSFORMER.requesterGroups, ["data-engineers"]);
-    assert.deepEqual(roleConfig("databricks:admin")!.requesterGroups, [
-      "data-engineers",
-    ]);
   });
 
   it("reads a record written before roles existed as aws:admin", () => {
@@ -272,16 +254,17 @@ const fakeDatabricks = (opts: {
       return respond(200, { access_token: `tok-${url.host}`, expires_in: 3600 });
     }
     if (url.pathname.endsWith("/scim/v2/Groups")) {
-      return respond(200, { Resources: [{ id: "g-123" }] });
+      const group = /"(.+)"/.exec(url.searchParams.get("filter") ?? "")?.[1] ?? "";
+      const members = Object.entries(opts.users ?? {})
+        .filter(([, groups]) => groups.includes(group))
+        .map(([email]) => ({ value: `id-${email}` }));
+      return respond(200, { Resources: [{ id: "g-123", members }] });
     }
     if (url.pathname.endsWith("/scim/v2/Users")) {
       const filter = url.searchParams.get("filter") ?? "";
       const email = /"(.+)"/.exec(filter)?.[1] ?? "";
-      const groups = opts.users?.[email];
       return respond(200, {
-        Resources: groups
-          ? [{ userName: email, groups: groups.map((display) => ({ display })) }]
-          : [],
+        Resources: opts.users?.[email] ? [{ id: `id-${email}`, userName: email }] : [],
       });
     }
     if (url.pathname.endsWith("/rule-sets") && method === "GET") {
@@ -367,74 +350,19 @@ describe("databricks client", () => {
     assert.equal(await client.revokeAssume("pii_viewer", PRINCIPAL), false);
   });
 
-  it("resolves a user and their direct groups from SCIM", async () => {
-    const { client } = fakeDatabricks({
-      users: { "ana@goodparty.org": ["data-engineers"] },
-    });
-    assert.deepEqual(await client.findUser("ana@goodparty.org"), {
-      userName: "ana@goodparty.org",
-      groups: ["data-engineers"],
-    });
-    assert.equal(await client.findUser("nobody@goodparty.org"), null);
+  it("resolves a Slack email to a Databricks principal", async () => {
+    const { client } = fakeDatabricks({ users: { "ana@goodparty.org": [] } });
+    assert.equal(
+      await findDatabricksPrincipal(client, "ana@goodparty.org"),
+      "users/ana@goodparty.org",
+    );
+    assert.equal(await findDatabricksPrincipal(client, "nobody@goodparty.org"), null);
   });
 });
 
-describe("databricks gates", () => {
-  const { client } = fakeDatabricks({
-    users: {
-      "de@goodparty.org": ["data-engineers"],
-      "dbt@goodparty.org": ["dbt-users"],
-      "other@goodparty.org": ["data users"],
-    },
-  });
-
-  it("lets a dbt user request pii_viewer but not transformer", async () => {
-    assert.deepEqual(
-      await lookupDatabricksRequester(client, PII_VIEWER, "dbt@goodparty.org"),
-      { status: "eligible", principal: "users/dbt@goodparty.org" },
-    );
-    assert.equal(
-      (await lookupDatabricksRequester(client, TRANSFORMER, "dbt@goodparty.org")).status,
-      "not-eligible",
-    );
-    assert.equal(
-      (await lookupDatabricksRequester(client, PII_VIEWER, "x@goodparty.org")).status,
-      "no-user",
-    );
-  });
-
-  it("approves only data-engineers", async () => {
-    assert.equal(
-      (await lookupDatabricksApprover(client, PII_VIEWER, "de@goodparty.org")).status,
-      "member",
-    );
-    assert.equal(
-      (await lookupDatabricksApprover(client, PII_VIEWER, "other@goodparty.org")).status,
-      "not-member",
-    );
-  });
-
-  it("fails closed when Databricks cannot answer", async () => {
-    const broken = {
-      findUser: async () => {
-        throw new Error("503");
-      },
-    } as unknown as DatabricksClient;
-    assert.deepEqual(
-      await lookupDatabricksApprover(broken, PII_VIEWER, "de@goodparty.org"),
-      { status: "error" },
-    );
-  });
-
-  it("names Databricks and the group in its messages", () => {
-    assert.match(
-      eligibilityErrorMessage("not-engineer", "a@b", TRANSFORMER),
-      /data-engineers.*Databricks transformer/,
-    );
-    assert.match(
-      approverErrorMessage("not-approver", "a@b", PII_VIEWER),
-      /data-engineers/,
-    );
+describe("gates", () => {
+  it("keeps the Identity Center messages for every role", () => {
+    assert.match(eligibilityErrorMessage("not-engineer", "a@b"), /Engineers group/);
     assert.match(approverErrorMessage("not-approver", "a@b"), /Approvers group/);
   });
 });

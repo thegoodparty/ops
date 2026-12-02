@@ -26,21 +26,20 @@ part that lives in this repo: what changed, the setup, and how to check it.
 
 ## Who can request and approve
 
-| Role | Can request (direct members of) | Can approve |
-|---|---|---|
-| `aws:admin` | `Engineers` (Identity Center) | `Approvers` (Identity Center) |
-| `databricks:pii_viewer` | `data-engineers`, `dbt-users` | `data-engineers` |
-| `databricks:transformer` | `data-engineers` | `data-engineers` |
-| `databricks:admin` | `data-engineers` | `data-engineers` |
+Every role uses the same two Identity Center groups for now:
 
-The groups are Databricks account groups, read live from workspace SCIM on every
-submit and every click. Only direct membership counts: someone who is in
-`data-engineers` through a nested group is not eligible. The gates are in
-`deploy-infrastructure/sheriff/roles.ts`.
+- **Request:** `Engineers`, mirrored from `engineering@goodparty.org`.
+- **Approve:** `Approvers`, mirrored from `eng-admin@goodparty.org`. The
+  approver cannot be the requester.
 
-The approver group is `data-engineers` for now. The governance notes ask for a
-dedicated two-person approvers group and a `pii_eligible` requester group; when
-those exist, it is a change to `roles.ts`.
+A Databricks request also needs a Databricks user whose user name is the
+requester's Slack email, because that is who the grant lands on.
+
+The Databricks groups (`data-engineers`, `dbt-users`) cannot be the gate:
+Databricks only shows group members to workspace or account admins, and
+`sheriff-databricks` is neither. Narrower gates per role, such as a data
+engineers group, would be new Identity Center groups named in `roles.ts` and
+in the `sheriff-grant` role's `IsMemberInGroups` policy.
 
 ## What changed
 
@@ -81,8 +80,9 @@ principal's own OAuth credentials, which live in the existing `sheriff` secret.
 - `roles/group.manager` on exactly the three role groups. That is what lets it
   rewrite their rule sets. It is granted by hand, below, because group rule sets
   stay out of Terraform, or every apply would revert a live grant.
-- `USER` on the workspace, for SCIM reads. It holds no data privileges and is
-  not in `analyst` or `token-users`.
+- `USER` on the workspace, for SCIM reads: finding the requester's Databricks
+  user by email. It holds no data privileges and is not in `analyst` or
+  `token-users`.
 
 Sheriff reads three keys from the `sheriff` secret: `DATABRICKS_ACCOUNT_ID`,
 `DATABRICKS_CLIENT_ID` (the application id) and `DATABRICKS_CLIENT_SECRET`. The
@@ -220,7 +220,9 @@ shows up with `run_as` set to the role.
 - `system.access.audit` is not yet readable by the approvers. The governance
   notes ask for that, and for a weekly report of every statement run under a
   role. Both are data platform work, not sheriff's.
-- Nested group membership is not followed for either gate.
+- Every engineer can request every Databricks role, including `admin`. That is
+  broader than the governance notes, which limit `transformer` and `admin` to
+  data platform people.
 - `membership.unmanaged` is informational, not an alarm, the same as on AWS.
   Promoting it is the open follow-up in `sheriff.md`, and it should wait until
   step 7 has cleared the standing grants.

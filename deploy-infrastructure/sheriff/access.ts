@@ -23,7 +23,6 @@ import {
   deleteAdminsMembership,
   listAdminsMemberships,
   resolveAdminsMembershipId,
-  type ApproverLookup,
 } from "./identity";
 import { ROLES, type RoleConfig } from "./roles";
 import { getSecrets } from "./secrets";
@@ -96,47 +95,15 @@ export const loadDatabricksClient =
     return cachedClient;
   };
 
-/** The outcome of resolving a requester against a Databricks role's gate. */
-export type DatabricksRequesterLookup =
-  | { status: "eligible"; principal: string }
-  | { status: "not-eligible"; principal: string }
-  | { status: "no-user" };
-
-export const lookupDatabricksRequester = async (
-  client: DatabricksClient,
-  role: RoleConfig,
-  email: string,
-): Promise<DatabricksRequesterLookup> => {
-  const user = await client.findUser(email);
-  if (!user) return { status: "no-user" };
-  const principal = userPrincipal(user.userName);
-  const eligible = (role.requesterGroups ?? []).some((group) =>
-    user.groups.includes(group),
-  );
-  return eligible
-    ? { status: "eligible", principal }
-    : { status: "not-eligible", principal };
-};
-
 /**
- * The approver gate for a Databricks role, in the same typed shape the AWS
- * gate returns, so `evaluateApproverLookup` treats both alike. A Databricks
- * failure is `error`, which refuses the decision.
+ * The requester's Databricks principal, `users/<userName>`, or null when no
+ * Databricks user has this email. Eligibility is checked in Identity Center
+ * before this runs.
  */
-export const lookupDatabricksApprover = async (
+export const findDatabricksPrincipal = async (
   client: DatabricksClient,
-  role: RoleConfig,
   email: string,
-): Promise<ApproverLookup> => {
-  try {
-    const user = await client.findUser(email);
-    if (!user) return { status: "no-user" };
-    const identityStoreUserId = userPrincipal(user.userName);
-    return role.approverGroup && user.groups.includes(role.approverGroup)
-      ? { status: "member", identityStoreUserId }
-      : { status: "not-member", identityStoreUserId };
-  } catch (err) {
-    console.error("Databricks approver lookup failed", err);
-    return { status: "error" };
-  }
+): Promise<string | null> => {
+  const user = await client.findUser(email);
+  return user ? userPrincipal(user.userName) : null;
 };

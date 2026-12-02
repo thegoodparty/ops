@@ -8,7 +8,10 @@
  * `docs/sheriff-databricks.md`.
  *
  * Every role keeps the same duration options (`DURATION_OPTIONS`), the same
- * per-user daily request cap and the same two-person rule. The active-grant
+ * per-user daily request cap, the same two-person rule and, for now, the same
+ * gates: requesters are the `Engineers` Identity Center group and approvers
+ * the `Approvers` group. Databricks does not show group members to a principal
+ * that is not an admin, so its own groups cannot be the gate. The active-grant
  * lock is per person and role, so someone can hold `aws:admin` and
  * `databricks:pii_viewer` at once, but not two `pii_viewer` grants.
  */
@@ -30,20 +33,7 @@ export type RoleConfig = {
    * Identity Store group for AWS, the Unity Catalog role group for Databricks.
    */
   group: string;
-  /**
-   * Databricks only: the groups whose direct members may request the role.
-   * AWS gates on the `Engineers` Identity Store group (`config.ts`).
-   */
-  requesterGroups?: readonly string[];
-  /** Databricks only: the group whose direct members may approve. */
-  approverGroup?: string;
 };
-
-/**
- * Approval for every Databricks role is the `data-engineers` account group for
- * now. A dedicated two-person approvers group is the longer-term shape.
- */
-export const DATABRICKS_APPROVER_GROUP = "data-engineers";
 
 export const ROLES: readonly RoleConfig[] = [
   {
@@ -57,24 +47,18 @@ export const ROLES: readonly RoleConfig[] = [
     system: "databricks",
     label: "Databricks pii_viewer",
     group: "pii_viewer",
-    requesterGroups: ["data-engineers", "dbt-users"],
-    approverGroup: DATABRICKS_APPROVER_GROUP,
   },
   {
     id: "databricks:transformer",
     system: "databricks",
     label: "Databricks transformer",
     group: "transformer",
-    requesterGroups: ["data-engineers"],
-    approverGroup: DATABRICKS_APPROVER_GROUP,
   },
   {
     id: "databricks:admin",
     system: "databricks",
     label: "Databricks admin",
     group: "admin",
-    requesterGroups: ["data-engineers"],
-    approverGroup: DATABRICKS_APPROVER_GROUP,
   },
 ];
 

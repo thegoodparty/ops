@@ -185,21 +185,7 @@ export type ApproverFailure =
 export const approverErrorMessage = (
   failure: ApproverFailure,
   email?: string,
-  role?: RoleConfig,
 ): string => {
-  if (role?.system === "databricks") {
-    const group = role.approverGroup ?? "the approvers";
-    switch (failure) {
-      case "identity-store-error":
-        return `Databricks could not confirm your ${group} group membership, so this decision was refused and no access was granted. Try again once Databricks is reachable.`;
-      case "no-slack-email":
-        return `Slack did not return an email address for your account, so your ${group} group membership could not be checked. This decision was refused and no access was granted.`;
-      case "no-identity-user":
-        return `No Databricks user matches ${email ?? "your Slack email"}. Your ${group} group membership could not be checked, so this decision was refused and no access was granted.`;
-      case "not-approver":
-        return `Your Databricks account (${email ?? "your email"}) is not a direct member of ${group}, which is required to approve ${role.label} requests.`;
-    }
-  }
   switch (failure) {
     case "identity-store-error":
       return "AWS Identity Center could not confirm your Approvers group membership, so this decision was refused and no access was granted. Try again once Identity Store is reachable.";
@@ -381,19 +367,7 @@ export type EligibilityFailure =
 export const eligibilityErrorMessage = (
   failure: EligibilityFailure,
   email?: string,
-  role?: RoleConfig,
 ): string => {
-  if (role?.system === "databricks") {
-    const groups = (role.requesterGroups ?? []).join(" or ");
-    switch (failure) {
-      case "no-slack-email":
-        return "Slack did not return an email address for your account. Add an email to your Slack profile, then try again.";
-      case "no-identity-user":
-        return `No Databricks user matches ${email ?? "your Slack email"}. Ask a data engineer to check your Databricks account.`;
-      case "not-engineer":
-        return `Your Databricks account (${email ?? "your email"}) is not a direct member of ${groups}, which is required to request ${role.label}.`;
-    }
-  }
   switch (failure) {
     case "no-slack-email":
       return "Slack did not return an email address for your account. Add an email to your Slack profile (and ask an engineer to confirm the app's users:read.email scope), then try again.";
