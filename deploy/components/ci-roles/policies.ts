@@ -20,7 +20,6 @@ import {
   MANAGEMENT_ACCOUNT_ID,
   WORKBENCH_ACCOUNT_ID,
 } from "../../../utils/accounts";
-import { DELEGATE_BEDROCK_EVAL_ROLE_ARN } from "../../delegate-bedrock";
 
 // The assume-role document carries a Principal, which PolicyStatement does
 // not model, so it gets its own narrow type rather than widening that one.
@@ -520,6 +519,14 @@ export const githubActionsDelegateEvalCachePush: PolicyDocument = {
     },
   ],
 };
+
+// The role in the infrastructure account that can invoke only delegate's eval
+// Bedrock profiles (`deploy-infrastructure/delegate-bedrock.ts`). Defined here,
+// beside the grant, because this file is human-owned: a de-owned module naming
+// it would let a bot-approved PR re-point the eval role's authority.
+// `deploy-infrastructure/delegate-bedrock.test.ts` pins the name.
+export const DELEGATE_BEDROCK_EVAL_ROLE_NAME = "delegate-bedrock-eval";
+export const DELEGATE_BEDROCK_EVAL_ROLE_ARN = `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/${DELEGATE_BEDROCK_EVAL_ROLE_NAME}`;
 
 export const githubActionsDelegateEval: PolicyDocument = {
   Version: "2012-10-17",

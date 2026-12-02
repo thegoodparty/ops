@@ -17,11 +17,13 @@ import {
   systemProfileArn,
 } from "./delegate-bedrock";
 import {
-  DELEGATE_BEDROCK_EVAL_ROLE_ARN,
-  DELEGATE_BEDROCK_EVAL_ROLE_NAME,
   DELEGATE_BEDROCK_REVIEWER_ROLE_ARN,
   DELEGATE_BEDROCK_REVIEWER_ROLE_NAME,
-} from "../deploy/delegate-bedrock";
+} from "../deploy/components/worker";
+import {
+  DELEGATE_BEDROCK_EVAL_ROLE_ARN,
+  DELEGATE_BEDROCK_EVAL_ROLE_NAME,
+} from "../deploy/components/ci-roles/policies";
 
 const ACCOUNT = "394495727159";
 const profileArn = (env: string, model: string) =>

@@ -1,9 +1,6 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
-import {
-  DELEGATE_BEDROCK_REVIEWER_ROLE_ARN,
-  delegateBedrockEnvironment,
-} from "../delegate-bedrock";
+import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 
 export interface WorkerConfig {
   imageUri: string;
@@ -12,6 +9,67 @@ export interface WorkerConfig {
   subnetIds: string[];
   securityGroupIds: string[];
 }
+
+/**
+ * What the management-account side (`deploy/`) knows about delegate's Bedrock
+ * access, which lives in the infrastructure account
+ * (`deploy-infrastructure/delegate-bedrock.ts`).
+ *
+ * Module constants rather than a `StackReference`, for the reason under
+ * "Cross-project dependencies" in `docs/workbench-account.md`. The role name
+ * is fixed, so its ARN is a constant that can be written before the
+ * infrastructure stack applies. The profile ARNs are not: Bedrock assigns each
+ * application inference profile a random id when it is created.
+ * `deploy-infrastructure/delegate-bedrock.test.ts` pins the role name against
+ * the infrastructure side, so a rename there fails a test here.
+ *
+ * These live in this file, not a separate module, on purpose: `worker.ts` is
+ * human-owned in CODEOWNERS, and the reviewer role ARN it may assume and the
+ * environment it hands the worker are the reviewer's own authority. A
+ * de-owned file defining them would let a bot-approved PR re-point it.
+ */
+export const DELEGATE_BEDROCK_REVIEWER_ROLE_NAME = "delegate-bedrock-reviewer";
+
+/** Assumed by the worker task role to mint a short-term Bedrock bearer token. */
+export const DELEGATE_BEDROCK_REVIEWER_ROLE_ARN = `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/${DELEGATE_BEDROCK_REVIEWER_ROLE_NAME}`;
+
+/**
+ * Logical model name to prod application inference profile ARN.
+ *
+ * Fill after the first apply of `organization/infrastructure/main`, from its
+ * `delegateBedrockProdProfiles` output. Until then it is empty and the worker
+ * task definition carries no Bedrock environment at all (see
+ * `delegateBedrockEnvironment`), so the first `deploy/` apply after this
+ * merges is safe to run before the infrastructure stack has one.
+ *
+ * Expected shape, with the real ids in place of the placeholders:
+ *
+ *   "claude-opus-5-5":   arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/<id>
+ *   "claude-sonnet-5-5": arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/<id>
+ */
+export const DELEGATE_BEDROCK_PROD_PROFILES: Record<string, string> = {};
+
+/**
+ * The two plain (non-secret) environment entries for the worker container.
+ *
+ * Both or neither: a role ARN without profiles, or the reverse, is a half
+ * configuration the reviewer would fail on at runtime rather than at deploy.
+ */
+export const delegateBedrockEnvironment = (
+  profiles: Record<string, string> = DELEGATE_BEDROCK_PROD_PROFILES,
+): { name: string; value: string }[] =>
+  Object.keys(profiles).length === 0
+    ? []
+    : [
+        {
+          name: "DELEGATE_BEDROCK_ROLE_ARN",
+          value: DELEGATE_BEDROCK_REVIEWER_ROLE_ARN,
+        },
+        {
+          name: "DELEGATE_BEDROCK_PROFILES",
+          value: JSON.stringify(profiles),
+        },
+      ];
 
 // The task role's inline policy, kept pure so a test can read its statements.
 // No `bedrock:*` action: the reviewer reaches Bedrock only by assuming the
@@ -178,7 +236,7 @@ export const createWorker = (config: WorkerConfig) => {
           { name: "AGENT_VERSION", value: config.imageUri.split(":").pop() ?? "unknown" },
           // Not secrets: the reviewer role to assume for a Bedrock bearer
           // token, and the prod profile map. Empty until the profile ARNs are
-          // filled in `deploy/delegate-bedrock.ts` after the infrastructure
+          // filled in `DELEGATE_BEDROCK_PROD_PROFILES` above after the infrastructure
           // stack applies.
           ...delegateBedrockEnvironment(),
         ],

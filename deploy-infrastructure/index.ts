@@ -187,7 +187,7 @@ export const delegateSwarmPublicIp = agentSwarm.eip.publicIp;
 // Delegate's Bedrock access: four tagged application inference profiles and
 // two roles that can invoke only their own two. See delegate-bedrock.ts. The
 // profile ARNs are assigned by Bedrock on creation: after the first apply, copy
-// `delegateBedrockProdProfiles` into deploy/delegate-bedrock.ts (the worker's
+// `delegateBedrockProdProfiles` into DELEGATE_BEDROCK_PROD_PROFILES in deploy/components/worker.ts (the worker's
 // environment), and `delegateBedrockEvalProfiles` into the eval workflow.
 const delegateBedrock = createDelegateBedrock({ provider });
 

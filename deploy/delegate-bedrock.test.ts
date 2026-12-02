@@ -4,8 +4,8 @@ import {
   DELEGATE_BEDROCK_PROD_PROFILES,
   DELEGATE_BEDROCK_REVIEWER_ROLE_ARN,
   delegateBedrockEnvironment,
-} from "./delegate-bedrock";
-import { workerTaskRolePolicy } from "./components/worker";
+  workerTaskRolePolicy,
+} from "./components/worker";
 
 const asList = (v: unknown) => (Array.isArray(v) ? v : [v]) as string[];
 
