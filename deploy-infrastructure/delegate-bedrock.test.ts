@@ -96,18 +96,24 @@ describe("delegate bedrock policy", () => {
     describe(`${env} role`, () => {
       const policy = delegateBedrockPolicy(arnsFor(env));
       const invoke = policy.Statement.find((s) => s.Sid === "InvokeOwnProfiles");
+      const behind = policy.Statement.find(
+        (s) => s.Sid === "InvokeBehindOwnProfiles",
+      );
       assert.ok(invoke);
+      assert.ok(behind);
 
-      it("has exactly the invoke statement and the bearer-token statement", () => {
-        assert.equal(policy.Statement.length, 2);
+      it("has exactly two invoke statements and the bearer-token statement", () => {
+        assert.equal(policy.Statement.length, 3);
         assert.ok(policy.Statement.every((s) => s.Effect === "Allow"));
       });
 
       it("allows exactly InvokeModel and InvokeModelWithResponseStream", () => {
-        assert.deepEqual(asList(invoke.Action).sort(), [
-          "bedrock:InvokeModel",
-          "bedrock:InvokeModelWithResponseStream",
-        ]);
+        for (const statement of [invoke, behind]) {
+          assert.deepEqual(asList(statement.Action).sort(), [
+            "bedrock:InvokeModel",
+            "bedrock:InvokeModelWithResponseStream",
+          ]);
+        }
         assert.deepEqual(BEDROCK_INVOKE_ACTIONS.sort(), asList(invoke.Action).sort());
       });
 
@@ -120,15 +126,38 @@ describe("delegate bedrock policy", () => {
           Resource: "*",
         });
         assert.equal(asList(invoke.Resource).includes("*"), false);
+        assert.equal(asList(behind.Resource).includes("*"), false);
       });
 
-      it("grants invoke on only its own profiles, their system profiles and foundation models", () => {
-        const expected = [
-          ...DELEGATE_MODEL_NAMES.map((m) => profileArn(env, m)),
+      it("statement A covers only the role's own application profiles, unconditionally", () => {
+        assert.deepEqual(
+          asList(invoke.Resource),
+          DELEGATE_MODEL_NAMES.map((m) => profileArn(env, m)),
+        );
+        assert.equal("Condition" in invoke, false);
+      });
+
+      it("statement B covers the system profiles and models only under this role's profiles", () => {
+        assert.deepEqual(asList(behind.Resource), [
           ...DELEGATE_MODEL_NAMES.map(systemProfileArn),
           ...DELEGATE_MODEL_NAMES.map(foundationModelArn),
-        ];
-        assert.deepEqual(asList(invoke.Resource), expected);
+        ]);
+        assert.deepEqual(behind.Condition, {
+          StringEquals: {
+            "bedrock:InferenceProfileArn": DELEGATE_MODEL_NAMES.map((m) =>
+              profileArn(env, m),
+            ),
+          },
+        });
+      });
+
+      it("never lets the shared system profiles or models be invoked unconditionally", () => {
+        const unconditional = policy.Statement.filter(
+          (s) => !("Condition" in s) && asList(s.Action).some((a) => a.startsWith("bedrock:Invoke")),
+        ).flatMap((s) => asList(s.Resource));
+        for (const arn of unconditional) {
+          assert.match(arn, /:application-inference-profile\//);
+        }
       });
 
       it("names no other environment's profile and no workbench account", () => {

@@ -97,9 +97,15 @@ export const evalRoleTrust = trust(EVAL_CI_ROLE_ARN);
 /**
  * A role's inline policy, from its own two application profile ARNs.
  *
- * `InvokeOwnProfiles` names those two ARNs, the system profiles they copy
- * from, and the foundation models behind them: Bedrock authorizes an
- * application profile that routes cross-region against all three.
+ * Two invoke statements, because Bedrock authorizes an application profile
+ * that routes cross-region against the profile, the system profile it copies
+ * and the foundation model behind it. `InvokeOwnProfiles` names only the two
+ * application profiles, unconditionally. `InvokeBehindOwnProfiles` names the
+ * shared system profiles and foundation models, which anyone in the account
+ * may share, so it is conditioned on `bedrock:InferenceProfileArn` being one
+ * of this role's own application profiles: without that condition a role
+ * could call the system profile or the model directly and skip the tagged
+ * profile, and with it the cost attribution and the prod/eval split.
  * `CallWithBearerToken` is `*` because that action takes no resource, and
  * bearer tokens, short-term ones included, require it.
  */
@@ -112,11 +118,23 @@ export const delegateBedrockPolicy = (
       Sid: "InvokeOwnProfiles",
       Effect: "Allow",
       Action: BEDROCK_INVOKE_ACTIONS,
+      Resource: DELEGATE_MODEL_NAMES.map((m) => profileArns[m]),
+    },
+    {
+      Sid: "InvokeBehindOwnProfiles",
+      Effect: "Allow",
+      Action: BEDROCK_INVOKE_ACTIONS,
       Resource: [
-        ...DELEGATE_MODEL_NAMES.map((m) => profileArns[m]),
         ...DELEGATE_MODEL_NAMES.map(systemProfileArn),
         ...DELEGATE_MODEL_NAMES.map(foundationModelArn),
       ],
+      Condition: {
+        StringEquals: {
+          "bedrock:InferenceProfileArn": DELEGATE_MODEL_NAMES.map(
+            (m) => profileArns[m],
+          ),
+        },
+      },
     },
     {
       Sid: "CallWithBearerToken",

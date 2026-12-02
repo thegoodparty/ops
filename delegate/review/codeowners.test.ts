@@ -58,6 +58,8 @@ test("the carve-out resolves to owned, so the bot cannot approve its own logic",
     "deploy/delegate-secret.ts",
     "deploy/components/ci-roles.ts",
     "deploy/components/ci-roles/policies.ts",
+    "deploy-infrastructure/delegate-bedrock.ts",
+    "deploy-infrastructure/delegate-bedrock.test.ts",
   ]) {
     assert.equal(ownership(path), "owned", path);
   }
@@ -77,6 +79,11 @@ test("deploy/ is de-owned outside the carve-out, on purpose", () => {
   ]) {
     assert.equal(ownership(path), "unowned", path);
   }
+});
+
+test("the delegate Bedrock carve-out is two files, not the infrastructure tree", () => {
+  assert.equal(ownership("deploy-infrastructure/agent-swarm.ts"), "unowned");
+  assert.equal(ownership("deploy-infrastructure/delegate-bedrock-other.ts"), "unowned");
 });
 
 test("paths outside the de-owned trees stay owned", () => {
