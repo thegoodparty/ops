@@ -62,6 +62,7 @@ sentence, and each code points at a different cause:
 | `pricing-sync-failed` | a `deploy-workbench` apply forced a pricing sync and the gateway refused it | the gateway call section below, then `POST /api/pricing/force-sync` by hand (`bifrost-gateway.md`, "Model metadata and pricing freshness") |
 | `metadata-unavailable` | a committed model-metadata entry's datasheet row could not be read | the gateway call section below; the model and the route are in the reconciler log line |
 | `metadata-override-failed` | a `PUT` or `DELETE` on `/api/models/datasheet/overrides` was refused, so a model is still served without the values this deployment asserts. **The message names the model** | check the image is `v2.7.0` or later (`deploy-workbench/bifrost-image.ts`; the route does not exist below `v2.6.0`), then the gateway call section below. `GET /api/models/datasheet?overridden_only=true` shows what the gateway holds |
+| `metadata-deadline` | the metadata half ran out of the run's shared budget | check gateway latency, then `GET /api/models/datasheet?overridden_only=true` |
 
 A bare pricing row is **not** in that table: it is a state outside this
 repository, so it does not fail the run and does not hold this alarm open. It has

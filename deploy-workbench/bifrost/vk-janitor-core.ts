@@ -150,6 +150,14 @@ export type JanitorFailureCode =
   | "convergence-failed"
   | "pricing-sync-failed"
   /**
+   * The metadata half ran out of the run's shared budget.
+   *
+   * Reported rather than left to the platform: the model halves share one
+   * deadline (`GATEWAY_HALVES_BUDGET_MS`), and an expired one is abandoned with
+   * this name so a reader gets a code instead of an unexplained kill.
+   */
+  | "metadata-deadline"
+  /**
    * The datasheet entry could not be read, so whether upstream carries the
    * assertion is unknown. A read outage, not an answer about the catalog.
    */

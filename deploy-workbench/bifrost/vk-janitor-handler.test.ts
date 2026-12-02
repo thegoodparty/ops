@@ -106,6 +106,8 @@ const harness = (options: {
   datasheetEntries?: Record<string, DatasheetEntryView | null>;
   /** Replaces the whole metadata gateway, for a test about its writes. */
   metadataGateway?: (base: ModelMetadataGateway) => ModelMetadataGateway;
+  /** Overridable so a test can prove the shared clock without waiting 95s. */
+  gatewayHalvesBudgetMs?: number;
   /** What `listOverrides` answers, for a test about the `retired` list. */
   storedOverrides?: Array<{
     id: string;
@@ -231,6 +233,7 @@ const harness = (options: {
       logs.push(entry);
     },
     now: () => NOW,
+    gatewayHalvesBudgetMs: options.gatewayHalvesBudgetMs,
   };
 
   return {
@@ -991,6 +994,68 @@ describe("the janitor handler", () => {
       trigger: "deploy",
     });
     assert.doesNotMatch(JSON.stringify(logs), /AccessDenied/);
+  });
+
+  it("abandons the metadata half at the run deadline instead of running past it", async () => {
+    // The metadata half makes one read per entry; a gateway that answers slowly
+    // but never fails would otherwise walk the invocation past the function
+    // timeout, and the platform would kill it with no `failed` line to read.
+    const metadataText = JSON.stringify({
+      entries: [
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/a",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "deadline test",
+        },
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/b",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "deadline test",
+        },
+      ],
+    });
+    const hang = (deadline?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        deadline?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted at the deadline")),
+          { once: true },
+        );
+      });
+    const { handler } = harness({
+      keys: [],
+      members: ["user-1"],
+      metadataText,
+      gatewayHalvesBudgetMs: 50,
+      metadataGateway: (base) => ({
+        ...base,
+        getDatasheetEntry: async (_p, _m, _mode, deadline) => hang(deadline),
+      }),
+    });
+    let timer: NodeJS.Timeout;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 2_000);
+    });
+    const settled = await Promise.race([
+      handler({ action: "reconcile", trigger: "schedule" }).then(
+        () => null,
+        (error) => error,
+      ),
+      hung,
+    ]);
+    clearTimeout(timer!);
+    assert.notEqual(
+      settled,
+      "hung",
+      "the run must stop at the deadline, not hang the invocation",
+    );
+    assert.equal((settled as { code?: string }).code, "metadata-deadline");
   });
 });
 

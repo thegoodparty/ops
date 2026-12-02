@@ -172,7 +172,7 @@ export type JanitorDeps = {
    * configuration), and one object pretending to be all three would blur which
    * loop may write what.
    */
-  createMetadataGateway: (setupToken: string) => ModelMetadataGateway;
+  createMetadataGateway: (setupToken: string, deadline?: AbortSignal) => ModelMetadataGateway;
   /**
    * One line per decision; never given a body or a key.
    *
@@ -185,6 +185,8 @@ export type JanitorDeps = {
   log: (entry: Record<string, unknown> | string) => void;
   /** Injectable so a test's retention deadline is deterministic. */
   now: () => Date;
+  /** Overridable so a test can prove the shared clock without waiting 95s. */
+  gatewayHalvesBudgetMs?: number;
 };
 
 /**
@@ -329,12 +331,18 @@ export const createJanitorHandler =
         });
         governance = abortedReconcile();
         config = await runConfigConvergence(deps, setupToken, trigger);
-        metadata = await runModelMetadata(deps, setupToken);
-        pricing = await runPricingRefresh(
-          deps,
-          setupToken,
-          config.pricingSync.outcome === "synced",
-        );
+        {
+          const gatewayHalvesDeadline = AbortSignal.timeout(
+            deps.gatewayHalvesBudgetMs ?? GATEWAY_HALVES_BUDGET_MS,
+          );
+          metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
+          pricing = await runPricingRefresh(
+            deps,
+            setupToken,
+            config.pricingSync.outcome === "synced",
+            gatewayHalvesDeadline,
+          );
+        }
         return finishRun(
           deps,
           trigger,
@@ -382,12 +390,20 @@ export const createJanitorHandler =
       logConvergence(deps, governance);
 
       config = await runConfigConvergence(deps, setupToken, trigger);
-      metadata = await runModelMetadata(deps, setupToken);
-      pricing = await runPricingRefresh(
-        deps,
-        setupToken,
-        config.pricingSync.outcome === "synced",
-      );
+      {
+        // One clock for the two model halves, started here so revocation and
+        // config have already been paid for and are not inside it.
+        const gatewayHalvesDeadline = AbortSignal.timeout(
+          deps.gatewayHalvesBudgetMs ?? GATEWAY_HALVES_BUDGET_MS,
+        );
+        metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
+        pricing = await runPricingRefresh(
+          deps,
+          setupToken,
+          config.pricingSync.outcome === "synced",
+          gatewayHalvesDeadline,
+        );
+      }
     } catch (error) {
       deps.log({
         event: "vk-janitor",
@@ -488,6 +504,7 @@ const runPricingRefresh = async (
   deps: JanitorDeps,
   setupToken: string,
   alreadySynced: boolean,
+  deadline: AbortSignal,
 ): Promise<PricingRefreshResult> => {
   let text: string;
   try {
@@ -503,10 +520,14 @@ const runPricingRefresh = async (
     models: servedModels(text),
     // A deploy's config half has just forced the same sync; a tick has not.
     alreadySynced,
-    // One deadline for the half rather than one per call: 1 + N calls each
-    // bounded at 60s add up past the function's timeout
-    // (`PRICING_REFRESH_BUDGET_MS`).
-    deadline: AbortSignal.timeout(PRICING_REFRESH_BUDGET_MS),
+    // Two bounds, whichever comes first: this half's own cap
+    // (`PRICING_REFRESH_BUDGET_MS`) and the run's shared clock for the model
+    // halves. One deadline per half rather than one per call, because 1 + N
+    // calls each bounded at 60s add up past the function's timeout.
+    deadline: AbortSignal.any([
+      deadline,
+      AbortSignal.timeout(PRICING_REFRESH_BUDGET_MS),
+    ]),
   });
   // Logged here rather than in `finishRun` because this is the only place that
   // knows whether a pull was attempted: `synced: 0` is both "the config half
@@ -576,6 +597,7 @@ const runPricingRefresh = async (
 const runModelMetadata = async (
   deps: JanitorDeps,
   setupToken: string,
+  deadline: AbortSignal,
 ): Promise<ModelMetadataResult> => {
   let text: string;
   try {
@@ -587,8 +609,9 @@ const runModelMetadata = async (
     );
   }
   const result = await reconcileModelMetadata({
-    gateway: deps.createMetadataGateway(setupToken),
+    gateway: deps.createMetadataGateway(setupToken, deadline),
     document: modelMetadataDocument(text),
+    deadline,
   });
   // Logged where it runs, for the same reason the config half is: the next tick
   // reads its own writes, so a change reported only by the run summary would be
@@ -1023,14 +1046,30 @@ export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
  * turns the same slowness into the named failure a refused read already gives
  * (`config-unavailable`).
  *
- * Forty-five seconds leaves the metadata half, which runs just before this one on
- * the same invocation, one full 60s call and fifteen seconds on top — 105s of the
- * 120 for the two halves a tick runs. A deploy also runs the config half ahead of
- * them, which has its own bound rather than this one. A healthy tick needs a
+ * Forty-five seconds is this half's own cap, and it is a cap rather than the
+ * bound: the two model halves share one `GATEWAY_HALVES_BUDGET_MS` clock, and
+ * this signal is combined with it, so the pricing half gets whichever expires
+ * first. The two can therefore never sum past the shared clock — which is the
+ * property the earlier "105s of the 120" arithmetic assumed and did not hold,
+ * because the metadata half was only bounded per call. A metadata half that used
+ * the whole budget leaves this one an already-expired signal, and that is a
+ * named `config-unavailable` rather than a platform kill. A healthy tick needs a
  * handful of seconds for the pull plus eleven local searches, so this is slack,
- * not a target; a run that cannot finish inside it is not converging, and the
- * next tick asks again.
+ * not a target.
  */
+/**
+ * The two model halves' shared bound, measured from when they start.
+ *
+ * 95s of the invocation's 120s covers the metadata half and the pricing half
+ * together. Revocation, governance and the deploy's config half have finished
+ * and been logged by the time this clock starts, so their time is not inside
+ * it; the remaining 25s covers cold start, the failure line and the summary
+ * reply. Before this, the metadata half was bounded only per call, so a slow
+ * gateway could take the run past the function timeout and be killed with no
+ * `failed` line to read.
+ */
+export const GATEWAY_HALVES_BUDGET_MS = 95_000;
+
 export const PRICING_REFRESH_BUDGET_MS = 45_000;
 
 export const createConfigGateway = (args: {
@@ -1214,6 +1253,8 @@ export const createMetadataGateway = (args: {
   setupToken: string;
   /** Overridable so a test can prove the abort without waiting a minute. */
   requestTimeoutMs?: number;
+  /** The run's shared deadline for the model halves, when the caller has one. */
+  deadline?: AbortSignal;
 }): ModelMetadataGateway => {
   const base = args.baseUrl.replace(/\/+$/, "");
   const timeoutMs = args.requestTimeoutMs ?? GATEWAY_REQUEST_TIMEOUT_MS;
@@ -1222,7 +1263,11 @@ export const createMetadataGateway = (args: {
     method: "GET" | "PUT" | "DELETE",
     path: string,
     body?: Record<string, unknown>,
+    deadline?: AbortSignal,
   ): Promise<{ status: number; json: unknown }> => {
+    const signals = [AbortSignal.timeout(timeoutMs), deadline, args.deadline].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
     const response = await fetch(`${base}${path}`, {
       method,
       headers: {
@@ -1230,11 +1275,12 @@ export const createMetadataGateway = (args: {
         ...(body ? { "content-type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      // The same bound the config client uses, for the same reason: this half
-      // runs on every tick and before the pricing refresh, so a stalled call
-      // would hold the whole invocation until the Lambda's 120s kill -- a failed
-      // run that pages three in a row -- and the halves after it would never run.
-      signal: AbortSignal.timeout(timeoutMs),
+      // The per-call bound, this call's deadline and the run's shared clock, all
+      // at once: this half runs on every tick and before the freshness half, so a
+      // stalled call would hold the whole invocation until the Lambda's 120s
+      // kill -- a failed run that pages three in a row -- and the halves after it
+      // would never run.
+      signal: AbortSignal.any(signals),
     });
     const text = await response.text();
     let parsed: unknown;
@@ -1252,37 +1298,42 @@ export const createMetadataGateway = (args: {
       : {};
 
   return {
-    getDatasheetEntry: async (provider, model, mode) => {
+    getDatasheetEntry: async (provider, model, mode, deadline) => {
       const search = new URLSearchParams({ provider, model, mode });
       const { status, json: payload } = await call(
         "GET",
         `/api/models/datasheet/entry?${search.toString()}`,
+        undefined,
+        deadline,
       );
       if (status === 404) return null;
       if (status !== 200) throw new GatewayFailure(status);
       return record(payload) as DatasheetEntryView;
     },
 
-    saveOverride: async (body) => {
+    saveOverride: async (body, deadline) => {
       const { status } = await call(
         "PUT",
         "/api/models/datasheet/overrides",
         body,
+        deadline,
       );
       if (status !== 200) throw new GatewayFailure(status);
     },
 
-    deleteOverride: async (id) => {
+    deleteOverride: async (id, deadline) => {
       const { status } = await call(
         "DELETE",
         `/api/models/datasheet/overrides/${encodeURIComponent(id)}`,
+        undefined,
+        deadline,
       );
       if (status === 404) return "absent";
       if (status !== 200) throw new GatewayFailure(status);
       return "deleted";
     },
 
-    listOverrides: async () => {
+    listOverrides: async (deadline) => {
       // `GET /api/models/datasheet?overridden_only=true`, paged to the end. The
       // route caps `limit` at 500, and it reports the total before paging, so
       // the loop stops on a short page *or* on the count it has already read --
@@ -1303,6 +1354,8 @@ export const createMetadataGateway = (args: {
         const { status, json: payload } = await call(
           "GET",
           `/api/models/datasheet?${search.toString()}`,
+          undefined,
+          deadline,
         );
         if (status !== 200) throw new GatewayFailure(status);
         const body = record(payload);
@@ -1447,8 +1500,9 @@ export const handler = createJanitorHandler({
     return value;
   },
 
-  createMetadataGateway: (setupToken: string) =>
+  createMetadataGateway: (setupToken: string, deadline?: AbortSignal) =>
     createMetadataGateway({
+      deadline,
       baseUrl: requireEnv("BIFROST_BASE_URL"),
       setupToken,
     }),

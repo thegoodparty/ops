@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 
 import {
   createConfigGateway,
-  GATEWAY_REQUEST_TIMEOUT_MS,
+  GATEWAY_HALVES_BUDGET_MS,
   PRICING_REFRESH_BUDGET_MS,
 } from "./vk-janitor-handler";
 import { VK_JANITOR_TIMEOUT_SECONDS } from "./vk-janitor-contract";
@@ -125,15 +125,17 @@ describe("the freshness half's deadline over real HTTP", () => {
   });
 
   it("keeps the two halves a tick runs inside the function's timeout", () => {
-    // The metadata half runs just before this one, and its own per-call bound is
-    // the same 60s. A tick's two halves at their bounds are the number that has
-    // to fit `VK_JANITOR_TIMEOUT_SECONDS`; a deploy also runs the config half,
-    // which has its own bound rather than this one.
-    assert.equal(PRICING_REFRESH_BUDGET_MS, 45_000);
     assert.ok(
-      GATEWAY_REQUEST_TIMEOUT_MS + PRICING_REFRESH_BUDGET_MS <
-        VK_JANITOR_TIMEOUT_SECONDS * 1000,
-      "the metadata half's bound plus the freshness half's budget must fit the function timeout",
+      GATEWAY_HALVES_BUDGET_MS < VK_JANITOR_TIMEOUT_SECONDS * 1000,
+      "the shared clock must sit inside the function timeout",
+    );
+    assert.ok(
+      VK_JANITOR_TIMEOUT_SECONDS * 1000 - GATEWAY_HALVES_BUDGET_MS >= 25_000,
+      "at least 25s of headroom for cold start, the failure line and the reply",
+    );
+    assert.ok(
+      PRICING_REFRESH_BUDGET_MS <= GATEWAY_HALVES_BUDGET_MS,
+      "the pricing cap may only shorten the shared clock, never lengthen it",
     );
   });
 });

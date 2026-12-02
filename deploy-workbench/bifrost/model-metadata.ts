@@ -540,19 +540,33 @@ export type DatasheetEntryView = {
  * path can put a body in a log.
  */
 export type ModelMetadataGateway = {
+  /**
+   * The trailing `deadline` is the run's shared budget, when the caller has
+   * one. The adapter bounds each call on its own as well; passing the deadline
+   * means a call that starts with little budget left is abandoned with it
+   * instead of spending another full per-call timeout the invocation does not
+   * have.
+   */
   getDatasheetEntry: (
     provider: string,
     model: string,
     mode: string,
+    deadline?: AbortSignal,
   ) => Promise<DatasheetEntryView | null>;
-  saveOverride: (body: {
-    provider: string;
-    model: string;
-    mode: string;
-    is_custom: boolean;
-    pricing_patch: Record<string, number>;
-  }) => Promise<void>;
-  deleteOverride: (id: string) => Promise<"deleted" | "absent">;
+  saveOverride: (
+    body: {
+      provider: string;
+      model: string;
+      mode: string;
+      is_custom: boolean;
+      pricing_patch: Record<string, number>;
+    },
+    deadline?: AbortSignal,
+  ) => Promise<void>;
+  deleteOverride: (
+    id: string,
+    deadline?: AbortSignal,
+  ) => Promise<"deleted" | "absent">;
   /**
    * Every override the gateway holds, across every target.
    *
@@ -561,7 +575,7 @@ export type ModelMetadataGateway = {
    * makes no such call. It is what lets retirement be a declared act: the
    * per-entry read can only ever see a target the document still names.
    */
-  listOverrides: () => Promise<
+  listOverrides: (deadline?: AbortSignal) => Promise<
     Array<{ id: string; provider: string; model: string; mode: string }>
   >;
 };
@@ -656,11 +670,31 @@ const isOurOverride = (
  * header gives: the run's whole value is that a model is not served wrong, so a
  * gateway that refused the apply is not a gateway to carry on against.
  */
+/**
+ * The run's deadline, as a named failure.
+ *
+ * This half makes one read per entry and a write per entry that changed, plus
+ * one list call and a delete per retired target. Each of those is bounded on its
+ * own by the adapter's per-call timeout, and the caller bounds the half as a
+ * whole with the run's shared deadline. Without that second bound, a gateway
+ * that answers slowly but never fails walks the invocation past the function
+ * timeout, and the platform kills it with no `failed` line to read -- the
+ * outcome the shared deadline exists to replace. So an abort is its own code and
+ * not `metadata-unavailable`: the gateway did answer, the run ran out of time.
+ */
+const outOfTime = (what: string): JanitorFailure =>
+  new JanitorFailure(
+    "metadata-deadline",
+    `${what} was abandoned at the run's deadline`,
+  );
+
 export const reconcileModelMetadata = async (args: {
   gateway: ModelMetadataGateway;
   document: ModelMetadataDocument;
+  /** The run's deadline for this half, aborted by the caller. */
+  deadline?: AbortSignal;
 }): Promise<ModelMetadataResult> => {
-  const { gateway } = args;
+  const { gateway, deadline } = args;
   const { entries, retired } = args.document;
   const result: ModelMetadataResult = {
     outcome: "converged",
@@ -675,9 +709,16 @@ export const reconcileModelMetadata = async (args: {
     const fields = Object.keys(entry.pricing_patch).sort();
 
     let view: DatasheetEntryView | null;
+    if (deadline?.aborted) throw outOfTime(`the read of ${name}`);
     try {
-      view = await gateway.getDatasheetEntry(entry.provider, entry.model, entry.mode);
+      view = await gateway.getDatasheetEntry(
+        entry.provider,
+        entry.model,
+        entry.mode,
+        deadline,
+      );
     } catch {
+      if (deadline?.aborted) throw outOfTime(`the read of ${name}`);
       throw new JanitorFailure(
         "metadata-unavailable",
         `could not read the datasheet entry for ${name}`,
@@ -714,9 +755,11 @@ export const reconcileModelMetadata = async (args: {
             `the gateway reports no id for the override of ${name}; it cannot be retired`,
           );
         }
+        if (deadline?.aborted) throw outOfTime(`the retirement of ${name}`);
         try {
-          await gateway.deleteOverride(id);
+          await gateway.deleteOverride(id, deadline);
         } catch {
+          if (deadline?.aborted) throw outOfTime(`the retirement of ${name}`);
           throw new JanitorFailure(
             "metadata-override-failed",
             `could not retire the override for ${name}`,
@@ -764,15 +807,20 @@ export const reconcileModelMetadata = async (args: {
       continue;
     }
 
+    if (deadline?.aborted) throw outOfTime(`the apply for ${name}`);
     try {
-      await gateway.saveOverride({
-        provider: entry.provider,
-        model: entry.model,
-        mode: entry.mode,
-        is_custom: entry.is_custom,
-        pricing_patch: entry.pricing_patch,
-      });
+      await gateway.saveOverride(
+        {
+          provider: entry.provider,
+          model: entry.model,
+          mode: entry.mode,
+          is_custom: entry.is_custom,
+          pricing_patch: entry.pricing_patch,
+        },
+        deadline,
+      );
     } catch {
+      if (deadline?.aborted) throw outOfTime(`the apply for ${name}`);
       throw new JanitorFailure(
         "metadata-override-failed",
         `could not apply the committed metadata for ${name}`,
@@ -786,7 +834,7 @@ export const reconcileModelMetadata = async (args: {
     });
   }
 
-  await retireTargets(gateway, retired, result);
+  await retireTargets(gateway, retired, result, deadline);
   return result;
 };
 
@@ -806,6 +854,7 @@ const retireTargets = async (
   gateway: ModelMetadataGateway,
   retired: readonly RetiredTarget[],
   result: ModelMetadataResult,
+  deadline?: AbortSignal,
 ): Promise<void> => {
   if (retired.length === 0) return;
 
@@ -815,9 +864,11 @@ const retireTargets = async (
     model: string;
     mode: string;
   }>;
+  if (deadline?.aborted) throw outOfTime("the list of stored overrides");
   try {
-    stored = await gateway.listOverrides();
+    stored = await gateway.listOverrides(deadline);
   } catch {
+    if (deadline?.aborted) throw outOfTime("the list of stored overrides");
     throw new JanitorFailure(
       "metadata-unavailable",
       "could not list the datasheet overrides to retire a target",
@@ -831,12 +882,15 @@ const retireTargets = async (
       continue;
     }
     for (const row of matches) {
+      const targetName = `${target.provider}/${target.model}`;
+      if (deadline?.aborted) throw outOfTime(`the retirement of ${targetName}`);
       try {
-        await gateway.deleteOverride(row.id);
+        await gateway.deleteOverride(row.id, deadline);
       } catch {
+        if (deadline?.aborted) throw outOfTime(`the retirement of ${targetName}`);
         throw new JanitorFailure(
           "metadata-override-failed",
-          `could not retire the override for ${target.provider}/${target.model}`,
+          `could not retire the override for ${targetName}`,
         );
       }
     }

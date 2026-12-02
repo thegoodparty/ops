@@ -1165,7 +1165,8 @@ every five minutes, has the gateway's address over Cloud Map and the setup token
 and reads the model set from `/bifrost/config`; it now also reads
 `GET /api/models/details` for each served name and, when one has no context
 window and no price, forces one sync, re-reads, and reports the counts as
-`pricing.bareBefore` / `pricing.bareAfter` in the run summary
+`pricing.bareAfter` / `pricing.synced` plus `pricing.ids` and `pricing.sources`
+in the run summary
 (`bifrost/pricing-refresh-core.ts`). The pull is conditional on the bare check,
 not rare because of it: while a row is missing upstream the condition holds on
 every tick, so the gap forces a 5.1 MB datasheet pull every five minutes (up to

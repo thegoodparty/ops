@@ -98,7 +98,7 @@ restart remains, and "What this is not" says so.
 
 Established from the source at `transports/v2.3.2` (git tag
 `transports/v2.3.2`, commit `a05ea20`), not from the docs. Those are the tags
-and line numbers the table was read at; the image is now pinned at `v2.4.0`
+and line numbers the table was read at; the image is now pinned at `v2.7.0`
 (`deploy-workbench/bifrost-image.ts`), and the citations below have **not** been
 re-walked at it. What was re-checked at `v2.4.0` is that every route the
 reconciler calls still exists with the same shape (`PUT /api/config`,
