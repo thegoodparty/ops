@@ -17,7 +17,14 @@ import {
   withAssumer,
   withoutAssumer,
 } from "./sheriff/databricks";
-import { handleRevoke, handleSweep, readSubmittedValues } from "./sheriff/handler";
+import {
+  handleApprove,
+  handleBlockActions,
+  handleRevoke,
+  handleSweep,
+  handleViewSubmission,
+  readSubmittedValues,
+} from "./sheriff/handler";
 import {
   activePk,
   approverErrorMessage,
@@ -552,5 +559,274 @@ describe("handleRevoke for a Databricks grant", () => {
     );
     assert.ok(calls.includes("setGrantState:failed"));
     assert.ok(calls.includes(`release:databricks:pii_viewer:${PRINCIPAL}`));
+  });
+});
+
+/** A recording fake of the store functions the request and approve paths use. */
+const recordingStore = (opts: {
+  request?: RequestRecord | null;
+  active?: { requestId?: string; state?: string } | null;
+  claim?: boolean;
+} = {}) => {
+  const calls: unknown[][] = [];
+  const rec =
+    (name: string, result: unknown = undefined) =>
+    async (...args: unknown[]) => {
+      calls.push([name, ...args]);
+      return result;
+    };
+  const store = {
+    incrementRateCount: rec("incrementRateCount", 1),
+    putRequest: rec("putRequest"),
+    claimRequestPost: rec("claimRequestPost", true),
+    setRequestMessageRef: rec("setRequestMessageRef"),
+    getRequest: rec("getRequest", opts.request ?? null),
+    getActiveGrant: rec("getActiveGrant", opts.active ?? null),
+    beginActiveGrant: rec("beginActiveGrant", opts.claim ?? true),
+    releaseActiveGrant: rec("releaseActiveGrant"),
+    decideRequest: rec("decideRequest", true),
+    putGrant: rec("putGrant"),
+    setRequestState: rec("setRequestState", true),
+    setGrantState: rec("setGrantState", true),
+  };
+  return { store: store as never, calls, named: (n: string) => calls.filter((c) => c[0] === n) };
+};
+
+const fakeSlackClient = (email: string | undefined) => {
+  const ephemerals: unknown[] = [];
+  const posts: unknown[] = [];
+  return {
+    ephemerals,
+    posts,
+    slack: {
+      users: { info: async () => ({ user: { profile: { email } } }) },
+      chat: {
+        postEphemeral: async (m: unknown) => ephemerals.push(m),
+        postMessage: async (m: unknown) => {
+          posts.push(m);
+          return { ts: "1.1" };
+        },
+        update: async () => ({}),
+      },
+    } as never,
+  };
+};
+
+const submission = (role: string) => ({
+  type: "view_submission",
+  user: { id: "UREQ" },
+  view: {
+    state: {
+      values: {
+        role_block: { role: { selected_option: { value: role } } },
+        duration_block: { duration: { selected_option: { value: "PT1H" } } },
+        reason_block: { reason: { value: "debugging a user record" } },
+        ticket_block: { ticket: { value: "https://app.clickup.com/t/1" } },
+      },
+    },
+  },
+});
+
+const identity = (engineer: boolean) => ({
+  assumeGrantRole: (async () => ({})) as never,
+  lookupIdentityStoreUserId: (async () => "isid-ana") as never,
+  isEngineersMember: (async () => engineer) as never,
+});
+
+const databricksUser = (principal: string | null) => ({
+  loadDatabricksClient: (async () => ({})) as never,
+  findDatabricksPrincipal: (async () => principal) as never,
+});
+
+describe("handleViewSubmission for a Databricks role", () => {
+  it("records the role and both principals, then hands the post to the async path", async () => {
+    const { store, named } = recordingStore();
+    const invoked: unknown[] = [];
+    const { slack } = fakeSlackClient("ana@goodparty.org");
+    const response = await handleViewSubmission(submission("databricks:pii_viewer"), slack, {
+      store,
+      ...identity(true),
+      ...databricksUser(PRINCIPAL),
+      invokeSelf: async (payload) => {
+        invoked.push(payload);
+      },
+    });
+    assert.deepEqual(JSON.parse(response.body), { response_action: "clear" });
+    const [[, request]] = named("putRequest") as [string, RequestRecord][];
+    assert.equal(request.role, "databricks:pii_viewer");
+    assert.equal(request.requesterPrincipal, PRINCIPAL);
+    assert.equal(request.requesterIdentityStoreId, "isid-ana");
+    assert.equal(principalOf(request), PRINCIPAL);
+    assert.equal((invoked[0] as { action: string }).action, "post-request");
+  });
+
+  it("refuses a requester outside Engineers before asking Databricks", async () => {
+    const { store, named } = recordingStore();
+    let askedDatabricks = false;
+    const response = await handleViewSubmission(
+      submission("databricks:transformer"),
+      fakeSlackClient("ana@goodparty.org").slack,
+      {
+        store,
+        ...identity(false),
+        loadDatabricksClient: (async () => {
+          askedDatabricks = true;
+          return {};
+        }) as never,
+      },
+    );
+    assert.match(response.body, /Engineers group/);
+    assert.equal(askedDatabricks, false);
+    assert.equal(named("putRequest").length, 0);
+  });
+
+  it("says Databricks is not set up when the credentials are missing", async () => {
+    const { store, named } = recordingStore();
+    const response = await handleViewSubmission(
+      submission("databricks:admin"),
+      fakeSlackClient("ana@goodparty.org").slack,
+      { store, ...identity(true), loadDatabricksClient: (async () => null) as never },
+    );
+    assert.match(response.body, /not set up yet/);
+    assert.equal(named("putRequest").length, 0);
+  });
+
+  it("refuses an engineer with no Databricks user", async () => {
+    const { store, named } = recordingStore();
+    const response = await handleViewSubmission(
+      submission("databricks:pii_viewer"),
+      fakeSlackClient("ana@goodparty.org").slack,
+      { store, ...identity(true), ...databricksUser(null) },
+    );
+    assert.match(response.body, /No Databricks user matches ana@goodparty\.org/);
+    assert.equal(named("putRequest").length, 0);
+  });
+});
+
+describe("handleBlockActions for a Databricks request", () => {
+  const click = {
+    type: "block_actions",
+    actions: [{ action_id: "breakglass_approve", value: "req-db" }],
+    user: { id: "UAPP" },
+    channel: { id: "C1" },
+    message: { ts: "1.1" },
+  };
+
+  it("checks the clicker against Approvers in Identity Center", async () => {
+    const { store } = recordingStore({ request: dbRequest() });
+    const invoked: unknown[] = [];
+    let looked = "";
+    await handleBlockActions(click, fakeSlackClient("bo@goodparty.org").slack, {
+      store,
+      assumeGrantRole: (async () => ({})) as never,
+      lookupApprover: (async (_c: unknown, email: string) => {
+        looked = email;
+        return { status: "member", identityStoreUserId: "isid-bo" };
+      }) as never,
+      invokeSelf: async (payload) => {
+        invoked.push(payload);
+      },
+    });
+    assert.equal(looked, "bo@goodparty.org");
+    assert.equal((invoked[0] as { action: string; decision: string }).decision, "approved");
+  });
+
+  it("refuses a clicker outside Approvers and decides nothing", async () => {
+    const { store } = recordingStore({ request: dbRequest() });
+    const invoked: unknown[] = [];
+    const { slack, ephemerals } = fakeSlackClient("bo@goodparty.org");
+    await handleBlockActions(click, slack, {
+      store,
+      assumeGrantRole: (async () => ({})) as never,
+      lookupApprover: (async () => ({ status: "not-member", identityStoreUserId: "isid-bo" })) as never,
+      invokeSelf: async (payload) => {
+        invoked.push(payload);
+      },
+    });
+    assert.equal(invoked.length, 0);
+    assert.match(JSON.stringify(ephemerals), /Approvers group/);
+  });
+});
+
+describe("handleApprove for a Databricks request", () => {
+  const args = {
+    request: dbRequest(),
+    requestId: "req-db",
+    approverSlackId: "UAPP",
+    channel: "C1",
+    messageTs: "1.1",
+  };
+
+  it("claims the lock for this person and role, grants Assume and schedules expiry", async () => {
+    const { store, named } = recordingStore();
+    const grantCalls: string[] = [];
+    const scheduled: GrantRecord[] = [];
+    const audits = await captureAudit(() =>
+      handleApprove(args, fakeSlackClient(undefined).slack, {
+        store,
+        accessAdapterFor: async (role) => {
+          assert.equal(role.id, "databricks:pii_viewer");
+          return fakeAdapter(PII_VIEWER, [], grantCalls);
+        },
+        createExpirySchedule: (async (grant: GrantRecord) => {
+          scheduled.push(grant);
+          return "s";
+        }) as never,
+      }),
+    );
+    assert.deepEqual(named("beginActiveGrant")[0].slice(1), [PRINCIPAL, "req-db", "databricks:pii_viewer"]);
+    assert.deepEqual(grantCalls, [`grant:${PRINCIPAL}`]);
+    const [[, grant]] = named("putGrant") as [string, GrantRecord][];
+    assert.equal(grant.role, "databricks:pii_viewer");
+    assert.equal(grant.requesterPrincipal, PRINCIPAL);
+    assert.equal(grant.groupId, "pii_viewer");
+    assert.equal(scheduled[0].membershipId, PRINCIPAL);
+    assert.deepEqual(
+      audits.map((a) => [a.audit, a.role]),
+      [
+        ["request.approved", "databricks:pii_viewer"],
+        ["grant.created", "databricks:pii_viewer"],
+      ],
+    );
+    assert.equal(named("releaseActiveGrant").length, 0);
+  });
+
+  it("fails closed and releases this role's lock when the grant fails", async () => {
+    const { store, named } = recordingStore();
+    const audits = await captureAudit(() =>
+      handleApprove(args, fakeSlackClient(undefined).slack, {
+        store,
+        accessAdapterFor: async () => ({
+          ...fakeAdapter(),
+          grant: async () => {
+            throw new Error("403 from Databricks");
+          },
+        }),
+      }),
+    );
+    assert.deepEqual(
+      named("setGrantState").map((c) => (c[1] as { state: string }).state),
+      ["failed"],
+    );
+    assert.deepEqual(named("releaseActiveGrant")[0].slice(1), [PRINCIPAL, "databricks:pii_viewer"]);
+    assert.ok(audits.some((a) => a.audit === "grant.failed" && a.role === "databricks:pii_viewer"));
+  });
+
+  it("does not grant while another grant of the same role is active", async () => {
+    const { store, named } = recordingStore({ active: { state: "active", requestId: "other" } });
+    let granted = false;
+    await handleApprove(args, fakeSlackClient(undefined).slack, {
+      store,
+      accessAdapterFor: async () => ({
+        ...fakeAdapter(),
+        grant: async (p) => {
+          granted = true;
+          return p;
+        },
+      }),
+    });
+    assert.equal(granted, false);
+    assert.deepEqual(named("getActiveGrant")[0].slice(1), [PRINCIPAL, "databricks:pii_viewer"]);
+    assert.equal(named("beginActiveGrant").length, 0);
   });
 });

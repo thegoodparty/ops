@@ -300,13 +300,15 @@ const postApprovalMessage = async (
   slack: WebClient,
   request: RequestRecord,
   channel: string,
+  deps?: Partial<HandlerDeps>,
 ): Promise<void> => {
+  const d = resolveDeps(deps);
   const post = await slack.chat.postMessage({
     channel,
     text: `Break-glass request from <@${request.requesterSlackId}> (${request.durationValue})`,
     blocks: buildApprovalBlocks(request) as unknown as MessageBlocks,
   });
-  if (post.ts) await setRequestMessageRef(request.id, channel, post.ts);
+  if (post.ts) await d.store.setRequestMessageRef(request.id, channel, post.ts);
 };
 
 type RequesterResolution =
@@ -329,15 +331,17 @@ type RequesterResolution =
  */
 const resolveAwsRequester = async (
   slackEmail: string | undefined,
+  deps?: Partial<HandlerDeps>,
 ): Promise<RequesterResolution> => {
+  const d = resolveDeps(deps);
   let identityStoreUserId: string | undefined;
   let engineersMember: boolean | undefined;
   if (slackEmail) {
-    const client = await assumeGrantRole();
+    const client = await d.assumeGrantRole();
     identityStoreUserId =
-      (await lookupIdentityStoreUserId(client, slackEmail)) ?? undefined;
+      (await d.lookupIdentityStoreUserId(client, slackEmail)) ?? undefined;
     if (identityStoreUserId) {
-      engineersMember = await isEngineersMember(client, identityStoreUserId);
+      engineersMember = await d.isEngineersMember(client, identityStoreUserId);
     }
   }
   const eligibility = evaluateEligibility({
@@ -364,10 +368,12 @@ const resolveAwsRequester = async (
  */
 const resolveDatabricksRequester = async (
   slackEmail: string | undefined,
+  deps?: Partial<HandlerDeps>,
 ): Promise<RequesterResolution> => {
-  const aws = await resolveAwsRequester(slackEmail);
+  const d = resolveDeps(deps);
+  const aws = await resolveAwsRequester(slackEmail, d);
   if (!aws.ok) return aws;
-  const client = await loadDatabricksClient();
+  const client = await d.loadDatabricksClient();
   if (!client) {
     return {
       ok: false,
@@ -375,7 +381,7 @@ const resolveDatabricksRequester = async (
         "Databricks roles are not set up yet: the sheriff-databricks credentials are missing from the sheriff secret.",
     };
   }
-  const principal = await findDatabricksPrincipal(client, aws.email);
+  const principal = await d.findDatabricksPrincipal(client, aws.email);
   if (!principal) {
     return {
       ok: false,
@@ -403,10 +409,44 @@ export const accessAdapterFor = async (
   return databricksAccessAdapter(client, role);
 };
 
-const handleViewSubmission = async (
+/**
+ * The request, approval and grant paths' collaborators, injectable so the
+ * tests can drive a Databricks submission and approval without AWS, Slack or
+ * Databricks. Production passes nothing and gets the real ones.
+ */
+export type HandlerDeps = {
+  store: typeof defaultStore;
+  assumeGrantRole: typeof assumeGrantRole;
+  lookupIdentityStoreUserId: typeof lookupIdentityStoreUserId;
+  isEngineersMember: typeof isEngineersMember;
+  lookupApprover: typeof lookupApprover;
+  loadDatabricksClient: typeof loadDatabricksClient;
+  findDatabricksPrincipal: typeof findDatabricksPrincipal;
+  accessAdapterFor: (role: RoleConfig) => Promise<AccessAdapter>;
+  invokeSelf: (payload: AsyncEvent) => Promise<void>;
+  createExpirySchedule: typeof createExpirySchedule;
+};
+
+const resolveDeps = (deps?: Partial<HandlerDeps>): HandlerDeps => ({
+  store: defaultStore,
+  assumeGrantRole,
+  lookupIdentityStoreUserId,
+  isEngineersMember,
+  lookupApprover,
+  loadDatabricksClient,
+  findDatabricksPrincipal,
+  accessAdapterFor,
+  invokeSelf,
+  createExpirySchedule,
+  ...deps,
+});
+
+export const handleViewSubmission = async (
   payload: Record<string, unknown>,
   slack: WebClient,
+  deps?: Partial<HandlerDeps>,
 ): Promise<LambdaResponse> => {
+  const d = resolveDeps(deps);
   const user = asRecord(payload.user);
   const requesterSlackId = stringField(user, "id");
   if (!requesterSlackId) {
@@ -436,13 +476,13 @@ const handleViewSubmission = async (
 
   const resolved =
     role.system === "databricks"
-      ? await resolveDatabricksRequester(slackEmail)
-      : await resolveAwsRequester(slackEmail);
+      ? await resolveDatabricksRequester(slackEmail, d)
+      : await resolveAwsRequester(slackEmail, d);
   if (!resolved.ok) return submissionError(resolved.message);
   const eligibility = resolved;
 
   const today = utcDate();
-  const count = await incrementRateCount(
+  const count = await d.store.incrementRateCount(
     requesterSlackId,
     today,
     RATE_TTL_SECONDS,
@@ -477,10 +517,10 @@ const handleViewSubmission = async (
   // without a record behind it. The post itself is the slow Slack call, so it
   // moves to an async invocation; a failed invocation falls back to posting
   // inline rather than losing the request.
-  await putRequest(request);
+  await d.store.putRequest(request);
   const channel = process.env.APPROVAL_CHANNEL ?? DEFAULT_APPROVAL_CHANNEL;
   try {
-    await invokeSelf({
+    await d.invokeSelf({
       action: "post-request",
       requestId: request.id,
       channel,
@@ -490,8 +530,8 @@ const handleViewSubmission = async (
     // Claim the post first: if the invoke actually succeeded and only its
     // response was lost, the async path has the claim and this does not double
     // post.
-    const claimed = await claimRequestPost(request.id);
-    if (claimed) await postApprovalMessage(slack, request, channel);
+    const claimed = await d.store.claimRequestPost(request.id);
+    if (claimed) await postApprovalMessage(slack, request, channel, d);
   }
 
   audit("request.created", {
@@ -584,7 +624,7 @@ const updateDecidedMessage = async (
  * the lock is already held by *this* request, the retry is silent rather than
  * posting a confusing "already active" message.
  */
-const handleApprove = async (
+export const handleApprove = async (
   args: {
     request: RequestRecord;
     requestId: string;
@@ -593,7 +633,9 @@ const handleApprove = async (
     messageTs: string | undefined;
   },
   slack: WebClient,
+  deps?: Partial<HandlerDeps>,
 ): Promise<LambdaResponse> => {
+  const d = resolveDeps(deps);
   const { request, requestId, approverSlackId, channel, messageTs } = args;
   const ephemeral = (text: string) =>
     slack.chat.postEphemeral({ channel, user: approverSlackId, text });
@@ -602,7 +644,7 @@ const handleApprove = async (
   // concurrent approvals both pass; this is a conditional write, so it cannot.
   const role = roleConfigOf(request);
   const principal = principalOf(request);
-  const active = await getActiveGrant(principal, role.id);
+  const active = await d.store.getActiveGrant(principal, role.id);
   const lock = activeGrantDecision({ active, requestId });
   if (lock === "own-retry") return OK;
   if (lock === "other-active") {
@@ -611,9 +653,9 @@ const handleApprove = async (
     );
     return OK;
   }
-  const claimed = await beginActiveGrant(principal, requestId, role.id);
+  const claimed = await d.store.beginActiveGrant(principal, requestId, role.id);
   if (!claimed) {
-    const after = await getActiveGrant(principal, role.id);
+    const after = await d.store.getActiveGrant(principal, role.id);
     if (after?.requestId === requestId) return OK;
     await ephemeral(
       "A grant for this user and role is already active. Revoke it or wait for it to expire before approving another request.",
@@ -624,7 +666,7 @@ const handleApprove = async (
   const decidedAt = new Date().toISOString();
   let decided: boolean;
   try {
-    decided = await decideRequest({
+    decided = await d.store.decideRequest({
       id: requestId,
       decision: "approved",
       approverSlackId,
@@ -633,11 +675,11 @@ const handleApprove = async (
   } catch (err) {
     // The lock was claimed but the request write did not land: release it, or
     // the requester is blocked by a grant that never started.
-    await releaseActiveGrant(principal, role.id);
+    await d.store.releaseActiveGrant(principal, role.id);
     throw err;
   }
   if (!decided) {
-    await releaseActiveGrant(principal, role.id);
+    await d.store.releaseActiveGrant(principal, role.id);
     await ephemeral("That request was already decided.");
     return OK;
   }
@@ -680,7 +722,7 @@ const handleApprove = async (
     ttl: Math.floor(Date.now() / 1000) + REQUEST_TTL_SECONDS,
   };
   try {
-    await putGrant(grant);
+    await d.store.putGrant(grant);
   } catch (err) {
     if (err instanceof ConditionalCheckFailedException) {
       // The record already exists: a retry whose earlier response was lost.
@@ -691,9 +733,9 @@ const handleApprove = async (
       // request stranded in `granting` with no grant record would be stuck),
       // then release the lock in `finally`.
       try {
-        await setRequestState(requestId, "requested", "granting");
+        await d.store.setRequestState(requestId, "requested", "granting");
       } finally {
-        await releaseActiveGrant(principal, role.id);
+        await d.store.releaseActiveGrant(principal, role.id);
       }
       throw err;
     }
@@ -701,7 +743,7 @@ const handleApprove = async (
 
   let membershipId: string;
   try {
-    const adapter = await accessAdapterFor(role);
+    const adapter = await d.accessAdapterFor(role);
     membershipId = await adapter.grant(principal);
   } catch (err) {
     console.error("break-glass grant failed", err);
@@ -709,14 +751,14 @@ const handleApprove = async (
     // Release in `finally`: a terminal grant must not leave the at-most-one
     // lock stuck if a state write fails after the grant is failed.
     try {
-      await setGrantState({
+      await d.store.setGrantState({
         requestId,
         state: "failed",
         fromState: "granting",
       });
-      await setRequestState(requestId, "failed", "granting");
+      await d.store.setRequestState(requestId, "failed", "granting");
     } finally {
-      await releaseActiveGrant(principal, role.id);
+      await d.store.releaseActiveGrant(principal, role.id);
     }
     await updateDecidedMessage(slack, {
       channel,
@@ -756,13 +798,13 @@ const handleApprove = async (
     state: "granted",
     membershipId,
   };
-  await setGrantState({
+  await d.store.setGrantState({
     requestId,
     state: "granted",
     membershipId,
     fromState: "granting",
   });
-  await setRequestState(requestId, "granted", "granting");
+  await d.store.setRequestState(requestId, "granted", "granting");
   await updateDecidedMessage(slack, {
     channel,
     messageTs,
@@ -804,7 +846,7 @@ const handleApprove = async (
   // time-boxed, and the sweeper is the backstop. The sweeper's recovery path
   // recreates a missing schedule, so this is a degradation, not a loss.
   try {
-    await createExpirySchedule(grantedGrant);
+    await d.createExpirySchedule(grantedGrant);
   } catch (err) {
     console.error("failed to create the break-glass expiry schedule", err);
   }
@@ -812,10 +854,12 @@ const handleApprove = async (
   return OK;
 };
 
-const handleBlockActions = async (
+export const handleBlockActions = async (
   payload: Record<string, unknown>,
   slack: WebClient,
+  deps?: Partial<HandlerDeps>,
 ): Promise<LambdaResponse> => {
+  const d = resolveDeps(deps);
   const action = asRecord((payload.actions as unknown[] | undefined)?.[0]);
   const actionId = stringField(action, "action_id");
   const requestId = stringField(action, "value");
@@ -828,7 +872,7 @@ const handleBlockActions = async (
   const ephemeral = (text: string) =>
     slack.chat.postEphemeral({ channel, user: clickerSlackId, text });
 
-  const request = await getRequest(requestId);
+  const request = await d.store.getRequest(requestId);
   if (!request) {
     await ephemeral("That break-glass request no longer exists.");
     return OK;
@@ -853,8 +897,8 @@ const handleBlockActions = async (
   if (slackEmail) {
     try {
       // Every role, Databricks included, is approved by `Approvers`.
-      const client = await assumeGrantRole();
-      lookup = await lookupApprover(client, slackEmail);
+      const client = await d.assumeGrantRole();
+      lookup = await d.lookupApprover(client, slackEmail);
     } catch (err) {
       // AssumeRole failed, so Identity Store was never consulted. `lookup`
       // stays null and the gate below refuses the decision.
@@ -896,7 +940,7 @@ const handleBlockActions = async (
   // Ack Slack now and do the grant in a fresh invocation. The sync checks
   // above are fast; the AssumeRole, membership call and posts are not.
   try {
-    await invokeSelf({
+    await d.invokeSelf({
       action: "decide",
       requestId,
       decision,
