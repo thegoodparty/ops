@@ -179,3 +179,23 @@ test("a provider failure comes back as a value, not a rejection", async () => {
   assert.equal(result.ok, false);
   assert.match((result as { error: string }).error, /provider said no/);
 });
+
+test("every model call asks Anthropic for a prompt cache breakpoint", async () => {
+  // Anthropic caches nothing unless a request asks, and the AI SDK asks for
+  // nothing by default. Without the breakpoint each tool step re-sends the whole
+  // conversation at the full input rate, which is how a 40-file PR spent $10
+  // before the reviewer answered. Pinned at the call the provider receives, not
+  // at our own config, because that is where a dropped option shows.
+  const root = checkout();
+  const model = new MockLanguageModelV3({
+    doGenerate: async () => textStep("done") as never,
+  });
+
+  await runChild(spec(root), { provider: () => model });
+
+  const call = model.doGenerateCalls[0] as { providerOptions?: Record<string, unknown> };
+  assert.deepEqual(
+    (call.providerOptions as { anthropic?: unknown } | undefined)?.anthropic,
+    { cacheControl: { type: "ephemeral" } },
+  );
+});
