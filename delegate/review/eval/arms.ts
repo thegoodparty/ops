@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { computeGate, ensureInMirror, readBundleFile, readManifest, scoreDir, selectCases } from "./expect";
+import { computeGate, ensureInMirror, mirrorShas, readManifest, scoreDir, selectCases } from "./expect";
 import type { CaseReport, Gate } from "./expect";
 import type { Result } from "./replay";
 
@@ -81,12 +81,7 @@ const main = async () => {
   if (flags.mode !== "score") {
     // Every sha a checkout needs is fetched once, here, so arms running side
     // by side only ever read the mirror.
-    const byRepo = new Map<string, string[]>();
-    for (const c of cases) {
-      const b = readBundleFile(manifestPath, c.bundle);
-      byRepo.set(b.repo, [...(byRepo.get(b.repo) ?? []), c.source === "simulated" ? b.baseSha : b.headSha]);
-    }
-    for (const [repo, shas] of byRepo) ensureInMirror(mirrorDir, repo, shas);
+    for (const [repo, shas] of mirrorShas(cases, manifestPath)) ensureInMirror(mirrorDir, repo, shas);
 
     const runArm = (arm: (typeof arms)[number], only = flags.case) =>
       new Promise<void>((done) => {
