@@ -52,14 +52,32 @@ describe("githubActionsDelegateEval", () => {
       Array.isArray(s.Action) ? s.Action : [s.Action],
     ).filter((a): a is string => typeof a === "string");
 
-  const resources = () =>
-    githubActionsDelegateEval.Statement.flatMap((s) =>
-      Array.isArray(s.Resource) ? s.Resource : [s.Resource as string],
-    ).filter((r): r is string => typeof r === "string");
+  const s3Statements = () =>
+    githubActionsDelegateEval.Statement.filter((s) => s.Sid !== "AssumeDelegateBedrockEval");
+  const s3Actions = () =>
+    s3Statements()
+      .flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]))
+      .filter((a): a is string => typeof a === "string");
 
-  it("allows only S3 read and list actions", () => {
+  it("gains exactly one sts:AssumeRole, on the delegate-bedrock-eval role", () => {
+    const extra = githubActionsDelegateEval.Statement.filter(
+      (s) => s.Sid === "AssumeDelegateBedrockEval",
+    );
+    assert.deepEqual(extra, [
+      {
+        Sid: "AssumeDelegateBedrockEval",
+        Effect: "Allow",
+        Action: "sts:AssumeRole",
+        Resource: "arn:aws:iam::394495727159:role/delegate-bedrock-eval",
+      },
+    ]);
+    assert.equal(githubActionsDelegateEval.Statement.length, 3);
+    assert.equal(actions().some((a) => a.startsWith("bedrock:")), false);
+  });
+
+  it("allows only S3 read and list actions, besides the assume", () => {
     const allowed = new Set(["s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket"]);
-    for (const action of actions()) {
+    for (const action of s3Actions()) {
       assert.ok(allowed.has(action), `unexpected action: ${action}`);
     }
   });
@@ -77,7 +95,7 @@ describe("githubActionsDelegateEval", () => {
 
   it("grants no write action, so every job that can assume it is read-only", () => {
     assert.deepEqual(
-      actions().filter((a) => /Put|Delete|Replicate|Restore|Abort/.test(a)),
+      s3Actions().filter((a) => /Put|Delete|Replicate|Restore|Abort/.test(a)),
       [],
     );
   });
@@ -94,13 +112,15 @@ describe("githubActionsDelegateEval", () => {
   });
 
   it("grants no IAM, no EC2, no Secrets, and no other AWS service", () => {
-    for (const action of actions()) {
+    for (const action of s3Actions()) {
       assert.match(action, /^s3:/, `unexpected service in action: ${action}`);
     }
   });
 
-  it("touches no resources outside the delegate-reviews bucket", () => {
-    for (const resource of resources()) {
+  it("touches no resources outside the delegate-reviews bucket, besides the assume", () => {
+    for (const resource of s3Statements().flatMap((s) =>
+      Array.isArray(s.Resource) ? s.Resource : [s.Resource as string],
+    )) {
       assert.ok(
         resource.includes("delegate-reviews"),
         `resource outside delegate-reviews: ${resource}`,

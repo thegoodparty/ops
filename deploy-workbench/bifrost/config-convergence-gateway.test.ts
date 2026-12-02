@@ -157,10 +157,111 @@ describe("the config gateway over real HTTP", () => {
     });
   });
 
-  it("converges end to end against a real server: one GET, one PUT, no fragment", async () => {
+  it("forces a pricing sync with a POST and the setup token", async () => {
+    reset([{ status: 200, body: { status: "success", message: "pricing synced successfully" } }]);
+    await gateway().forcePricingSync();
+
+    assert.equal(
+      requests[0].method,
+      "POST",
+      "`POST /api/pricing/force-sync` at the pinned tag; a GET is a 404 on the route",
+    );
+    assert.equal(requests[0].url, "/api/pricing/force-sync");
+    assert.equal(requests[0].headers["x-bifrost-setup-token"], "the-setup-token");
+    assert.equal(requests[0].body, "", "the endpoint takes no input");
+  });
+
+  it("turns a refused force-sync into a status-only failure", async () => {
+    // The body is never read: it can carry the datasheet URL or an upstream
+    // error, and neither belongs in a lambda log line.
+    reset([
+      {
+        status: 500,
+        body: { error: "failed to force pricing sync: UNIQUE constraint on pricing" },
+      },
+    ]);
+    await assert.rejects(gateway().forcePricingSync(), (error: unknown) => {
+      assert.ok(error instanceof GatewayFailure);
+      assert.equal(error.status, 500);
+      assert.ok(!error.message.includes("UNIQUE"));
+      return true;
+    });
+  });
+
+  /**
+   * `listModelDetails` is the only code that turns `GET /api/models/details`
+   * into rows, and the freshness half decides "bare" from what it returns. A
+   * wrong wrapper key or a dropped query parameter would make every served model
+   * read as bare, force a sync on every tick, and fail the run — while every
+   * test that fakes the adapter still passed. So it is exercised here, over real
+   * transport.
+   */
+  it("reads model details with the provider, the model id and the setup token", async () => {
+    reset([
+      {
+        status: 200,
+        body: {
+          models: [
+            {
+              name: "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
+              provider: "fireworks",
+              context_length: 1_048_576,
+              input_cost_per_token: 0.00000045,
+            },
+            { name: "worker-default", provider: "fireworks" },
+          ],
+          total: 2,
+        },
+      },
+    ]);
+
+    const rows = await gateway().listModelDetails(
+      "fireworks",
+      "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
+    );
+
+    assert.equal(requests[0].method, "GET");
+    const url = new URL(requests[0].url ?? "", "http://x");
+    assert.equal(url.pathname, "/api/models/details");
+    assert.equal(url.searchParams.get("provider"), "fireworks");
+    assert.equal(
+      url.searchParams.get("query"),
+      "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
+      "an id with slashes must survive as one parameter value",
+    );
+    assert.equal(url.searchParams.get("limit"), "20");
+    assert.equal(requests[0].headers["x-bifrost-setup-token"], "the-setup-token");
+    // The `models` wrapper is unwrapped and every row is returned as it came:
+    // picking the exact match is the caller's job, because the route's query is
+    // a fuzzy search.
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].name, "accounts/fireworks/models/deepseek-v4p1-flash-1017-us");
+    assert.equal(rows[1].name, "worker-default");
+  });
+
+  it("answers an empty list when the details body carries no models", async () => {
+    reset([{ status: 200, body: { total: 0 } }]);
+    assert.deepEqual(await gateway().listModelDetails("bedrock", "nothing"), []);
+  });
+
+  it("turns a refused details read into a status-only failure", async () => {
+    reset([{ status: 500, body: { error: "model catalog not available" } }]);
+    await assert.rejects(
+      gateway().listModelDetails("bedrock", "global.amazon.ergo-1.0"),
+      (error: unknown) => {
+        assert.ok(error instanceof GatewayFailure);
+        assert.equal(error.status, 500);
+        assert.ok(!error.message.includes("catalog"));
+        return true;
+      },
+    );
+  });
+
+  it("converges end to end against a real server: one GET, one PUT, one sync, no fragment", async () => {
     // The whole loop over real transport, which is the only place the request
     // shapes and the diff meet. The stored config has a field the file does not
-    // name; the body has to carry it back.
+    // name; the body has to carry it back, and the run ends with the one write
+    // that is not a diff.
     reset([
       {
         status: 200,
@@ -170,6 +271,7 @@ describe("the config gateway over real HTTP", () => {
         },
       },
       { status: 200, body: {} },
+      { status: 200, body: { status: "success" } },
     ]);
 
     const result = await convergeConfig({
@@ -180,7 +282,12 @@ describe("the config gateway over real HTTP", () => {
     });
 
     assert.equal(result.changed, 1);
-    assert.equal(requests.length, 2);
+    assert.deepEqual(result.pricingSync, { outcome: "synced" });
+    assert.equal(requests.length, 3);
+    assert.deepEqual(
+      requests.map((entry) => `${entry.method} ${entry.url}`),
+      ["GET /api/config", "PUT /api/config", "POST /api/pricing/force-sync"],
+    );
     const body = JSON.parse(requests[1].body);
     assert.deepEqual(body.client_config, {
       enable_logging: true,

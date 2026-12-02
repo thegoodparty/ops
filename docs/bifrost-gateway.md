@@ -1099,6 +1099,133 @@ supported pattern is `env.` references injected by the platform, which is what
 this plan uses. Do not plan around `vault.*` references unless Enterprise is
 on the table.
 
+### Model metadata and pricing freshness
+
+`/v1/models` is what a coding harness reads to learn a model's context window and
+its price, and both come from Bifrost's pricing datasheet
+(`https://getbifrost.ai/datasheet`, `DefaultURL`) through the model catalog. A
+model the datasheet has no row for is not refused: it is listed **bare**, with no
+`context_length` and no `pricing` block, and the harness falls back to its own
+defaults. `gp-pi` showed a 128K window and $1M/$0, and every request on that model
+logged at $0.
+
+That happened on 2026-12-01 to `global.amazon.ergo-1.0`, which `#600` had just
+added to the workbench model set: `deploy-workbench` went green at 19:14Z, the
+gateway's next datasheet sync was up to 24 hours away, and the datasheet had the
+`bedrock/global.amazon.ergo-1.0` row the whole time. The cause was not the row
+and not the config — it was when the catalog is read.
+
+**The freshness ladder, four rungs, newest last in order of latency:**
+
+| When | What reads the datasheet | Bound |
+|---|---|---|
+| Task start | `framework/modelcatalog` startup sync, from the injected `config.json` | at boot |
+| Every `deploy-workbench` apply | the reconciler's `POST /api/pricing/force-sync`, in the same invoke as config convergence | one deploy |
+| Every 5-minute janitor tick, **when a served model is bare** | the same endpoint, after a bare-row check | one tick |
+| Otherwise | the gateway's own sync worker | `framework.pricing.pricing_sync_interval`, 3600s |
+
+The last rung is the ceiling, not a choice. `MinimumPricingSyncIntervalSec`
+(3600) refuses anything smaller on `PUT /api/config`
+(`handlers/config.go`, "pricing sync interval must be greater than 0" plus the
+framework resolver's clamp), and the worker's own tick is an hour regardless:
+"the actual frequency = max(syncWorkerTickerPeriod, SyncInterval)". So
+sub-hour freshness cannot come from configuration, which is why the third rung
+exists at all.
+
+**Rung 2 is what `config.json` cannot do on its own.** The database row wins over
+the file — `ResolveFrameworkPricingConfig`, "DB > config.json > built-in
+defaults" — so `framework.pricing.pricing_sync_interval: 3600` in the file is a
+silent no-op on a store that already has a row, and a plain redeploy would not
+have shortened anything. The reconciler therefore converges it through
+`PUT /api/config` with `framework_config`, merged onto `GET /api/config`'s own
+view (`bifrost/config-convergence-core.ts`), and the deploy's forced sync follows
+in the same run.
+
+**Rung 3 is the one a deploy cannot substitute for.** Row 2 covers a model *this
+repository* adds. It cannot cover a row upstream publishes for a model already in
+the set, which is the direction the incident ran in. The janitor already runs
+every five minutes, has the gateway's address over Cloud Map and the setup token,
+and reads the model set from `/bifrost/config`; it now also reads
+`GET /api/models/details` for each served name and, when one has no context
+window and no price, forces one sync, re-reads, and reports the counts as
+`pricing.bareBefore` / `pricing.bareAfter` in the run summary
+(`bifrost/pricing-refresh-core.ts`). The pull is conditional on the bare check,
+not rare because of it: while a row is missing upstream the condition holds on
+every tick, so the gap forces a 5.1 MB datasheet pull every five minutes (up to
+288 a day, some 1.5 GB of egress, measured 2026-12-01). That state is bounded by
+the thirty-minute `bifrost-vk-janitor-pricing-bare` alarm rather than by
+`Errors`, and it is accepted because the alternative is the gateway's own hourly
+sync worker, which is up to a day of $0 requests.
+
+Names that inherit their metadata are one group. `config.json` serves three
+Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two
+role aliases `worker-default` and `coordinator-default` — and only the
+catalog-named one has a datasheet row; the other two are bare by design and
+`gp-pi` copies the window and price across from the sibling sharing their alias
+target ([`bifrost-fireworks-model-metadata.md`](./bifrost-fireworks-model-metadata.md),
+decision 9 of [`bifrost-model-aliases.md`](./bifrost-model-aliases.md)). So the
+check groups ids by the row they are expected to inherit (an alias's
+`model_name`, which is also what `resolvePricing` uses for cost) and calls a group
+bare only when no member carries metadata. A check that required every listed
+name to be enriched would fail every tick for a state the deployment intends.
+
+**What fails, and what only reports.** A refused force-sync on the deploy path
+fails the invocation (`pricing-sync-failed`): the deploy has just said this
+configuration is live, and a stale datasheet is wrong cost attribution. On the
+tick, a refused sync is reported (`synced: 0`) and the re-read decides, because a
+datasheet without the row yet is upstream lag rather than our breakage. A bare row
+that **survives** its sync is **also** reported, not thrown: the run converges and
+logs `bifrost-pricing-refresh` with `bareAfter` and the affected ids, plus a
+`bifrost-pricing-bare` marker line that a metric filter counts. The marker is a
+bare phrase so the filter tokenises the line the runtime wrote, prefix and all.
+The metric drives its own alarm (`bifrost-vk-janitor-pricing-bare`, thirty minutes
+of the same gap, decision 20 of
+[`bifrost-reconciler.md`](./bifrost-reconciler.md)). Throwing it was the earlier
+behaviour and it was wrong: a permanent gap in upstream's table would hold the
+reconciler's single `Errors` alarm in ALARM, and a real governance failure behind
+it would notify nobody.
+
+**Residual risk, and the parts only an engineer can check.**
+
+- **Upstream can drop or rename a row for a model that is already deployed.** No
+  deploy would notice; the tick would, within five minutes, and it pages on its
+  own alarm after half an hour, naming the model. The fix is on their side, a
+  `datasheet_overrides` entry (or, at the next release, the committed metadata
+  file), or removing the model from the set — in that order of preference.
+- **The fetch carries no cache-buster.** `SyncFromURL` GETs the configured URL
+  as-is, so a stale CDN edge can answer with the old body. The 2026-12-01
+  investigation needed `?<something>` on the datasheet URL to see the Ergo row
+  at all. `force-sync` cannot tell that apart from a row that does not exist yet.
+- **A `200` is not a freshness proof.** On a failed fetch `SyncFromURL` falls
+  back to the rows already in the database and still returns success, so
+  "pricing synced successfully" means the catalog reloaded, not that the
+  datasheet moved.
+- **A slow datasheet can cost the Lambda its run.** The fetch is bounded at 60s
+  inside the gateway and the janitor's timeout is 120s; a sync that runs long is
+  a failed invocation, not a partially applied one.
+
+**Confirming it by hand.** It needs a virtual key, which is minted through the
+gateway's admin API by someone with a `WorkbenchAccess` SSO session
+([`bifrost-virtual-keys.md`](./bifrost-virtual-keys.md)); a swarm container
+cannot mint one, and this document does not claim anyone did.
+
+```sh
+# the bare check's own read: no context_length and no input_cost_per_token means bare
+curl -s "$GW/api/models/details?provider=bedrock&query=global.amazon.ergo-1.0" \
+  -H "X-Bifrost-Setup-Token: $TOKEN" | jq '.models[] | {name, context_length, input_cost_per_token}'
+
+# force a sync by hand (the reconciler does this on every apply)
+curl -s -X POST "$GW/api/pricing/force-sync" -H "X-Bifrost-Setup-Token: $TOKEN"
+
+# what a harness sees, through the inference surface and a virtual key
+curl -s "$GW/v1/models" -H "Authorization: Bearer $VK" | \
+  jq '.data[] | select(.id | test("ergo")) | {id, context_length, pricing}'
+```
+
+The admin calls are proxied to oauth2-proxy from a laptop (`ingress.ts`,
+`ADMIN_PATH_PATTERNS`), so they need the setup token as above or a session from
+inside the task; `/v1/models` is the inference surface and takes the key.
+
 ## Virtual keys and the credential model
 
 Virtual keys are Bifrost's primary governance entity

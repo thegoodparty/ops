@@ -167,12 +167,19 @@ jobs:
 
   # The known-answer cases in expected/manifest.json. Main's answers to them
   # are the baseline each case is read against: replayed (or pulled from the
-  # cache) in a main-only job, alongside the PR head's own replay.
+  # cache) in a main-only job, after the PR head's own replay rather than
+  # beside it, so only one side holds the provider at a time.
   expected-main:
     permissions:
       contents: read
       id-token: write
-    needs: prepare
+    # Ordered after the PR's replay, but not conditional on it succeeding. A
+    # PR replay that died still leaves the runs it finished, and a trusted
+    # verdict on those needs main's answers. Only a prepare that failed (which
+    # reports why and leaves no shas to check out) or a cancelled run skips
+    # this: there is nothing to read the baseline against then.
+    needs: [prepare, expected-pr]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     outputs:
       replay_key: ${{ steps.cache.outputs.replay_key }}
       suite: ${{ steps.cache.outputs.suite }}
@@ -225,6 +232,11 @@ jobs:
             --layout runs \
             --out ./eval-expected-main
 
+      # The App token above expires an hour after it is minted, and replaying
+      # every case runs longer. With --mirror-dir the replay fetches every sha
+      # it needs into one mirror per repo before the first case starts, so no
+      # case reaches GitHub after the hour (run 46778892911: every clone after
+      # it failed with HTTP 401 and was scored as a failed case).
       - name: Replay main
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -237,7 +249,8 @@ jobs:
             --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
             --variant main-${{ needs.prepare.outputs.main_sha7 }} \
             --out ./eval-expected-main \
-            --work-dir ${{ runner.temp }}/work-expected-main
+            --work-dir ${{ runner.temp }}/work-expected-main \
+            --mirror-dir ${{ runner.temp }}/mirrors
 
       # Uploaded even when the replay failed, so the good runs still reach the
       # cache. Hidden files are included for the pulled-results marker.
@@ -308,6 +321,9 @@ jobs:
           private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
           owner: thegoodparty
 
+      # A mirror for the same reason as main's replay: the token expires
+      # before the replay ends. A PR branch without the up-front fetch still
+      # fetches each sha into the mirror as its case starts.
       - name: Run expected-result cases
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -321,7 +337,8 @@ jobs:
             --concurrency "$EXPECTED_REPLAY_CONCURRENCY" \
             --variant pr-${{ needs.prepare.outputs.sha7 }} \
             --out ../eval-expected \
-            --work-dir ${{ runner.temp }}/work-expected
+            --work-dir ${{ runner.temp }}/work-expected \
+            --mirror-dir ${{ runner.temp }}/mirrors
 
       - name: Upload PR results
         if: always()

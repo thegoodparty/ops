@@ -62,7 +62,7 @@
 # ## The carve-out: delegate logic and authority stay human-owned
 #
 # De-owning `deploy/` does not de-own the reviewer's own logic or its own
-# authority. Seven paths inside it stay human-owned. They are listed *after*
+# authority. Seven paths inside it, and two in `deploy-infrastructure/`, stay human-owned. They are listed *after*
 # the owner-less lines at the bottom of this file, because the last pattern
 # matching a changed path wins: placed before `/deploy/`, the same block would
 # be overridden and silently resolve to unowned.
@@ -89,6 +89,12 @@
 # - `deploy/components/ci-roles.ts` and `deploy/components/ci-roles/policies.ts`
 #   -- the IAM the delegate eval path assumes. IAM is what the reviewer is
 #   allowed to do, which is authority rather than plumbing.
+# - `deploy-infrastructure/delegate-bedrock.ts` and its test -- the two roles
+#   that can invoke delegate's Bedrock profiles: their trust documents name the
+#   worker task role and the eval CI role, and their policies say what those
+#   principals may invoke. That is the reviewer's runtime authority over a
+#   model, in a tree that is otherwise de-owned, so these two files are carved
+#   out of it like the worker and CI-role files above.
 #
 # Everything else under `deploy/` stays de-owned, and that is deliberate rather
 # than an oversight: `Pulumi.yaml`, `check-secret-keys.ts`, the rest of
@@ -175,3 +181,5 @@
 /deploy/delegate-secret.ts                 @thegoodparty/gp-contrib
 /deploy/components/ci-roles.ts             @thegoodparty/gp-contrib
 /deploy/components/ci-roles/policies.ts    @thegoodparty/gp-contrib
+/deploy-infrastructure/delegate-bedrock.ts       @thegoodparty/gp-contrib
+/deploy-infrastructure/delegate-bedrock.test.ts  @thegoodparty/gp-contrib

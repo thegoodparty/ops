@@ -21,9 +21,16 @@ import {
   SETUP_TOKEN_SECRET_NAME,
   VK_READER_ROLE_ARN,
 } from "./bifrost-vk-mint";
+import { VK_JANITOR_PRICING_BARE_MARKER } from "./bifrost/vk-janitor-contract";
 import {
   VK_JANITOR_ALARM_DESCRIPTION,
   VK_JANITOR_ALARM_EVALUATION_PERIODS,
+  VK_JANITOR_PRICING_ALARM_DESCRIPTION,
+  VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS,
+  VK_JANITOR_PRICING_ALARM_NAME,
+  VK_JANITOR_PRICING_FILTER_PATTERN,
+  VK_JANITOR_PRICING_METRIC_NAME,
+  VK_JANITOR_PRICING_METRIC_NAMESPACE,
   VK_JANITOR_ALERT_EMAIL,
   VK_JANITOR_FUNCTION_DESCRIPTION,
   VK_JANITOR_FUNCTION_NAME,
@@ -174,7 +181,11 @@ describe("the function, its schedule and its network", () => {
   it("declares one rule and one permission, and no duplicate statement id", () => {
     const rules = [...SOURCE.matchAll(/new aws\.cloudwatch\.EventRule\(/g)].length;
     const permissions = [...SOURCE.matchAll(/new aws\.lambda\.Permission\(/g)].length;
-    assert.equal(rules, 1, "one rule: revocation and both convergence halves share the five-minute tick");
+    assert.equal(
+      rules,
+      1,
+      "one rule: revocation, both convergence halves and the pricing refresh share the five-minute tick",
+    );
     assert.equal(
       permissions,
       1,
@@ -350,17 +361,21 @@ describe("the descriptions stay inside the limits the services enforce", () => {
    * rather than in a review.
    */
   it("still names every job and both triggers it was shortened to keep", () => {
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /^Deactivates Bifrost virtual keys/);
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /owner has left the Engineers group/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /^Deactivates Bifrost keys/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /departed Engineers/);
     // Governance convergence and config convergence, the two halves of the loop.
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /governance/);
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /live config/);
+    // And the freshness half, which is the one job that runs on the tick and
+    // not on the deploy: a description that named only the deploy-time work
+    // would be wrong about the schedule.
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /re-prices served models/);
     // The five-minute tick and the deploy's invoke, which are the two triggers.
     assert.match(
       VK_JANITOR_FUNCTION_DESCRIPTION,
       new RegExp(`every ${VK_JANITOR_INTERVAL_MINUTES} minutes`),
     );
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /on every workbench deploy/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /on each workbench deploy/);
     // The plan references stay, because they are what tells an operator which
     // design the sentence is true against.
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /docs\/bifrost-virtual-keys\.md/);
@@ -550,6 +565,83 @@ describe("the three-consecutive-failure alarm (step 6)", () => {
     assert.match(SOURCE, /protocol:\s*"email"/);
     assert.match(SOURCE, /endpoint:\s*VK_JANITOR_ALERT_EMAIL/);
     assert.equal(VK_JANITOR_ALERT_EMAIL, "aws-workbench@goodparty.org");
+  });
+
+  it("keeps Errors meaning \"the reconciler threw for its own reasons\"", () => {
+    // The reason the model-pricing signal is a separate metric: a served model
+    // the datasheet does not carry is a gap in someone else's table, so a tick
+    // that reports it must not be a failed invocation. When it was one, a single
+    // missing upstream row held this alarm in ALARM for as long as the gap
+    // lasted, and a real governance or revocation failure behind it notified
+    // nobody -- so `Errors` would be red for a reason nobody had to act on.
+    const pricingCore = fs.readFileSync(
+      path.resolve(__dirname, "bifrost/pricing-refresh-core.ts"),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      pricingCore,
+      /JanitorFailure\(\s*"pricing-bare-rows"/,
+      "a bare row is reported, not thrown",
+    );
+    assert.doesNotMatch(SOURCE, /pricing-bare-rows/);
+    // The one throw left in that half is an outage rather than an answer.
+    assert.match(pricingCore, /"config-unavailable"/);
+  });
+
+  it("derives a model-pricing metric from the run's own marker line", () => {
+    // A metric filter rather than a second throw: the handler already reports the
+    // verdict, and CloudWatch can count it without the invocation failing.
+    assert.match(SOURCE, /new aws\.cloudwatch\.LogMetricFilter\(/);
+    assert.match(SOURCE, /pattern:\s*VK_JANITOR_PRICING_FILTER_PATTERN/);
+    assert.match(SOURCE, /logGroupName:\s*logGroup\.name/);
+    assert.match(SOURCE, /defaultValue:\s*"0"/);
+    assert.match(SOURCE, /value:\s*"1"/);
+    // The pattern is a quoted phrase around the handler's marker token, and the
+    // quotes are load-bearing: an unquoted hyphenated term is three terms to
+    // CloudWatch and matches nothing. The previous shape was a JSON filter
+    // (`{ $.event = ... && $.bareAfter > 0 }`) and this file should not tell the
+    // alarm what happens when CloudWatch looks for that document in a line the
+    // runtime prefixed with `\t<timestamp>\t<request id>\t<level>\t`. A phrase
+    // filter does not ask the question: it tokenises the whole line, and
+    // `test-metric-filter` proves this phrase selects the marker and not the
+    // run-summary line (docs/bifrost-reconciler.md, decision 20).
+    assert.equal(VK_JANITOR_PRICING_FILTER_PATTERN, `"${VK_JANITOR_PRICING_BARE_MARKER}"`);
+    assert.equal(VK_JANITOR_PRICING_BARE_MARKER, "bifrost-pricing-bare");
+    assert.ok(
+      !VK_JANITOR_PRICING_FILTER_PATTERN.includes("$"),
+      "a phrase filter, not a JSON one",
+    );
+    const handler = fs.readFileSync(
+      path.resolve(__dirname, "bifrost/vk-janitor-handler.ts"),
+      "utf8",
+    );
+    // The summary line the alarm used to filter on stays, with its counts, for a
+    // reader; the marker is written from the same name the pattern is built from.
+    assert.match(handler, /event:\s*"bifrost-pricing-refresh"/);
+    assert.match(handler, /bareAfter:\s*result\.bareAfter/);
+    assert.match(handler, /\$\{VK_JANITOR_PRICING_BARE_MARKER\}/);
+    assert.match(handler, /if \(result\.bareAfter === 0\) return;/);
+  });
+
+  it("names the pricing metric in its own namespace and alarms on six runs", () => {
+    // Our own namespace, because it is a custom metric: `alarms.ts` uses only
+    // AWS-owned ones, so inventing nothing and reusing nothing is the honest
+    // choice. Six five-minute periods is half an hour of the same gap, which is
+    // longer than any gateway sync and short enough that somebody notices.
+    assert.equal(VK_JANITOR_PRICING_METRIC_NAMESPACE, "Bifrost/Reconciler");
+    assert.equal(VK_JANITOR_PRICING_METRIC_NAME, "ServedModelsBare");
+    assert.equal(VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS, 6);
+    assert.equal(
+      VK_JANITOR_PRICING_ALARM_NAME,
+      "bifrost-vk-janitor-pricing-bare",
+    );
+    assert.match(VK_JANITOR_PRICING_ALARM_DESCRIPTION, /no context window and no price/);
+    assert.match(VK_JANITOR_PRICING_ALARM_DESCRIPTION, /docs\/runbooks\.md/);
+    assert.match(
+      SOURCE,
+      /evaluationPeriods:\s*VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS/,
+    );
+    assert.match(SOURCE, /alarmActions:\s*\[alertTopic\.arn\]/);
   });
 
   it("lets CloudWatch publish to the topic, and only this account", () => {

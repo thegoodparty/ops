@@ -22,6 +22,7 @@ import { WORKBENCH_ALERT_EMAIL } from "./alert-email";
 import { BIFROST_DISCOVERY_DNS_NAME } from "./discovery";
 import {
   VK_JANITOR_INTERVAL_MINUTES,
+  VK_JANITOR_PRICING_BARE_MARKER,
   VK_JANITOR_RETRY_WINDOW_SECONDS,
   VK_JANITOR_SCHEDULE_EXPRESSION,
   VK_JANITOR_TIMEOUT_SECONDS,
@@ -182,11 +183,15 @@ export const VK_JANITOR_RESERVED_CONCURRENCY = 1;
  *
  * Accuracy is the other half of the constraint, and it is why the text is
  * trimmed to the vocabulary that carries the behaviour rather than to
- * initials: every job the function does is still named here, with the two
- * plan steps it comes from, because a description that fits by having stopped
- * describing something would be the wrong fix.
+ * initials: every job the function does is still named here — the revocation,
+ * the governance and config convergence, and the pricing refresh that closes the
+ * gap a deploy cannot — with the two plan steps it comes from, because a
+ * description that fits by having stopped describing something would be the
+ * wrong fix. The pricing half is what the third clause is: it is the only job
+ * that runs on the tick and not on the deploy, so a description that named only
+ * the deploy-time work would be wrong about the schedule.
  */
-export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost virtual keys whose owner has left the Engineers group and converges their governance and gateway live config, every ${VK_JANITOR_INTERVAL_MINUTES} minutes and on every workbench deploy (docs/bifrost-virtual-keys.md step 5, docs/bifrost-reconciler.md steps 3-4).`;
+export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost keys of departed Engineers, converges governance and live config, and re-prices served models when unpriced, every ${VK_JANITOR_INTERVAL_MINUTES} minutes and on each workbench deploy (docs/bifrost-virtual-keys.md step 5, docs/bifrost-reconciler.md steps 3-4).`;
 
 /**
  * The rule's own description, derived from the same interval so the two cannot
@@ -194,7 +199,7 @@ export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost virtual keys
  * trigger rather than the work, and it is exported for the same reason as the
  * one above: the length guard has to see the interpolated value.
  */
-export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys and the gateway's live config against the committed state every ${VK_JANITOR_INTERVAL_MINUTES} minutes.`;
+export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys, the gateway's live config and its model pricing every ${VK_JANITOR_INTERVAL_MINUTES} minutes.`;
 
 /**
  * The execution role's description, which is a separate string from the
@@ -203,7 +208,7 @@ export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys and 
  * sends; nothing reads it.
  */
 export const VK_JANITOR_ROLE_DESCRIPTION =
-  "Bifrost reconcile loop: deactivates virtual keys whose owner has left the Engineers group and converges every managed key to the committed governance (steps 5 of docs/bifrost-virtual-keys.md and 3 of docs/bifrost-reconciler.md).";
+  "Bifrost reconcile loop: deactivates virtual keys whose owner has left the Engineers group, converges every managed key to the committed governance, and refreshes model pricing for served models (steps 5 of docs/bifrost-virtual-keys.md, 3 and 4 of docs/bifrost-reconciler.md).";
 
 /**
  * The address the failure alarm emails. The same group alias the spend alerts
@@ -234,8 +239,69 @@ export const VK_JANITOR_ALARM_EVALUATION_PERIODS = 3;
  * the function and the runbook entry are one string a reader can search.
  */
 export const VK_JANITOR_ALARM_NAME = `${VK_JANITOR_NAME}-not-converging`;
+
+/**
+ * The model-pricing alarm, its filter and its metric, as one set of names.
+ *
+ * Separate from the `Errors` alarm on purpose, and the reason is the finding
+ * that produced it: a served model the datasheet does not carry is a gap in
+ * upstream's table, so a tick that reports it is not a failed run. Making it one
+ * held `Errors` in ALARM for as long as the gap lasted, which meant a later
+ * governance or revocation failure -- the thing that alarm is for -- notified
+ * nobody. A persistent gap is instead its own signal, on its own metric, with an
+ * evaluation window long enough to page on a gap rather than on one tick.
+ *
+ * The metric is published by a `LogMetricFilter`, because the only fact needed is
+ * "a run found something bare", which the handler writes as its own marker line
+ * (`bifrost-pricing-bare {...}`, `bifrost/vk-janitor-handler.ts`).
+ * `defaultValue: "0"` is what makes every tick
+ * publish a datapoint: without it a healthy run publishes nothing and the alarm
+ * cannot tell "no bare rows" from "the reconciler is not running".
+ *
+ * The namespace is ours rather than an `AWS/*` one because this is a custom
+ * metric. `Bifrost/Reconciler` rather than a service-wide name: the only publisher
+ * is this function, and the account has no other custom metric yet
+ * (`alarms.ts` uses `AWS/ECS`, `AWS/ApplicationELB` and `ECS/ContainerInsights`
+ * only), so a narrower name is the one that stays true when that changes.
+ */
+export const VK_JANITOR_PRICING_ALARM_NAME = `${VK_JANITOR_NAME}-pricing-bare`;
+export const VK_JANITOR_PRICING_METRIC_NAMESPACE = "Bifrost/Reconciler";
+export const VK_JANITOR_PRICING_METRIC_NAME = "ServedModelsBare";
+/**
+ * The log line the metric is derived from.
+ *
+ * A quoted phrase around the handler's marker token
+ * (`VK_JANITOR_PRICING_BARE_MARKER`, `bifrost/vk-janitor-contract.ts`), and the
+ * quotes are part of the pattern: an unquoted hyphenated term is three terms to
+ * CloudWatch and matches nothing. It is a phrase and not a JSON filter on
+ * purpose. The handler writes the marker as a bare phrase, because a JSON filter
+ * is matched against the message the Lambda runtime emits
+ * -- `<timestamp>\t<request id>\tINFO\t<message>` -- and whether `$` lands on a
+ * document there depends on behaviour this alarm should not be built on. A
+ * phrase filter tokenises the whole line and finds the marker wherever the
+ * prefix ends; `test-metric-filter` (`docs/bifrost-reconciler.md`, decision 20)
+ * proves it selects the marker and not the run-summary line.
+ *
+ * The handler keeps its `bifrost-pricing-refresh` run-summary line with
+ * `bareAfter` for readers and for the run summary; the alarm counts this marker
+ * instead. `bifrost-vk-janitor.test.ts` pins the phrase and the marker together.
+ */
+export const VK_JANITOR_PRICING_FILTER_PATTERN = `"${VK_JANITOR_PRICING_BARE_MARKER}"`;
+/**
+ * Six periods of five minutes: half an hour of the same gap.
+ *
+ * A single tick is not worth a page -- the datasheet may be mid-publish -- and a
+ * re-priced model is not something to wake anyone for at 3am. Half an hour is
+ * longer than any sync the gateway can be doing and shorter than a working
+ * session, so a gap nobody has noticed by then is a gap somebody has to act on.
+ * The same consecutive-run reasoning as the `Errors` alarm, over the same period.
+ */
+export const VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS = 6;
+
+export const VK_JANITOR_PRICING_ALARM_DESCRIPTION =
+  `The Bifrost gateway has listed a served model with no context window and no price for ${VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS} consecutive five-minute runs, so the model is being served at the harness's defaults (128K, $0) and its requests log at $0. Answer: docs/runbooks.md, "The reconciler reports a bare model".`;
 export const VK_JANITOR_ALARM_DESCRIPTION =
-  `The Bifrost reconciler has failed ${VK_JANITOR_ALARM_EVALUATION_PERIODS} consecutive runs, so gateway config and virtual-key governance are drifting from the committed state. Answer: docs/runbooks.md, "The Bifrost reconciler is not converging".`;
+  `The Bifrost reconciler has failed ${VK_JANITOR_ALARM_EVALUATION_PERIODS} consecutive runs, so gateway config, virtual-key governance or model pricing is drifting from the committed state. Answer: docs/runbooks.md, "The Bifrost reconciler is not converging".`;
 
 /**
  * The non-secret configuration: the gateway's private address, the setup-token
@@ -724,6 +790,57 @@ export const createBifrostVkJanitor = (args: {
     { provider, dependsOn: [alertTopic, fn] },
   );
 
+  // The model-pricing alarm: a metric filter on the run's own log line, and an
+  // alarm on it. Split out from `Errors` because the two answer different
+  // questions -- "did the reconciler throw" and "is a served model being listed
+  // wrong" -- and one held the other's alarm open in ALARM while upstream had
+  // not published a row, so a real convergence failure behind it notified
+  // nobody. See the constants above for the metric and the window.
+  const pricingBareFilter = new aws.cloudwatch.LogMetricFilter(
+    "bifrostVkJanitorPricingBareFilter",
+    {
+      name: `${VK_JANITOR_NAME}-pricing-bare`,
+      logGroupName: logGroup.name,
+      // The handler's line, matched on the two fields that carry the verdict.
+      pattern: VK_JANITOR_PRICING_FILTER_PATTERN,
+      metricTransformation: {
+        name: VK_JANITOR_PRICING_METRIC_NAME,
+        namespace: VK_JANITOR_PRICING_METRIC_NAMESPACE,
+        value: "1",
+        // Every tick publishes a datapoint, so a healthy run is a 0 rather than
+        // silence: without this, "nothing bare" and "the reconciler stopped
+        // running" would look the same to the alarm.
+        defaultValue: "0",
+      },
+    },
+    { provider, dependsOn: [logGroup] },
+  );
+
+  const pricingAlarm = new aws.cloudwatch.MetricAlarm(
+    "bifrostVkJanitorPricingBareAlarm",
+    {
+      name: VK_JANITOR_PRICING_ALARM_NAME,
+      alarmDescription: VK_JANITOR_PRICING_ALARM_DESCRIPTION,
+      namespace: VK_JANITOR_PRICING_METRIC_NAMESPACE,
+      metricName: VK_JANITOR_PRICING_METRIC_NAME,
+      statistic: "Maximum",
+      // The filter emits 1 or 0 per tick, so the maximum over a period is "did
+      // any run in this window find something bare". Six of those in a row is
+      // the gap this pages on.
+      period: VK_JANITOR_INTERVAL_MINUTES * 60,
+      evaluationPeriods: VK_JANITOR_PRICING_ALARM_EVALUATION_PERIODS,
+      threshold: 1,
+      comparisonOperator: "GreaterThanOrEqualToThreshold",
+      // `defaultValue: "0"` already publishes a zero on a quiet tick; this
+      // covers the window between the filter's creation and its first
+      // datapoint, which is not a gap in the catalog.
+      treatMissingData: "notBreaching",
+      alarmActions: [alertTopic.arn],
+      tags,
+    },
+    { provider, dependsOn: [alertTopic, pricingBareFilter] },
+  );
+
   return {
     function: fn,
     role,
@@ -733,5 +850,7 @@ export const createBifrostVkJanitor = (args: {
     rule,
     alertTopic,
     janitorAlarm,
+    pricingBareFilter,
+    pricingAlarm,
   };
 };

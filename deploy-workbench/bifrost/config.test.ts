@@ -887,6 +887,17 @@ describe("bifrost config.json", () => {
     // adapter builds /v1/models from the key's `models` and `aliases` alone,
     // and enrichment reads the base catalog (not overrides). A key like these
     // would parse, do nothing, and look like a fix. See the findings document.
+    //
+    // `framework` is excluded because it is the opposite case: it is upstream's
+    // own section (the schema's `framework` → `$defs/pricing_config`), it sits
+    // at the root rather than on a model or a key, and the gateway reads it at
+    // boot (`ResolveFrameworkPricingConfig`). Its `pricing` key is the section's
+    // name there, not a per-model price table invented here — which is the
+    // thing this test is about, so the scan stays on the rest of the file.
+    const { framework: _framework, ...rest } = loadConfig() as Record<
+      string,
+      unknown
+    >;
     const forbidden = new Set([
       "context_length",
       "context_window",
@@ -896,12 +907,36 @@ describe("bifrost config.json", () => {
       "model_info",
       "pricing",
     ]);
-    for (const key of allKeys(loadConfig())) {
+    for (const key of allKeys(rest)) {
       assert.ok(
         !forbidden.has(key),
         `config.json carries "${key}", which Bifrost ${BIFROST_UPSTREAM_TAG} does not read for model metadata`,
       );
     }
+  });
+
+  it("asks the gateway to re-read the pricing datasheet hourly, not daily", () => {
+    // The incident this section exists for: a model row added to the datasheet
+    // after a task booted used to wait up to 24 hours, because
+    // `DefaultSyncInterval` is a day and the fetch happens at boot and then on
+    // that interval. `framework.pricing.pricing_sync_interval` is the knob
+    // (`transports/config.schema.json`, `$defs/pricing_config`: minimum 3600,
+    // default 86400), and 3600 is the floor because the sync worker's tick is
+    // also an hour — a smaller number would parse and change nothing.
+    //
+    // The file is not the whole fix and this test does not claim it is: the
+    // database row wins over the file (`ResolveFrameworkPricingConfig`, "DB >
+    // config.json > built-in defaults"), so the value reaches a running gateway
+    // through the reconciler's `PUT /api/config`
+    // (`config-convergence-core.ts`). Both halves are asserted, here and there.
+    const config = loadConfig() as {
+      framework?: { pricing?: { pricing_sync_interval?: number } };
+    };
+    assert.equal(
+      config.framework?.pricing?.pricing_sync_interval,
+      3600,
+      "config.json must set framework.pricing.pricing_sync_interval to the schema's one-hour floor",
+    );
   });
 
   it("keeps the findings document honest about the Bifrost tag it was verified against", () => {

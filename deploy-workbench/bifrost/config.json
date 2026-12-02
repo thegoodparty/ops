@@ -49,6 +49,11 @@
     "allow_direct_keys": false,
     "allowed_origins": ["https://bifrost.workbench.goodparty.org"]
   },
+  "framework": {
+    "pricing": {
+      "pricing_sync_interval": 3600
+    }
+  },
   "providers": {
     "fireworks": {
       "network_config": {

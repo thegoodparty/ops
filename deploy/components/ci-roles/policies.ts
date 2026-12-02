@@ -520,6 +520,14 @@ export const githubActionsDelegateEvalCachePush: PolicyDocument = {
   ],
 };
 
+// The role in the infrastructure account that can invoke only delegate's eval
+// Bedrock profiles (`deploy-infrastructure/delegate-bedrock.ts`). Defined here,
+// beside the grant, because this file is human-owned: a de-owned module naming
+// it would let a bot-approved PR re-point the eval role's authority.
+// `deploy-infrastructure/delegate-bedrock.test.ts` pins the name.
+export const DELEGATE_BEDROCK_EVAL_ROLE_NAME = "delegate-bedrock-eval";
+export const DELEGATE_BEDROCK_EVAL_ROLE_ARN = `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/${DELEGATE_BEDROCK_EVAL_ROLE_NAME}`;
+
 export const githubActionsDelegateEval: PolicyDocument = {
   Version: "2012-10-17",
   Statement: [
@@ -534,6 +542,14 @@ export const githubActionsDelegateEval: PolicyDocument = {
       Effect: "Allow",
       Action: "s3:ListBucket",
       Resource: "arn:aws:s3:::delegate-reviews",
+    },
+    // Short-term Bedrock bearer tokens for the eval run, minted from a role in
+    // the infrastructure account that can invoke only delegate's eval profiles.
+    {
+      Sid: "AssumeDelegateBedrockEval",
+      Effect: "Allow",
+      Action: "sts:AssumeRole",
+      Resource: DELEGATE_BEDROCK_EVAL_ROLE_ARN,
     },
   ],
 };
