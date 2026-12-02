@@ -823,14 +823,20 @@ test("regression gate: a holdout case main passed on every run, failed once by t
 });
 
 test("regression gate: the same regression in a tune case is reported and does not fail the gate", () => {
-  const { tune } = gateCases();
-  const g = computeGate(
-    [mkReport(tune, runsOf(true, true, false))],
-    mkBase([mkReport(tune, runsOf(true, true, true))]),
-    "regression",
-  );
+  const { tune, holdout } = gateCases();
+  const cand = [mkReport(tune, runsOf(true, true, false)), mkReport(holdout, runsOf(true, true, true))];
+  const base = mkBase([mkReport(tune, runsOf(true, true, true)), mkReport(holdout, runsOf(true, true, true))]);
+  const g = computeGate(cand, base, "regression");
   assert.deepEqual([g.pass, g.regressions], [true, [tune.id]]);
-  assert.match(renderExpectReport([mkReport(tune, runsOf(true, true, false))], "v", mkBase([mkReport(tune, runsOf(true, true, true))]), g), /does not block in regression mode/);
+  assert.match(renderExpectReport(cand, "v", base, g), /does not block in regression mode/);
+});
+
+test("regression gate: a run that scored no holdout case throws instead of passing", () => {
+  const { tune } = gateCases();
+  const runs = [mkReport(tune, runsOf(true, true, true))];
+  assert.throws(() => computeGate(runs, mkBase(runs), "regression"), /scored no holdout cases/);
+  // Strict mode gates every scored case, so a tune-only run is still meaningful there.
+  assert.equal(computeGate(runs, mkBase(runs)).pass, true);
 });
 
 test("regression gate: a holdout case flaky on main cannot regress, by design", () => {

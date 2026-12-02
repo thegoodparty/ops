@@ -473,7 +473,14 @@ export const computeGate = (reports: CaseReport[], baseline: Baseline, mode: Gat
   const cand = avgCost(reports);
   const main = avgCost(baseline.reports);
   const costRatio = cand === null || main === null || main === 0 ? null : cand / main;
-  const holdoutRegressions = cases.filter((c) => c.outcome === "regression" && c.split === "holdout");
+  const holdoutCases = cases.filter((c) => c.split === "holdout");
+  // The holdout is the whole check in regression mode, so a run that scored
+  // none of it (a --split tune or a --case list of tune ids) has checked
+  // nothing and must not report a pass.
+  if (mode === "regression" && holdoutCases.length === 0) {
+    throw new Error("the regression gate scored no holdout cases, so it cannot pass; do not filter the holdout out with --split or --case");
+  }
+  const holdoutRegressions = holdoutCases.filter((c) => c.outcome === "regression");
   return {
     mode,
     regressions,
