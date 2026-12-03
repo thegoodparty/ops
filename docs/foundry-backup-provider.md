@@ -1093,33 +1093,57 @@ A bot-approved PR that made the janitor's core append an `azure` entry, or ignor
 the validator's result, would touch no listed file and would need no override
 entry at all — and the janitor would write Azure into every key.
 
+The same is true one level further out, of the files that decide *which* code
+runs at all: `bifrost-vk-janitor.ts` sets the janitor's esbuild entry point
+(`bifrost/vk-janitor-handler.ts`, `:387`) and the template/overrides parameter
+names it reads (`:257-258`), `bifrost-vk-mint.ts` sets the mint's entry point
+(`bifrost/vk-mint-handler.ts`, `:281`), and `index.ts:607` is the only call site
+of `createBifrostGovernanceParameters`. A bot-approved PR could point either
+Lambda's entry point at a new handler at `deploy-workbench/` root that appends
+an `azure` entry, skips the validator or reads a different parameter, and touch
+none of the files above — the same bypass, one directory up.
+
 **No test pins the call, and that is a finding rather than a footnote.** An
 earlier draft said two tests "pin the guard"; they do not, and a reviewer was
 right to check. Every existing test calls `checkGovernanceOverrides` **directly**
 (`governance-parameters.test.ts:592`, `:735`;
 `preflight-governance.test.ts:301`), and nothing calls
-`createBifrostGovernanceParameters` or runs the preflight script end to end — so
-every call site could be deleted and the suite would stay green. That is exactly
-the bot-approved bypass the re-own exists to prevent, which means **step 5 adds
-two tests, not just ownership**:
+`createBifrostGovernanceParameters`, asserts that `index.ts` still calls it, or
+runs the preflight script end to end — so every call site could be deleted and
+the suite would stay green. That is exactly the bot-approved bypass the re-own
+exists to prevent, which means **step 5 adds three tests, not just ownership**:
 
 - `createBifrostGovernanceParameters` with a bad overrides document throws —
   pinning `governance-parameters.ts:151`.
+- `index.ts` still calls `createBifrostGovernanceParameters` — a source-level
+  assertion in the existing `INDEX_SOURCE` style
+  (`bifrost-vk-mint.test.ts:54`, `:176`; `bifrost-vk-janitor.test.ts:70`,
+  `:259`; `alarms.test.ts:80`, `:381`), in `bifrost-vk-mint.test.ts` beside its
+  assertions on what the parameters publish. It pins the `index.ts:607` call the
+  first test cannot see: deleting the call would leave that test green.
 - the preflight script on a bad document exits non-zero — pinning
-  `scripts/preflight-governance.ts:84`, `:127`, `:332`, `:348`.
+  `scripts/preflight-governance.ts:84`, `:127`, `:332`, `:348`. This one needs
+  a small change to the script: `overridesPath()` is hard-wired to the committed
+  file (`:72-74`, read at `:329`), so the script gains an `--overrides <path>`
+  argument defaulting to `overridesPath()`, and the test spawns it against a
+  temporary bad document and asserts the non-zero exit and the refusal message.
+  Without that argument the test could only rewrite the committed file, which a
+  credential-free `npm test` must not do.
 
 With those, the ownership below is backed by something; without them it is a
 permission over files that no longer prove anything.
 
 **And four tests sit outside the `bifrost/` directory**, which is a directory
 scope's last gap: `governance-parameters.test.ts` and
-`preflight-governance.test.ts` at `deploy-workbench/` root, where the two new
-call-site tests above belong; plus
+`preflight-governance.test.ts` at `deploy-workbench/` root, where the first and
+third new call-site tests above belong; plus
 [`bifrost-vk-mint.test.ts`](../deploy-workbench/bifrost-vk-mint.test.ts) and
-[`bifrost-vk-janitor.test.ts`](../deploy-workbench/bifrost-vk-janitor.test.ts),
-owned for a weaker and different reason — **neither references
-`checkGovernanceOverrides`.** They are worth owning because they assert on
-`governance-parameters.ts`'s published resources
+[`bifrost-vk-janitor.test.ts`](../deploy-workbench/bifrost-vk-janitor.test.ts).
+The mint test is also where the second new test goes — it already reads
+`index.ts` as `INDEX_SOURCE` (`:54`, `:176`) — and both are owned for a weaker
+and different reason: **neither references `checkGovernanceOverrides`.** They
+are worth owning because they assert on `governance-parameters.ts`'s published
+resources
 ([`bifrost-vk-mint.test.ts:190-194`](../deploy-workbench/bifrost-vk-mint.test.ts)),
 so they are where a change to *what the parameters contain* would land.
 
@@ -1128,17 +1152,23 @@ So the re-own is **`/deploy-workbench/bifrost/`**, plus
 `deploy-workbench/governance-parameters.test.ts`,
 `deploy-workbench/scripts/preflight-governance.ts`,
 `deploy-workbench/preflight-governance.test.ts`,
+`deploy-workbench/bifrost-vk-mint.ts`,
+`deploy-workbench/bifrost-vk-janitor.ts`,
+`deploy-workbench/index.ts`,
 `deploy-workbench/bifrost-vk-mint.test.ts` and
 `deploy-workbench/bifrost-vk-janitor.test.ts`, placed after the owner-less
-lines. That is seven patterns — a directory and six files — and it covers the
-validator, both callers, the janitor's and mint's cores and handlers, the
-observed-state module, the two documents, and the four tests — two of which
-gain the new call-site cases, and two of which assert on what the parameters
-publish. It is a security-sensitive edit in the file that grants
-the bot its authority, which is why it is reviewed rather than appended to a
-refusal — and it means §2's claim that the override guard is "not an enforcement
-layer" is doing less work than it sounds: the guard *is* the enforcement, and
-CODEOWNERS is what makes it survive a merge.
+lines. That is ten patterns — a directory and nine files — and it covers the
+validator, both callers, the Lambda entry points and the `index.ts` call that
+wires them, the janitor's and mint's cores and handlers, the observed-state
+module, the two documents, and the four tests: `governance-parameters.test.ts`
+and `preflight-governance.test.ts` gain the two call-site tests, and
+`bifrost-vk-mint.test.ts` gains the `index.ts` wiring assertion; it and
+`bifrost-vk-janitor.test.ts` are also owned for asserting on what the parameters
+publish. It is a security-sensitive edit in the file that grants the bot its
+authority, which is why it is reviewed rather than appended to a refusal — and
+it means §2's claim that the override guard is "not an enforcement layer" is
+doing less work than it sounds: the guard *is* the enforcement, and CODEOWNERS
+is what makes it survive a merge.
 
 And `UNMANAGED_PROVIDERS` **must live in a production module** that both the
 validator and the tests import, not in a test file. `governance-desired-state.ts`
@@ -1728,21 +1758,26 @@ trace and uncapped spend.
 
    That last one is not housekeeping, and it covers the **whole call chain**
    (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
-   document, the parity tests *and* the two callers that make the validator run —
-   `governance-parameters.ts`, `scripts/preflight-governance.ts` — plus all four
-   tests from §7.1 (`governance-parameters.test.ts`, `preflight-governance.test.ts`,
-   `bifrost-vk-mint.test.ts`, `bifrost-vk-janitor.test.ts`), which now include the
-   **two call-site tests** that do not exist today: a bad overrides document makes
-   `createBifrostGovernanceParameters` throw, and makes the preflight script exit
-   non-zero (§7.1). **Seven patterns in
-   total: the `deploy-workbench/bifrost/` directory and six files.** All of it
-   lives under `deploy-workbench/`, one of the four owner-less trees
+   document, the parity tests, the two callers that make the validator run —
+   `governance-parameters.ts`, `scripts/preflight-governance.ts` — and the
+   Lambda wiring that decides which code runs at all:
+   `bifrost-vk-mint.ts`, `bifrost-vk-janitor.ts` and the `index.ts` call — plus
+   all four tests from §7.1 (`governance-parameters.test.ts`,
+   `preflight-governance.test.ts`, `bifrost-vk-mint.test.ts`,
+   `bifrost-vk-janitor.test.ts`), which now include the **three call-site
+   tests** that do not exist today: a bad overrides document makes
+   `createBifrostGovernanceParameters` throw, `index.ts` still calls it, and
+   the preflight script exits non-zero on a bad document (§7.1). **Ten patterns
+   in total: the `deploy-workbench/bifrost/` directory and nine files.** All of
+   it lives under `deploy-workbench/`, one of the four owner-less trees
    ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)).
    Without the re-own there is a two-PR route with no human review either way:
    delete the *call*, then add `azure` to `governance-overrides.json`. Neither PR
    touches the validator, and the janitor writes Azure into every key on every
-   tick (§2). The re-own goes in the same PR because the guard is not worth
-   shipping unprotected, and it is the security-sensitive half of the diff.
+   tick (§2). The same route works through the wiring: repoint a Lambda entry
+   point at a new root handler, then add the `azure` entry there. The re-own
+   goes in the same PR because the guard is not worth shipping unprotected, and
+   it is the security-sensitive half of the diff.
    `UNMANAGED_PROVIDERS` itself lives in `governance-desired-state.ts`, a
    production module both the validator and the tests import — not in a test.
 
@@ -1785,10 +1820,11 @@ trace and uncapped spend.
    **Acceptance for step 5** — every one of these is a test against a gateway
    that cannot serve an Azure request even if permitted:
    - `npm test` green, including the classification drift test, both rewritten
-     parity tests, and the new override refusal (an override naming `azure` is
-     rejected, with a test that a legitimate override still passes). The
-     template parity test is also exercised against a template that adds
-     `azure` after `config.json` does: it must fail on the
+     parity tests, the new override refusal (an override naming `azure` is
+     rejected, with a test that a legitimate override still passes), and the
+     three call-site tests that pin the guard's wiring, the `index.ts` call
+     included. The template parity test is also exercised against a template
+     that adds `azure` after `config.json` does: it must fail on the
      `UNMANAGED_PROVIDERS` disjointness assertion, because the two inclusion
      checks alone would pass it.
    - `docs/runbooks.md` carries the Foundry section, and a reader who has never
