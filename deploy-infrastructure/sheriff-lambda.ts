@@ -312,7 +312,7 @@ export const createSheriff = (args: { provider: aws.Provider }) => {
     {
       name: SHERIFF_SECRET_NAME,
       description:
-        "Sheriff Slack app credentials (SLACK_SIGNING_SECRET, SLACK_BOT_TOKEN). Filled by hand; never by Pulumi.",
+        "Sheriff Slack app credentials (SLACK_SIGNING_SECRET, SLACK_BOT_TOKEN) and the sheriff-databricks service principal (DATABRICKS_ACCOUNT_ID, DATABRICKS_CLIENT_ID, DATABRICKS_CLIENT_SECRET). Filled by hand; never by Pulumi.",
       tags: TAGS,
     },
     { provider, import: SHERIFF_SECRET_IMPORT_ID },

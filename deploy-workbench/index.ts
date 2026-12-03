@@ -19,6 +19,7 @@ import { createBifrostDatabase } from "./rds";
 import { createBifrostEcs } from "./ecs";
 import { createBifrostDiscovery } from "./discovery";
 import { createBifrostGovernanceParameters } from "./governance-parameters";
+import { createModelMetadataOverridesParameter } from "./model-metadata-parameters";
 import { createBifrostVkMint } from "./bifrost-vk-mint";
 import { createBifrostVkJanitor } from "./bifrost-vk-janitor";
 import { WORKBENCH_ALERT_EMAIL } from "./alert-email";
@@ -616,6 +617,32 @@ export const vkBifrostMintTemplateParameterName =
 /** The overrides parameter's name, beside the template's. */
 export const bifrostGovernanceOverridesParameterName =
   governance.overrides.name;
+
+// ---------------------------------------------------------------------------
+// The committed model metadata.
+//
+// The context window, output cap and price this deployment asserts for a model
+// Bifrost's pricing datasheet does not describe yet, published as one SSM
+// `String` parameter from one committed file. The reconciler applies each entry
+// to the running gateway as a datasheet entry override, on every deploy and on
+// every tick, and retires it when upstream carries the same values
+// (`bifrost/model-metadata.ts`).
+//
+// It is its own parameter rather than a section of `config.json` because the
+// gateway file is 3,689 bytes against a 4,096-byte tier, and because Bifrost's
+// own `datasheet_overrides` block is applied at boot and cannot express
+// "retire this once upstream agrees" (`model-metadata-parameters.ts` records
+// both reasons). The reconciler's read grant names it rather than declaring it,
+// which is why it is created here, beside the other three documents that loop
+// reads.
+const modelMetadataOverrides = createModelMetadataOverridesParameter({
+  provider,
+  tags: { Project: "bifrost-virtual-keys" },
+});
+
+/** The parameter's name, for a human reading the console. */
+export const bifrostModelMetadataOverridesParameterName =
+  modelMetadataOverrides.name;
 
 // ---------------------------------------------------------------------------
 // The virtual-key mint.

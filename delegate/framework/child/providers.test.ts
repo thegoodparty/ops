@@ -1,0 +1,162 @@
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { PROVIDER_OPTIONS, resolveModel } from "./providers";
+
+// The provider seam: a model key `<provider>:<model>` resolves to a model, and a
+// bare key still means Anthropic. Nothing here makes a paid call: the requests are
+// captured at `fetch` and answered with a 400.
+
+const ARN = "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123";
+const PROFILES = JSON.stringify({ "claude-opus-5-5": ARN });
+
+type Captured = { url: string; headers: Record<string, string>; body: string };
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+/** Runs one `doGenerate` against a stubbed `fetch` and returns the request it made. */
+const capture = async (model: ReturnType<typeof resolveModel>, extra: object = {}): Promise<Captured> => {
+  let seen: Captured | undefined;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    seen = {
+      url: String(input instanceof Request ? input.url : input),
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
+      body: typeof init?.body === "string" ? init.body : "",
+    };
+    return new Response("{}", { status: 400, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  if (typeof model === "string") throw new Error("expected a model object");
+  await Promise.resolve(
+    model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }], ...extra } as never),
+  ).catch(() => undefined);
+  assert.ok(seen, "no request was made");
+  return seen;
+};
+
+test("a bare key is Anthropic, with the prefix split on the first colon only", () => {
+  const model = resolveModel("claude-opus-5-5", {});
+  assert.equal(typeof model === "string" ? model : model.provider, "anthropic.messages");
+  assert.equal(typeof model === "string" ? model : model.modelId, "claude-opus-5-5");
+  const explicit = resolveModel("anthropic:claude-opus-5-5", {});
+  assert.equal(typeof explicit === "string" ? explicit : explicit.modelId, "claude-opus-5-5");
+});
+
+test("an unknown prefix fails naming the whole key", () => {
+  assert.throws(() => resolveModel("openai:gpt-9", {}), /unknown model provider "openai" in model key "openai:gpt-9"/);
+  assert.throws(() => resolveModel("constructor:x", {}), /unknown model provider "constructor"/);
+  assert.throws(() => resolveModel("bedrock:", {}), /model key "bedrock:" has no model name/);
+});
+
+test("an unmapped Bedrock name fails naming the key, and so does a missing or bad map", () => {
+  assert.throws(
+    () => resolveModel("bedrock:claude-sonnet-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES }),
+    /"bedrock:claude-sonnet-5-5" in DELEGATE_BEDROCK_PROFILES/,
+  );
+  assert.throws(() => resolveModel("bedrock:claude-opus-5-5", {}), /"bedrock:claude-opus-5-5"/);
+  assert.throws(() => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: "{nope" }), /not valid JSON/);
+  assert.throws(() => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: "[]" }), /JSON object/);
+});
+
+test("bedrock: resolves to a Bedrock model whose id is the mapped ARN", () => {
+  const model = resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+  assert.ok(typeof model !== "string");
+  assert.equal(model.provider, "amazon-bedrock");
+  assert.equal(model.modelId, ARN);
+});
+
+test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the ARN is Claude", async () => {
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  let req: Captured;
+  try {
+    req = await capture(resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES }), {
+      responseFormat: { type: "json", schema: { type: "object", properties: { a: { type: "string" } } } },
+      providerOptions: PROVIDER_OPTIONS,
+    });
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
+  assert.ok(req.url.startsWith("https://bedrock-runtime.us-west-2.amazonaws.com/model/"), req.url);
+  assert.ok(req.url.includes(encodeURIComponent(ARN)), req.url);
+  // `modelFamily: "anthropic"` is what makes the SDK treat an ARN-named model as
+  // Claude. Native structured output (`output_config.format`) is only sent for an
+  // Anthropic model, so its presence shows both that and the pinned mode.
+  assert.match(req.body, /"output_config":\{"format":\{"type":"json_schema"/);
+});
+
+test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
+  // The pin the ticket asks for. `@ai-sdk/amazon-bedrock` reads the token itself
+  // when the client is created; with it set the request carries a bearer header and
+  // no SigV4 signature, and no AWS credential is consulted (the provider has no
+  // default-chain fallback to reach for in the first place: its only other path
+  // reads AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY).
+  const saved = { ...process.env };
+  for (const k of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"]) delete process.env[k];
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "bedrock-api-key-xyz";
+  try {
+    const req = await capture(resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES }), {
+      responseFormat: { type: "json", schema: { type: "object", properties: { a: { type: "string" } } } },
+      providerOptions: PROVIDER_OPTIONS,
+    });
+    assert.equal(req.headers.authorization, "Bearer bedrock-api-key-xyz");
+    assert.equal(req.headers["x-amz-date"], undefined);
+    assert.equal(req.headers["x-amz-security-token"], undefined);
+
+    // Even with keys present, the token wins: no signature is produced.
+    process.env.AWS_ACCESS_KEY_ID = "AKIAEXAMPLE";
+    process.env.AWS_SECRET_ACCESS_KEY = "secret";
+    const both = await capture(resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES }));
+    assert.equal(both.headers.authorization, "Bearer bedrock-api-key-xyz");
+    assert.equal(both.headers["x-amz-date"], undefined);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("with no token and no credentials Bedrock fails for lack of credentials, not by finding some", async () => {
+  const saved = { ...process.env };
+  for (const k of ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]) delete process.env[k];
+  try {
+    const model = resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+    assert.ok(typeof model !== "string");
+    let fetched = false;
+    globalThis.fetch = (async () => {
+      fetched = true;
+      return new Response("{}", { status: 400 });
+    }) as typeof fetch;
+    await assert.rejects(
+      Promise.resolve(model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] } as never)),
+      /credentials|AWS_ACCESS_KEY_ID/i,
+    );
+    assert.equal(fetched, false);
+  } finally {
+    Object.assign(process.env, saved);
+  }
+});
+
+test("fireworks: resolves to the US router on the US base URL, and the key is read from the environment", async () => {
+  const saved = process.env.FIREWORKS_API_KEY;
+  process.env.FIREWORKS_API_KEY = "fw-key";
+  try {
+    const model = resolveModel("fireworks:deepseek-v4p1-flash-1017-us", {});
+    assert.ok(typeof model !== "string");
+    assert.equal(model.modelId, "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us");
+    const req = await capture(model);
+    assert.equal(req.url, "https://us.api.fireworks.ai/inference/v1/chat/completions");
+    assert.equal(req.headers.authorization, "Bearer fw-key");
+    assert.equal(JSON.parse(req.body).model, "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us");
+  } finally {
+    if (saved === undefined) delete process.env.FIREWORKS_API_KEY;
+    else process.env.FIREWORKS_API_KEY = saved;
+  }
+});
+
+test("every call carries Anthropic's cache breakpoint and Bedrock's pinned output mode", () => {
+  assert.deepEqual(PROVIDER_OPTIONS, {
+    anthropic: { cacheControl: { type: "ephemeral" } },
+    bedrock: { structuredOutputMode: "outputFormat" },
+  });
+});

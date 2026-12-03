@@ -36,7 +36,7 @@
 #   docker build --platform linux/amd64 \
 #     -f deploy-workbench/bifrost/gateway.Dockerfile deploy-workbench/bifrost
 
-FROM maximhq/bifrost:v2.4.0@sha256:a1c90607dcfd13c1fb2f9476ceb3bb24407a50ade7fdf3e61a59fb42b09e5c57
+FROM maximhq/bifrost:v2.7.0@sha256:5d36913face05d0c55119846fd4bba12f1f7f973b8db40a9df8ff606aad01bfc
 
 USER root
 RUN apk add --no-cache aws-cli jq

@@ -175,9 +175,10 @@ export type ConfigConvergenceResult = {
  *
  * `not-run` is the scheduled tick's answer, the same way `outcome` is: this half
  * runs on the deploy only. The tick's own pricing work is the freshness half
- * (`pricing-refresh-core.ts`), which forces a sync only when a served model has
- * no catalog row — the deploy's job is the model set this repository just
- * changed, and the tick's is the row upstream published afterwards.
+ * (`pricing-refresh-core.ts`), which forces one sync on every run: the deploy's
+ * job is the model set this repository just changed, and the tick's is upstream
+ * moving afterwards — a row published, or a price or window corrected on a row
+ * that already looked right.
  *
  * `failed` does not make a converged run: the caller throws `pricing-sync-failed`
  * on it. It is reported on the result rather than thrown here because the

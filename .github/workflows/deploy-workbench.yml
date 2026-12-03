@@ -59,9 +59,9 @@ env:
   # builds it from the ECR login registry plus BIFROST_REPOSITORY and
   # BIFROST_TAG, so it cannot point at a stale tag or repository. The upgrade
   # cadence is deliberate and reviewed, not automatic; see that file.
-  BIFROST_UPSTREAM: maximhq/bifrost:v2.4.0@sha256:a1c90607dcfd13c1fb2f9476ceb3bb24407a50ade7fdf3e61a59fb42b09e5c57
+  BIFROST_UPSTREAM: maximhq/bifrost:v2.7.0@sha256:5d36913face05d0c55119846fd4bba12f1f7f973b8db40a9df8ff606aad01bfc
   BIFROST_REPOSITORY: bifrost
-  BIFROST_TAG: v2.4.0
+  BIFROST_TAG: v2.7.0
   # The derived oauth2-proxy image built below. The repository name and the
   # upstream tag are duplicated from `deploy-workbench/oauth2-proxy-image.ts`
   # because Actions cannot import a TypeScript module, and

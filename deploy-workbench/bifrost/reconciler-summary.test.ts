@@ -40,12 +40,24 @@ const configLoop = (
   pricingSyncs = 1,
 ) => ({ ...loop(outcome), pricingSyncs });
 
-/** The freshness half: a healthy run finds nothing bare and pulls nothing. */
+/** The freshness half: a healthy run pulls a datasheet and finds nothing bare. */
 const pricing = (overrides: Record<string, unknown> = {}) => ({
   outcome: "converged" as const,
-  bareBefore: 0,
   bareAfter: 0,
-  synced: 0,
+  synced: 1,
+  ...overrides,
+});
+
+/**
+ * The model-metadata half. The healthy steady state is `applied: 0, removed: 0,
+ * drift: 0`: every committed entry either does not exist or is already applied.
+ */
+const metadata = (overrides: Record<string, unknown> = {}) => ({
+  outcome: "converged" as const,
+  applied: 0,
+  removed: 0,
+  drift: 0,
+  unchanged: 0,
   ...overrides,
 });
 
@@ -58,6 +70,7 @@ const summary = (
   governance: loop(),
   config: configLoop(),
   pricing: pricing(),
+  metadata: metadata(),
   ...overrides,
 });
 
@@ -225,6 +238,7 @@ describe("the summary", () => {
       governance: loop(),
       config: configLoop(),
       pricing: pricing(),
+      metadata: metadata(),
     }).outcome, "converged");
 
     // An aborted governance loop wrote nothing, so a deploy asserting converged
@@ -235,6 +249,7 @@ describe("the summary", () => {
       governance: loop("aborted"),
       config: configLoop(),
       pricing: pricing(),
+      metadata: metadata(),
     }).outcome, "not-converged");
 
     assert.equal(summarizeRun({
@@ -243,6 +258,7 @@ describe("the summary", () => {
       governance: loop(),
       config: configLoop(),
       pricing: pricing(),
+      metadata: metadata(),
     }).outcome, "not-converged");
   });
 
@@ -257,6 +273,7 @@ describe("the summary", () => {
       governance: loop(),
       config: configLoop("not-run", 0),
       pricing: pricing(),
+      metadata: metadata(),
     });
     assert.equal(scheduled.outcome, "converged");
     assert.equal(scheduled.config.outcome, "not-run");
@@ -267,11 +284,12 @@ describe("the summary", () => {
       governance: loop(),
       config: configLoop("not-run", 0),
       pricing: pricing(),
+      metadata: metadata(),
     });
     assert.equal(deployed.outcome, "not-converged");
   });
 
-  it("keeps the three loops' counts apart", () => {
+  it("keeps every loop's counts apart", () => {
     // The plan's reason for not folding them into one: "deactivated: 0" has to
     // mean one thing.
     const run = summarizeRun({
@@ -279,7 +297,8 @@ describe("the summary", () => {
       revocation: { outcome: "ok", kept: 3, deactivated: 1, skipped: 0 },
       governance: { outcome: "converged", changed: 2, unchanged: 4, skipped: 1 },
       config: { outcome: "converged", changed: 0, unchanged: 5, skipped: 2, pricingSyncs: 1 },
-      pricing: pricing({ synced: 1, bareBefore: 2 }),
+      pricing: pricing({ synced: 1, bareAfter: 2 }),
+      metadata: metadata({ applied: 1, removed: 2, drift: 1, unchanged: 3 }),
     });
 
     assert.deepEqual(run.revocation, {
@@ -290,6 +309,16 @@ describe("the summary", () => {
     });
     assert.equal(run.governance.changed, 2);
     assert.equal(run.config.changed, 0);
+    // The two model halves are separate numbers on purpose: "0 changed" must not
+    // hide "one entry retired because upstream caught up".
+    assert.deepEqual(run.pricing, { outcome: "converged", bareAfter: 2, synced: 1 });
+    assert.deepEqual(run.metadata, {
+      outcome: "converged",
+      applied: 1,
+      removed: 2,
+      drift: 1,
+      unchanged: 3,
+    });
   });
 
   it("names the trigger, and never depends on it for what runs", () => {

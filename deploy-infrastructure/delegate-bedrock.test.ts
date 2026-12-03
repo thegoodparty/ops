@@ -12,6 +12,7 @@ import {
   delegateBedrockPolicy,
   evalRoleTrust,
   foundationModelArn,
+  profileDescription,
   profileName,
   reviewerRoleTrust,
   systemProfileArn,
@@ -236,5 +237,16 @@ describe("agreement with the management-account side", () => {
       DELEGATE_BEDROCK_EVAL_ROLE_ARN,
       `arn:aws:iam::${ACCOUNT}:role/delegate-bedrock-eval`,
     );
+  });
+});
+
+describe("inference profile description", () => {
+  it("matches the pattern Bedrock enforces on CreateInferenceProfile", () => {
+    const bedrockPattern = /^([0-9a-zA-Z:.][ _-]?)+$/;
+    for (const env of ["prod", "eval"] as const) {
+      for (const model of DELEGATE_MODEL_NAMES) {
+        assert.match(profileDescription(env, model), bedrockPattern);
+      }
+    }
   });
 });

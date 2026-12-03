@@ -40,7 +40,8 @@ const summary = (
     skipped: 2,
     pricingSyncs: 1,
   },
-  pricing: { outcome: "converged", bareBefore: 0, bareAfter: 0, synced: 0 },
+  pricing: { outcome: "converged", bareAfter: 0, synced: 1 },
+  metadata: { outcome: "converged", applied: 0, removed: 0, drift: 0, unchanged: 0 },
   ...overrides,
 });
 

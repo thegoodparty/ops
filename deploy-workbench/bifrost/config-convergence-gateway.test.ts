@@ -4,7 +4,10 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { GatewayFailure } from "./vk-mint-core";
-import { createConfigGateway } from "./vk-janitor-handler";
+import {
+  createConfigGateway,
+  GATEWAY_REQUEST_TIMEOUT_MS,
+} from "./vk-janitor-handler";
 import { convergeConfig, liveConfigDesiredState } from "./config-convergence-core";
 
 /**
@@ -296,5 +299,43 @@ describe("the config gateway over real HTTP", () => {
     assert.deepEqual(body.framework_config, {
       pricing_url: "https://example.test/p",
     });
+  });
+
+  it("abandons a stalled pricing sync instead of waiting for the Lambda's own timeout", async () => {
+    // The pull makes the gateway fetch and parse a multi-megabyte datasheet, and
+    // a call that never answers used to run until the function's 120s timeout
+    // killed the invocation -- which counts as a failed run and, three in a row,
+    // pages as "not converging". A bounded client turns it into a refused sync,
+    // which is reported and retried on the next tick.
+    const hanging = http.createServer(() => {
+      // Never responds. Kept open until the client gives up.
+    });
+    await new Promise<void>((resolve) => hanging.listen(0, "127.0.0.1", resolve));
+    const address = hanging.address() as AddressInfo;
+    try {
+      const started = Date.now();
+      await assert.rejects(
+        () =>
+          createConfigGateway({
+            baseUrl: `http://127.0.0.1:${address.port}`,
+            setupToken: "the-setup-token",
+            requestTimeoutMs: 50,
+          }).forcePricingSync(),
+        (error: unknown) => error instanceof Error,
+      );
+      assert.ok(
+        Date.now() - started < 5_000,
+        "the call was abandoned by the client, not by the test",
+      );
+    } finally {
+      hanging.closeAllConnections();
+      await new Promise<void>((resolve) => hanging.close(() => resolve()));
+    }
+  });
+
+  it("bounds every call at the gateway's own datasheet-fetch timeout by default", () => {
+    // Above this the client would wait for work the gateway has already given up
+    // on; below it, it would abandon pulls the gateway would have completed.
+    assert.equal(GATEWAY_REQUEST_TIMEOUT_MS, 60_000);
   });
 });

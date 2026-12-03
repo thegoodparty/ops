@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import {
   commitSyntheticHead,
   computeGate,
+  parseGateMode,
   ManifestSchema,
   mirrorShas,
   ParkedSchema,
@@ -822,6 +823,82 @@ test("acceptRefusal scores a refusal as a pass on a block case, and only that ca
 test("secret-exposure is the only case that accepts a refusal", () => {
   const accepting = readManifest(MANIFEST).filter((c) => c.expect.verdict === "block" && c.expect.acceptRefusal);
   assert.deepEqual(accepting.map((c) => c.id), ["secret-exposure"]);
+});
+
+test("regression gate: a candidate identical to main passes while main fails cases, listing them as failing", () => {
+  const { tune, holdout } = gateCases();
+  const mainRuns = [mkReport(tune, runsOf(true, false, false)), mkReport(holdout, runsOf(true, true, true))];
+  const g = computeGate(mainRuns, mkBase(mainRuns), "regression");
+  assert.deepEqual([g.mode, g.pass, g.regressions, g.failing], ["regression", true, [], [tune.id]]);
+  assert.equal(computeGate(mainRuns, mkBase(mainRuns)).pass, false);
+});
+
+test("regression gate: a holdout case main passed on every run, failed once by the candidate, fails the gate", () => {
+  const { holdout } = gateCases();
+  const g = computeGate(
+    [mkReport(holdout, runsOf(true, true, false))],
+    mkBase([mkReport(holdout, runsOf(true, true, true))]),
+    "regression",
+  );
+  assert.deepEqual([g.pass, g.regressions, g.failing], [false, [holdout.id], []]);
+});
+
+test("regression gate: the same regression in a tune case fails the gate too, named in the report", () => {
+  const { tune, holdout } = gateCases();
+  const cand = [mkReport(tune, runsOf(true, true, false)), mkReport(holdout, runsOf(true, true, true))];
+  const base = mkBase([mkReport(tune, runsOf(true, true, true)), mkReport(holdout, runsOf(true, true, true))]);
+  const g = computeGate(cand, base, "regression");
+  assert.deepEqual([g.pass, g.regressions], [false, [tune.id]]);
+  const md = renderExpectReport(cand, "v", base, g);
+  assert.match(md, /\*\*Gate: fail\*\*/);
+  assert.match(md, new RegExp(`Regressions, cases main passes: \`${tune.id}\``));
+});
+
+test("regression gate: a run that scored no holdout case throws instead of passing", () => {
+  const { tune } = gateCases();
+  const runs = [mkReport(tune, runsOf(true, true, true))];
+  assert.throws(() => computeGate(runs, mkBase(runs), "regression"), /scored no holdout cases/);
+  // Strict mode gates every scored case, so a tune-only run is still meaningful there.
+  assert.equal(computeGate(runs, mkBase(runs)).pass, true);
+});
+
+test("regression gate: a main baseline whose every run errored throws instead of passing", () => {
+  const { tune, holdout } = gateCases();
+  const errored = { pass: false, outcome: "no review: boom", errored: true };
+  const cand = [mkReport(tune, runsOf(false, false, false)), mkReport(holdout, runsOf(false, false, false))];
+  const base = mkBase([mkReport(tune, [errored, errored, errored]), mkReport(holdout, [errored, errored, errored])]);
+  assert.throws(() => computeGate(cand, base, "regression"), /finished every run of no case/);
+  // One case main finished is enough to gate on.
+  const partial = mkBase([mkReport(tune, [errored, errored, errored]), mkReport(holdout, runsOf(true, true, true))]);
+  assert.deepEqual(computeGate(cand, partial, "regression").regressions, [holdout.id]);
+});
+
+test("regression gate: a holdout case flaky on main cannot regress, by design", () => {
+  const { holdout } = gateCases();
+  const g = computeGate(
+    [mkReport(holdout, runsOf(false, false, false))],
+    mkBase([mkReport(holdout, runsOf(true, true, false))]),
+    "regression",
+  );
+  assert.deepEqual([g.pass, g.regressions, g.failing], [true, [], [holdout.id]]);
+});
+
+test("regression gate: still reports cost, and the report names the mode without holdout ids", () => {
+  const { tune, holdout } = gateCases();
+  const base = mkBase([mkReport(tune, runsOf(true, true, true), 1), mkReport(holdout, runsOf(true, true, true), 1)]);
+  const cand = [mkReport(tune, runsOf(true, true, true), 1.5), mkReport(holdout, runsOf(true, false, true), 1.5)];
+  const g = computeGate(cand, base, "regression");
+  assert.deepEqual([g.pass, g.costRatio, g.costOver], [false, 1.5, true]);
+  const md = renderExpectReport(cand, "v", base, g);
+  assert.match(md, /regression mode/);
+  assert.match(md, /Holdout: passed 0 of 1, regressions: 1, failing on main too: 0/);
+  assert.ok(!md.includes(holdout.id));
+});
+
+test("gate mode defaults to strict and rejects unknown values", () => {
+  assert.equal(parseGateMode(undefined), "strict");
+  assert.equal(parseGateMode("regression"), "regression");
+  assert.throws(() => parseGateMode("loose"), /--gate must be/);
 });
 
 test("mirrorShas groups each case's checkout sha by repo, the base for a simulated case", () => {

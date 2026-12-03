@@ -9,6 +9,10 @@ import {
 } from "./vk-janitor-core";
 import type { ConfigGateway } from "./config-convergence-core";
 import type { PricingRefreshGateway } from "./pricing-refresh-core";
+import type {
+  DatasheetEntryView,
+  ModelMetadataGateway,
+} from "./model-metadata";
 import { createJanitorHandler, type JanitorDeps } from "./vk-janitor-handler";
 import { VK_JANITOR_PRICING_BARE_MARKER } from "./vk-janitor-contract";
 import {
@@ -68,6 +72,13 @@ const SERVED_ONE_MODEL = JSON.stringify({
   },
 });
 
+/**
+ * The committed metadata document in its correct empty state. Every test that is
+ * not about the metadata half uses this, so the fake gateway below is never
+ * called and the summary reads `applied: 0, removed: 0, drift: 0`.
+ */
+const EMPTY_METADATA = JSON.stringify({ entries: [] });
+
 const harness = (options: {
   keys?: VirtualKey[];
   members?: readonly string[];
@@ -88,6 +99,30 @@ const harness = (options: {
   ) => ConfigGateway & PricingRefreshGateway;
   /** `GET /api/models/details` answers, keyed by `provider/id`. */
   modelDetails?: Record<string, Array<Record<string, unknown>>>;
+  /** The committed metadata document's text. Defaults to the empty document. */
+  metadataText?: string;
+  metadataError?: Error;
+  /** `GET /api/models/datasheet/entry` answers, keyed by `provider/model/mode`. */
+  datasheetEntries?: Record<string, DatasheetEntryView | null>;
+  /** Replaces the whole metadata gateway, for a test about its writes. */
+  metadataGateway?: (base: ModelMetadataGateway) => ModelMetadataGateway;
+  /** Overridable so a test can prove the shared clock without waiting 95s. */
+  gatewayHalvesBudgetMs?: number;
+  /** Overridable so a test can prove the failure margin without waiting 25s. */
+  gatewayHalvesFailureMarginMs?: number;
+  /**
+   * How long the revocation half's key list takes. The model halves' clock is
+   * armed at handler entry, so a slow earlier phase is what proves the clock is
+   * anchored there rather than at the moment the halves start.
+   */
+  gatewayListDelayMs?: number;
+  /** What `listOverrides` answers, for a test about the `retired` list. */
+  storedOverrides?: Array<{
+    id: string;
+    provider: string;
+    model: string;
+    mode: string;
+  }>;
 }) => {
   const logs: Record<string, unknown>[] = [];
   // The seam is two shapes, and the alarm reads the raw one: a structured entry
@@ -97,6 +132,8 @@ const harness = (options: {
   const lines: string[] = [];
   const updates: Array<{ id: string; body: Record<string, unknown> }> = [];
   const configPuts: Array<Record<string, unknown>> = [];
+  const overrideWrites: Array<Record<string, unknown>> = [];
+  const overrideDeletes: string[] = [];
   let pricingSyncs = 0;
 
   const directory: MembershipDirectory = {
@@ -104,7 +141,14 @@ const harness = (options: {
     listMemberUserIds: async () => options.members ?? ["user-1"],
   };
   const gateway: JanitorGateway = {
-    list: async () => ({ keys: options.keys ?? [], totalCount: options.keys?.length ?? 0 }),
+    list: async () => {
+      if (options.gatewayListDelayMs) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.gatewayListDelayMs),
+        );
+      }
+      return { keys: options.keys ?? [], totalCount: options.keys?.length ?? 0 };
+    },
     update: async (id, body) => {
       updates.push({ id, body });
       return key({ name: "updated", id });
@@ -143,6 +187,19 @@ const harness = (options: {
       modelDetails[`${provider}/${query}`] ?? [],
   };
 
+  const baseMetadataGateway: ModelMetadataGateway = {
+    getDatasheetEntry: async (provider, model, mode) =>
+      options.datasheetEntries?.[`${provider}/${model}/${mode}`] ?? null,
+    saveOverride: async (body) => {
+      overrideWrites.push(body);
+    },
+    deleteOverride: async (id) => {
+      overrideDeletes.push(id);
+      return "deleted";
+    },
+    listOverrides: async () => options.storedOverrides ?? [],
+  };
+
   const deps: JanitorDeps = {
     readSetupToken: async () => {
       if (options.tokenError) throw options.tokenError;
@@ -171,6 +228,14 @@ const harness = (options: {
       return directory;
     },
     createGateway: () => gateway,
+    readModelMetadata: async () => {
+      if (options.metadataError) throw options.metadataError;
+      return options.metadataText ?? EMPTY_METADATA;
+    },
+    createMetadataGateway: () =>
+      options.metadataGateway
+        ? options.metadataGateway(baseMetadataGateway)
+        : baseMetadataGateway,
     createConfigGateway: () =>
       options.configGateway
         ? options.configGateway(baseConfigGateway)
@@ -183,6 +248,8 @@ const harness = (options: {
       logs.push(entry);
     },
     now: () => NOW,
+    gatewayHalvesBudgetMs: options.gatewayHalvesBudgetMs,
+    gatewayHalvesFailureMarginMs: options.gatewayHalvesFailureMarginMs,
   };
 
   return {
@@ -191,6 +258,8 @@ const harness = (options: {
     lines,
     updates,
     configPuts,
+    overrideWrites,
+    overrideDeletes,
     pricingSyncs: () => pricingSyncs,
   };
 };
@@ -218,6 +287,7 @@ describe("the janitor handler", () => {
     revocation?: Record<string, unknown>;
     governance?: Record<string, unknown>;
     config?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
     pricing?: Record<string, unknown>;
     outcome?: string;
     trigger?: string;
@@ -238,13 +308,19 @@ describe("the janitor handler", () => {
     config:
       overrides.config ??
       { outcome: "not-run", changed: 0, unchanged: 0, skipped: 0, pricingSyncs: 0 },
-    // The freshness half runs on both triggers, and the harness's model set is
-    // the default file's: no providers, so nothing to check and nothing pulled.
+    // The metadata half runs on both triggers. The default document is empty, so
+    // there is nothing to assert and nothing to retire.
+    metadata:
+      overrides.metadata ??
+      { outcome: "converged", applied: 0, removed: 0, drift: 0, unchanged: 0 },
+    // The freshness half runs on every trigger and pulls once per run: on a
+    // deploy the config half has already forced it, and on a tick (or an
+    // unrecognised event, which does not run the config half) this half does, so
+    // the count is 0 or 1 by trigger rather than a constant.
     pricing: overrides.pricing ?? {
       outcome: "converged",
-      bareBefore: 0,
       bareAfter: 0,
-      synced: 0,
+      synced: (overrides.trigger ?? "unknown") === "deploy" ? 0 : 1,
     },
   });
 
@@ -649,9 +725,10 @@ describe("the janitor handler", () => {
   });
 
   /**
-   * The freshness half, which runs on both triggers: a served model the catalog
-   * cannot describe is a 128K / $0 listing in gp-pi, and the deploy's own sync
-   * cannot cover a row that appears in the datasheet after the last apply.
+   * The freshness half, which runs on both triggers. Two things it owns: one
+   * forced datasheet pull per run, so an upstream correction to a model that
+   * already looks right lands within five minutes, and the check that a served
+   * model is described at all after that pull.
    */
   it("checks the served models on a tick and pulls nothing when they are described", async () => {
     const { handler, pricingSyncs, logs, lines } = harness({
@@ -675,65 +752,20 @@ describe("the janitor handler", () => {
 
     const result = await handler({ action: "reconcile", trigger: "schedule" });
 
-    assert.equal(result.pricing.bareBefore, 0);
-    assert.equal(result.pricing.synced, 0);
-    assert.equal(pricingSyncs(), 0, "a described catalog costs reads, not downloads");
-    assert.equal(result.summary.pricing.bareAfter, 0);
-    // Nothing to report on a healthy tick, so no line: this runs every five
+    // The pull is the whole point of rung 3: a conditional one could only ever
+    // find a missing row, never an upstream price correction.
+    assert.equal(pricingSyncs(), 1, "every tick pulls the datasheet once");
+    assert.deepEqual(result.pricing, { bareAfter: 0, synced: 1, ids: [], sources: [] });
+    assert.deepEqual(result.summary.pricing, {
+      outcome: "converged",
+      bareAfter: 0,
+      synced: 1,
+    });
+    // Nothing to report on a healthy run, so no line: this runs every five
     // minutes.
     assert.ok(!logs.some((entry) => entry.event === "bifrost-pricing-refresh"));
     // And no marker, which is the line the alarm counts: a healthy tick is a
     // published zero from `defaultValue`, not a marker the filter would count.
-    assert.deepEqual(lines, []);
-  });
-
-  it("syncs from the tick when a served model is bare, and reports both counts", async () => {
-    let calls = 0;
-    const { handler, logs, lines } = harness({
-      keys: [],
-      members: ["user-1"],
-      configText: SERVED_ONE_MODEL,
-      configGateway: (base) => ({
-        ...base,
-        // The datasheet gains the row between the check and the sync, which is
-        // the whole window this step exists to close.
-        listModelDetails: async (provider, query) => {
-          calls++;
-          if (calls === 1) return [];
-          return [
-            {
-              name: query,
-              provider,
-              context_length: 868_928,
-              input_cost_per_token: 0.000001,
-            },
-          ];
-        },
-      }),
-    });
-
-    const result = await handler({ action: "reconcile", trigger: "schedule" });
-
-    assert.deepEqual(result.pricing, {
-      bareBefore: 1,
-      bareAfter: 0,
-      synced: 1,
-      ids: [],
-      sources: [],
-    });
-    assert.deepEqual(logs.at(-2), {
-      event: "bifrost-pricing-refresh",
-      outcome: "converged",
-      bareBefore: 1,
-      bareAfter: 0,
-      synced: 1,
-      ids: [],
-      sources: [],
-    });
-    assert.equal(result.summary.outcome, "converged");
-    assert.equal(result.summary.pricing.synced, 1);
-    // The sync covered the gap, so there is nothing for the alarm: a marker here
-    // would page on a run that fixed itself.
     assert.deepEqual(lines, []);
   });
 
@@ -887,7 +919,6 @@ describe("the janitor handler", () => {
     assert.equal(result.pricing.bareAfter, 1);
     assert.deepEqual(result.summary.pricing, {
       outcome: "converged",
-      bareBefore: 1,
       bareAfter: 1,
       synced: 1,
     });
@@ -895,7 +926,6 @@ describe("the janitor handler", () => {
     assert.deepEqual(line, {
       event: "bifrost-pricing-refresh",
       outcome: "converged",
-      bareBefore: 1,
       bareAfter: 1,
       synced: 1,
       ids: ["global.amazon.ergo-1.0"],
@@ -980,6 +1010,203 @@ describe("the janitor handler", () => {
       trigger: "deploy",
     });
     assert.doesNotMatch(JSON.stringify(logs), /AccessDenied/);
+  });
+
+  it("abandons the metadata half at the run deadline instead of running past it", async () => {
+    // The metadata half makes one read per entry; a gateway that answers slowly
+    // but never fails would otherwise walk the invocation past the function
+    // timeout, and the platform would kill it with no `failed` line to read.
+    const metadataText = JSON.stringify({
+      entries: [
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/a",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "deadline test",
+        },
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/b",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "deadline test",
+        },
+      ],
+    });
+    const hang = (deadline?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        deadline?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted at the deadline")),
+          { once: true },
+        );
+      });
+    const { handler } = harness({
+      keys: [],
+      members: ["user-1"],
+      metadataText,
+      gatewayHalvesBudgetMs: 50,
+      metadataGateway: (base) => ({
+        ...base,
+        getDatasheetEntry: async (_p, _m, _mode, deadline) => hang(deadline),
+      }),
+    });
+    let timer: NodeJS.Timeout;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 2_000);
+    });
+    const settled = await Promise.race([
+      handler({ action: "reconcile", trigger: "schedule" }).then(
+        () => null,
+        (error) => error,
+      ),
+      hung,
+    ]);
+    clearTimeout(timer!);
+    assert.notEqual(
+      settled,
+      "hung",
+      "the run must stop at the deadline, not hang the invocation",
+    );
+    assert.equal((settled as { code?: string }).code, "metadata-deadline");
+  });
+
+  it("spends the model halves' clock from handler entry, not from the moment they start", async () => {
+    // The platform's 120s covers the whole invocation, so a slow earlier phase
+    // (here the revocation half's key list) has to come out of the same budget.
+    // Started where the halves run rather than at handler entry -- the shape
+    // this test exists to refuse -- the metadata half would still get its full
+    // 300ms and the run would settle past the invocation's own deadline, which
+    // in production is the platform's kill with no `failed` line.
+    const metadataText = JSON.stringify({
+      entries: [
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/a",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "anchoring test",
+        },
+      ],
+    });
+    const hang = (deadline?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        deadline?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted at the deadline")),
+          { once: true },
+        );
+      });
+    const startedAt = Date.now();
+    const { handler } = harness({
+      keys: [],
+      members: ["user-1"],
+      metadataText,
+      // An earlier phase that consumes most of the invocation. The revocation
+      // half lists the keys once and the governance half lists them again, so
+      // two 200ms reads is ~400ms of a 300ms budget: by the time the metadata
+      // half runs, there is nothing left.
+      gatewayListDelayMs: 200,
+      gatewayHalvesBudgetMs: 300,
+      metadataGateway: (base) => ({
+        ...base,
+        getDatasheetEntry: async (_p, _m, _mode, deadline) => hang(deadline),
+      }),
+    });
+    let timer: NodeJS.Timeout;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 2_000);
+    });
+    const settled = await Promise.race([
+      handler({ action: "reconcile", trigger: "schedule" }).then(
+        () => null,
+        (error) => error,
+      ),
+      hung,
+    ]);
+    clearTimeout(timer!);
+    assert.notEqual(
+      settled,
+      "hung",
+      "the run must stop at the shared clock, not wait out a fresh one",
+    );
+    assert.equal(
+      (settled as { code?: string }).code,
+      "metadata-deadline",
+      "the run settles with a named failure rather than an overrun",
+    );
+    // Measured and not just named: a clock armed where the halves start would
+    // hand the stalled metadata read its full 300ms *after* the 400ms earlier
+    // phase, settling at ~700ms. Anchored at handler entry it is already
+    // expired by then, so the run ends with the earlier phase.
+    assert.ok(
+      Date.now() - startedAt < 600,
+      "the earlier phase came out of the halves' budget instead of being added to it",
+    );
+  });
+
+  it("caps the shared clock at Lambda's own remaining time less the failure margin", async () => {
+    // A context that is handed a lease with less than a full budget left is the
+    // other half of the anchoring fix: the clock must shorten to
+    // `remaining - margin`, so the `failed` line and the reply still have room
+    // after the halves stop.
+    const metadataText = JSON.stringify({
+      entries: [
+        {
+          provider: "fireworks",
+          model: "accounts/fireworks/models/a",
+          mode: "chat",
+          is_custom: true,
+          pricing_patch: { context_length: 128000 },
+          reason: "context test",
+        },
+      ],
+    });
+    const hang = (deadline?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        deadline?.addEventListener(
+          "abort",
+          () => reject(new Error("aborted at the deadline")),
+          { once: true },
+        );
+      });
+    const startedAt = Date.now();
+    const { handler } = harness({
+      keys: [],
+      members: ["user-1"],
+      metadataText,
+      gatewayHalvesBudgetMs: 60_000,
+      gatewayHalvesFailureMarginMs: 40,
+      metadataGateway: (base) => ({
+        ...base,
+        getDatasheetEntry: async (_p, _m, _mode, deadline) => hang(deadline),
+      }),
+    });
+    let timer: NodeJS.Timeout;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 1_000);
+    });
+    const settled = await Promise.race([
+      handler(
+        { action: "reconcile", trigger: "schedule" },
+        { getRemainingTimeInMillis: () => 140 },
+      ).then(
+        () => null,
+        (error) => error,
+      ),
+      hung,
+    ]);
+    clearTimeout(timer!);
+    assert.notEqual(settled, "hung", "the context's countdown must end the run");
+    assert.equal((settled as { code?: string }).code, "metadata-deadline");
+    assert.ok(
+      Date.now() - startedAt < 500,
+      "the clock is remaining-minus-margin, not the configured 60s budget",
+    );
   });
 });
 

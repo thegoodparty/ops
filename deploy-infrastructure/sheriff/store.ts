@@ -36,6 +36,7 @@ import {
   type RequestRecord,
   type RequestState,
 } from "./policy";
+import type { RoleId } from "./roles";
 
 const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -216,12 +217,13 @@ export const createStore = (
   const beginActiveGrant = async (
     identityStoreUserId: string,
     requestId: string,
+    role?: RoleId,
   ): Promise<boolean> => {
     try {
       await client.send(
         new UpdateCommand({
           TableName: tableName(),
-          Key: { pk: activePk(identityStoreUserId), sk: RECORD_SK },
+          Key: { pk: activePk(identityStoreUserId, role), sk: RECORD_SK },
           UpdateExpression:
             "SET #state = :active, requestId = :requestId, updatedAt = :now",
           ConditionExpression:
@@ -245,12 +247,13 @@ export const createStore = (
   /** Marks the active-grant lock released so a new grant may claim it. */
   const releaseActiveGrant = async (
     identityStoreUserId: string,
+    role?: RoleId,
   ): Promise<void> => {
     try {
       await client.send(
         new UpdateCommand({
           TableName: tableName(),
-          Key: { pk: activePk(identityStoreUserId), sk: RECORD_SK },
+          Key: { pk: activePk(identityStoreUserId, role), sk: RECORD_SK },
           UpdateExpression: "SET #state = :released, updatedAt = :now",
           ConditionExpression: "attribute_exists(pk)",
           ExpressionAttributeNames: { "#state": "state" },
@@ -269,11 +272,12 @@ export const createStore = (
 
   const getActiveGrant = async (
     identityStoreUserId: string,
+    role?: RoleId,
   ): Promise<{ requestId?: string; state?: string } | null> => {
     const result = await client.send(
       new GetCommand({
         TableName: tableName(),
-        Key: { pk: activePk(identityStoreUserId), sk: RECORD_SK },
+        Key: { pk: activePk(identityStoreUserId, role), sk: RECORD_SK },
       }),
     );
     return result.Item ?? null;

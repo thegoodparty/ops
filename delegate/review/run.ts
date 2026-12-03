@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runAgent } from "../framework/agent";
+import { mintBedrockToken } from "../framework/bedrock-token";
 import type { AgentConfig, AgentResult, RunOverrides, SubagentCall, ToolCallHandler, TokenUsage } from "../framework/types";
 import { pathGuardHook } from "./guards";
 import { buildRepairPrompt, buildReviewPrompt, prReviewer } from "../agents/pr-reviewer";
@@ -92,16 +93,25 @@ const ENV_ALLOW_EXACT = new Set([
   // Region, for anything that resolves an AWS endpoint by name. Not credentials.
   "AWS_DEFAULT_REGION",
   "AWS_REGION",
-  // The provider key and base URL, by name. One key today; S7 and S9 add theirs
-  // beside it.
+  // The provider keys and base URL, by name. `AWS_BEARER_TOKEN_BEDROCK` is the
+  // short-term token `reviewPass` mints per run, never a stored key, and
+  // `DELEGATE_BEDROCK_ROLE_ARN` (what it is minted from) is deliberately absent:
+  // the role stays on the parent's side of the boundary.
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_BASE_URL",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "FIREWORKS_API_KEY",
+  // Logical model name -> application inference profile ARN. Not a secret.
+  "DELEGATE_BEDROCK_PROFILES",
 ]);
 
 export const agentEnv = (
   source: NodeJS.ProcessEnv = process.env,
-): Record<string, string | undefined> =>
-  Object.fromEntries(Object.entries(source).filter(([key]) => ENV_ALLOW_EXACT.has(key)));
+  extra: Record<string, string> = {},
+): Record<string, string | undefined> => ({
+  ...Object.fromEntries(Object.entries(source).filter(([key]) => ENV_ALLOW_EXACT.has(key))),
+  ...extra,
+});
 
 // The reviewer's path confinement is `pathGuardHook` in `./guards`, which is the
 // same `confineTo` the read tools call themselves (`framework/tools.ts`). It is
@@ -384,6 +394,9 @@ type ReviewPassDeps = {
   guards?: readonly ToolCallHandler[];
   abortController?: AbortController;
   repair?: boolean;
+  /** Test hooks: the environment read for `DELEGATE_BEDROCK_ROLE_ARN`, and the token mint. */
+  env?: NodeJS.ProcessEnv;
+  mintToken?: typeof mintBedrockToken;
 };
 
 export const reviewPass = async (
@@ -391,10 +404,31 @@ export const reviewPass = async (
   deps: ReviewPassDeps,
 ): Promise<ReviewPass> => {
   const guards = [pathGuardHook(deps.cwd), ...(deps.guards ?? [])];
+
+  // The Bedrock token, minted once before anything spawns so a failure here fails
+  // the run without a child. Only when the role ARN is set: with it unset there is
+  // no STS call and the child env is what it was. The ARN is read here and never
+  // reaches `agentEnv`'s allowlist.
+  const source = deps.env ?? process.env;
+  const roleArn = source.DELEGATE_BEDROCK_ROLE_ARN;
+  let bedrockToken: string | undefined;
+  if (roleArn) {
+    try {
+      bedrockToken = await (deps.mintToken ?? mintBedrockToken)(roleArn, `review-${bundle.prNumber}`);
+    } catch (err) {
+      return {
+        status: "failed",
+        reason: `bedrock token mint failed: ${err instanceof Error ? err.message : String(err)}`,
+        costUsd: null,
+        usage: null,
+        postmortems: [],
+      };
+    }
+  }
   const run = (agentConfig: AgentConfig, prompt: string, extra: RunOverrides = {}) =>
     deps.run(agentConfig, prompt, {
       cwd: deps.cwd,
-      env: agentEnv(),
+      env: agentEnv(source, bedrockToken !== undefined ? { AWS_BEARER_TOKEN_BEDROCK: bedrockToken } : {}),
       toolCallGuards: guards,
       ...(deps.abortController !== undefined ? { abortController: deps.abortController } : {}),
       ...extra,

@@ -4,16 +4,31 @@
 > of [`bifrost-gateway.md`](./bifrost-gateway.md) and changes only
 > `deploy-workbench/bifrost/config.json`, the virtual-key template and their tests.
 >
-> Verified against: transports/v2.4.0
+> Verified against: transports/v2.7.0
 
 > The source excerpts and line references below were read at `v2.3.0`, the tag
-> they were checked against when this was written; they were re-checked at
-> `v2.4.0`, the tag now pinned, where the Fireworks adapter's `/v1/models`
-> construction, the alias handling, the datasheet lookup and the enrichment are
-> unchanged (v2.4.0 adds relays, Warp topics, new providers and Bedrock
-> converter fixes; `listModelsByKey`, `BackfillModels`, `ToBifrostListModelsResponse`,
-> `GetPricingEntryForModel` and `ApplyModelInfo` are byte-identical to `v2.3.2`).
-> The line numbers in this document are the `v2.4.0` ones.
+> they were checked against when this was written, and re-checked at `v2.4.0` and
+> again at `v2.7.0`, the tag now pinned. Every hop of the analysis is unchanged
+> across all three: the Fireworks adapter's `/v1/models` construction still comes
+> from the key's `models` and `aliases` rather than a live call
+> (`listModelsByKey` keeps its comment and its `ToBifrostListModelsResponse`
+> call), the enrichment is still `ModelCatalog.EnrichListModelsResponse` →
+> `GetPricingEntryForModel` → `ApplyModelInfo`, and the alias fallback
+> (`entry == nil && model.Alias != nil`) is still there. The line numbers in this
+> document are the `v2.4.0` ones and will have moved.
+
+> **One claim below changed at `v2.7.0`, and it is the one that matters.** The
+> document used to say there is no way to set a context window or an output cap
+> from outside the datasheet. `v2.6.0` introduced datasheet entry overrides and
+> `v2.7.0` (now pinned) completes them, so `context_length`, `max_input_tokens`,
+> `max_output_tokens` and the cost fields are all patchable, and a row for a model
+> the datasheet does not carry can be synthesized (`is_custom`). That mechanism
+> is what `deploy-workbench/bifrost/model-metadata-overrides.json` and the
+> reconciler's model-metadata half use; see
+> [`bifrost-reconciler.md`](./bifrost-reconciler.md), "Committed model metadata".
+> It does not make the Fireworks gap self-closing, because an alias's window is
+> still inherited from the row it names, but it does mean a row that upstream
+> drops can be asserted here instead of served bare.
 
 ## The bug
 
@@ -54,7 +69,9 @@ one the gateway serves. Fireworks documents the US routers
 list does not enumerate them. So even a perfect passthrough could deliver a
 context window and nothing else, and could deliver that for the base model only.
 
-**Hop 2.** `core/providers/fireworks/fireworks.go` at `transports/v2.4.0`,
+**Hop 2.** `core/providers/fireworks/fireworks.go` at `transports/v2.4.0` (the
+line numbers here are that tag's; the file is unchanged by the `v2.7.0` re-check
+below),
 `ListModels`/`listModelsByKey` (lines 80-98, unchanged from `v2.3.0`): "Fireworks serverless has no
 usable OpenAI-style /v1/models endpoint ... so models are sourced from config
 rather than a live API call". It passes the key's `models`, `blacklisted_models`
@@ -275,12 +292,20 @@ file move together.
   `bifrost-pricing-bare` marker line is what the alarm counts, because a gap in
   someone else's table is not this reconciler throwing. It still cannot fix it:
   nothing here can make upstream publish a row.
-- **Overrides patch cost only** (`patchPricing`, `datasheet/overrides.go:471`).
-  There is still no config key for context or output limits.
-- **A tag bump would not help.** `transports/v2.4.0` changes the Fireworks
-  provider only by a `disable_store` flag, and enrichment still uses
-  `GetPricingEntryForModel`. Upstream #8914 and #9201 (open, unmerged) are about
-  the live-response path of OpenAI-compatible providers, which Fireworks does not
+- **"Overrides patch cost only" is no longer true, and this is what the bump
+  fixed.** It read `patchPricing` (`datasheet/overrides.go`) and concluded there
+  was no way to set a context window or an output cap from outside the datasheet.
+  `v2.6.0` added `datasheet/entryoverrides.go` and `v2.7.0`, the current pin,
+  exposes the routes that apply one (`PUT`/`DELETE
+  /api/models/datasheet/overrides`), so a window, a cap and a price are all
+  assertable from `bifrost/model-metadata-overrides.json`, and a row upstream has
+  never carried can be synthesized with `is_custom: true`.
+- **A tag bump did not fix the Fireworks gap, and was not taken for that.**
+  `transports/v2.4.0` changed the Fireworks provider only by a `disable_store`
+  flag, and enrichment still uses `GetPricingEntryForModel` — that is still true
+  at `v2.7.0`. The bump to `v2.7.0` is for the entry-override mechanism above,
+  not for enrichment. Upstream #8914 and #9201 (open, unmerged) are about the
+  live-response path of OpenAI-compatible providers, which Fireworks does not
   use.
 - **Billing is not reconciled.** The price is Fireworks' published rate through
   Bifrost's catalog, not an invoice, so `bifrost-gateway.md` item 16 is still
@@ -311,6 +336,19 @@ datasheet for the four ids above; the handler's lookup and `ApplyModelInfo` for
 the alias; `Store.CalculateCost` for a response routed through the alias (with
 and without `ResolvedKeyAlias`); and the real `ConfigData` parser plus
 `KeyAliases.Validate` over the new `config.json`.
+
+The re-check for `v2.7.0` on 2026-12-01 repeated the same parts at the new tag and
+added the one thing the bump was for: `listModelsByKey`,
+`ToBifrostListModelsResponse`, `ModelCatalog.EnrichListModelsResponse` (it
+replaced the private handler method in `v2.4.0` and still shares one enrichment
+between the integration and native list routes), `GetPricingEntryForModel`,
+`ApplyModelInfo` and `enrichModel`'s alias fallback, all read at
+`transports/v2.7.0`; plus `datasheet/entryoverrides.go`,
+`framework/configstore/tables/modelpricing.go` and
+`framework/configstore/tables/datasheetoverride.go` for the override fields, and
+`transports/config.schema.json` at both tags to confirm the injected `config.json`
+is still valid (`additionalProperties: false`, and nothing this file sets was
+removed).
 
 The re-check for `v2.4.0` on 2026-11-04 repeated the parts that could have moved:
 the datasheet (downloaded fresh), `listModelsByKey`, `BackfillModels`,

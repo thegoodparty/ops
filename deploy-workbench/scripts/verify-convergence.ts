@@ -292,11 +292,13 @@ const retryDelayFor = (
 /** Why a run did not converge, in the words the log can print. */
 export const formatFailure = (outcome: PollOutcome): string => {
   if (outcome.kind === "converged") {
-    // The pricing sync is printed with the counts because it is the one write
-    // whose effect is invisible in the store the loop reads: `pricing syncs 1`
-    // is what says this deploy forced the datasheet refresh that makes a model
-    // added to the set list at its real window and its real price.
-    return `the reconciler converged (trigger ${outcome.summary.trigger}): config changed ${outcome.summary.config.changed}, unchanged ${outcome.summary.config.unchanged}, pricing syncs ${outcome.summary.config.pricingSyncs}; governance changed ${outcome.summary.governance.changed}, unchanged ${outcome.summary.governance.unchanged}`;
+    // The pricing sync and the metadata half are printed with the counts because
+    // their effect is invisible in the store the loops read: `pricing syncs 1`
+    // says this deploy forced the datasheet refresh, and `metadata applied 1`
+    // says a model the datasheet cannot describe was asserted by the committed
+    // file. That pair is what makes a model added to the set list at its real
+    // window and its real price.
+    return `the reconciler converged (trigger ${outcome.summary.trigger}): config changed ${outcome.summary.config.changed}, unchanged ${outcome.summary.config.unchanged}, pricing syncs ${outcome.summary.config.pricingSyncs}, prices synced ${outcome.summary.pricing.synced}; metadata applied ${outcome.summary.metadata.applied}, removed ${outcome.summary.metadata.removed}, drift ${outcome.summary.metadata.drift}; governance changed ${outcome.summary.governance.changed}, unchanged ${outcome.summary.governance.unchanged}`;
   }
   if (outcome.kind === "not-converged") {
     return `the reconciler ran and did not converge: ${outcome.reason}`;
@@ -374,7 +376,7 @@ export const main = async (
       }
       if (outcome.kind === "not-converged" && outcome.summary) {
         console.error(
-          `  revocation ${outcome.summary.revocation.outcome}, governance ${outcome.summary.governance.outcome} (changed ${outcome.summary.governance.changed}, unchanged ${outcome.summary.governance.unchanged}), config ${outcome.summary.config.outcome} (changed ${outcome.summary.config.changed}, unchanged ${outcome.summary.config.unchanged})`,
+          `  revocation ${outcome.summary.revocation.outcome}, governance ${outcome.summary.governance.outcome} (changed ${outcome.summary.governance.changed}, unchanged ${outcome.summary.governance.unchanged}), config ${outcome.summary.config.outcome} (changed ${outcome.summary.config.changed}, unchanged ${outcome.summary.config.unchanged}), metadata applied ${outcome.summary.metadata.applied} removed ${outcome.summary.metadata.removed} drift ${outcome.summary.metadata.drift}`,
         );
       }
       return 1;
