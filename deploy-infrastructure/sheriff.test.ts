@@ -48,6 +48,7 @@ import {
   SSO_PORTAL_URL,
   SWEEP_GRANTING_GRACE_MS,
 } from "./sheriff/config";
+import { ROLES } from "./sheriff/roles";
 import {
   buildApprovalBlocks,
   buildDecidedBlocks,
@@ -1038,6 +1039,7 @@ describe("handleSweep imperative paths", () => {
       deleteExpirySchedule: (async (grant: GrantRecord) => {
         calls.push(`deleteExpirySchedule:${grant.requestId}`);
       }) as any,
+      databricksAdapters: (async () => []) as any,
       calls,
     };
   };
@@ -1855,9 +1857,10 @@ describe("modal", () => {
   const modal = buildRequestModal();
   const blocks = modal.blocks as Array<Record<string, unknown>>;
 
-  it("asks for duration, reason and ticket and nothing else", () => {
+  it("asks for role, duration, reason and ticket and nothing else", () => {
     const blockIds = blocks.map((b) => b.block_id);
     assert.deepEqual(blockIds, [
+      "role_block",
       "duration_block",
       "reason_block",
       "ticket_block",
@@ -1867,7 +1870,7 @@ describe("modal", () => {
   });
 
   it("defaults the duration to PT1H and offers only the capped values", () => {
-    const duration = blocks[0].element as Record<string, unknown>;
+    const duration = blocks[1].element as Record<string, unknown>;
     assert.equal(
       (duration.initial_option as Record<string, unknown>).value,
       "PT1H",
@@ -1975,6 +1978,9 @@ describe("readSubmittedValues", () => {
     view: {
       state: {
         values: {
+          role_block: {
+            role: { selected_option: { value: "aws:admin" } },
+          },
           duration_block: {
             duration: { selected_option: { value: "PT2H" } },
           },
@@ -1991,6 +1997,7 @@ describe("readSubmittedValues", () => {
   it("extracts and trims the three fields", () => {
     const parsed = readSubmittedValues(submission());
     assert.deepEqual(parsed.values, {
+      role: ROLES[0],
       durationValue: "PT2H",
       reason: "investigating",
       ticket: "https://github.com/thegoodparty/ops/issues/2",

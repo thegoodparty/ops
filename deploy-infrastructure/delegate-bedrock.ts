@@ -55,6 +55,13 @@ export const DELEGATE_MODEL_NAMES = Object.keys(DELEGATE_MODELS) as DelegateMode
 
 export type DelegateEnv = "prod" | "eval";
 
+/**
+ * The inference profile's description. Bedrock only accepts
+ * `([0-9a-zA-Z:.][ _-]?)+` here, so no commas or other punctuation.
+ */
+export const profileDescription = (env: DelegateEnv, model: DelegateModel) =>
+  `Delegate ${env} ${model} tagged for Cost Explorer.`;
+
 export const profileName = (env: DelegateEnv, model: DelegateModel) =>
   `delegate-${env}-${DELEGATE_MODELS[model].profileSuffix}`;
 
@@ -154,7 +161,7 @@ export const createDelegateBedrock = ({ provider }: { provider: aws.Provider }) 
           `delegate-${env}-${DELEGATE_MODELS[model].profileSuffix}`,
           {
             name: profileName(env, model),
-            description: `Delegate ${env} ${model}, tagged for Cost Explorer.`,
+            description: profileDescription(env, model),
             modelSource: { copyFrom: systemProfileArn(model) },
             tags: { service: "delegate", env },
           },
