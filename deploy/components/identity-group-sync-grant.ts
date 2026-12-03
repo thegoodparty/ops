@@ -53,6 +53,10 @@ const TARGET_GROUP_ARNS = [
   // literal for the same reason as the `Engineers` ARN above: there is no
   // Pulumi resource to reference.
   "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e",
+  // The `Data Engineers` group, the target of the `data-engineers-google` pair,
+  // mirrored from `data_engineers@goodparty.org`. It approves the Databricks
+  // break-glass roles. Created in the console like the two above.
+  "arn:aws:identitystore:::group/__DATA_ENGINEERS_GROUP_ID__",
 ];
 
 // The user id and the returned membership id do not exist when the policy is
