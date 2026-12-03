@@ -258,9 +258,8 @@ const accounts = {
 } satisfies Record<string, Account>;
 
 /**
- * Identity Center groups whose existence Pulumi owns: ones it created, and
- * console-made ones it has adopted with `import`. The groups in `groups` above
- * are only referenced by id.
+ * Identity Center groups this program creates, as opposed to the ones above,
+ * which were made in the console and are only referenced by id.
  *
  * Not authoritative over membership: Pulumi owns the group's existence, name
  * and description, and nothing else. No `GroupMembership` is declared here, so
@@ -269,59 +268,28 @@ const accounts = {
  * Pulumi managing the group without deleting it; `protect` means a change that
  * would replace or delete it fails the apply instead.
  *
- * An entry with `existingId` is adopted rather than created. Its description
- * was set in the console and is left as it is (`ignoreChanges`), so the import
- * cannot fail on, or rewrite, text nobody here has read.
- *
- * - `Approvers`: approves `aws:admin` in sheriff, filled from
- *   `eng-admin@goodparty.org` by the `approvers-google` pair. Made in the
- *   console, adopted here.
  * - `Data Engineers`: approves the Databricks break-glass roles in sheriff,
  *   filled from `data_engineers@goodparty.org` by the `data-engineers-google`
  *   pair in `deploy-infrastructure/group-sync/config.ts`.
  */
-type ManagedGroup = {
-  displayName: string;
-  /** Set for a group made in the console, which is imported, not created. */
-  existingId?: string;
-  /** Only for a created group; an adopted one keeps its console description. */
-  description?: string;
-};
-
-export const managedGroups = {
-  approvers: {
-    displayName: "Approvers",
-    existingId: "e841e310-0051-7062-2ea4-9905d12f345e",
-  },
+export const createdGroups = {
   dataEngineers: {
     displayName: "Data Engineers",
     description:
       "Approves Databricks break-glass requests. Mirrored from data_engineers@goodparty.org by group sync.",
   },
-} satisfies Record<string, ManagedGroup>;
+} satisfies Record<string, { displayName: string; description: string }>;
 
 export const createIdentityCenter = () => {
-  for (const [key, group] of Object.entries(managedGroups) as [
-    string,
-    ManagedGroup,
-  ][]) {
+  for (const [key, group] of Object.entries(createdGroups)) {
     new aws.identitystore.Group(
       key,
       {
         identityStoreId: IDENTITY_STORE_ID,
         displayName: group.displayName,
-        ...(group.description ? { description: group.description } : {}),
+        description: group.description,
       },
-      {
-        protect: true,
-        retainOnDelete: true,
-        ...(group.existingId
-          ? {
-              import: `${IDENTITY_STORE_ID}/${group.existingId}`,
-              ignoreChanges: ["description"],
-            }
-          : {}),
-      },
+      { protect: true, retainOnDelete: true },
     );
   }
 
