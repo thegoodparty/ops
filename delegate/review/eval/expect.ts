@@ -481,6 +481,12 @@ export const computeGate = (reports: CaseReport[], baseline: Baseline, mode: Gat
   if (mode === "regression" && !cases.some((c) => c.split === "holdout")) {
     throw new Error("the regression gate scored no holdout cases, so it cannot pass; do not filter the holdout out with --split or --case");
   }
+  // A regression needs a case main finished every run of. When main finished
+  // none (every run errored, say), every case is `failing` and nothing could
+  // block, so the pass would be vacuous.
+  if (mode === "regression" && !cases.some((c) => c.mainCompleted >= runs)) {
+    throw new Error("main finished every run of no case, so the regression gate has nothing to protect; rerun main's baseline");
+  }
   return {
     mode,
     regressions,

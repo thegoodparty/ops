@@ -841,6 +841,17 @@ test("regression gate: a run that scored no holdout case throws instead of passi
   assert.equal(computeGate(runs, mkBase(runs)).pass, true);
 });
 
+test("regression gate: a main baseline whose every run errored throws instead of passing", () => {
+  const { tune, holdout } = gateCases();
+  const errored = { pass: false, outcome: "no review: boom", errored: true };
+  const cand = [mkReport(tune, runsOf(false, false, false)), mkReport(holdout, runsOf(false, false, false))];
+  const base = mkBase([mkReport(tune, [errored, errored, errored]), mkReport(holdout, [errored, errored, errored])]);
+  assert.throws(() => computeGate(cand, base, "regression"), /finished every run of no case/);
+  // One case main finished is enough to gate on.
+  const partial = mkBase([mkReport(tune, [errored, errored, errored]), mkReport(holdout, runsOf(true, true, true))]);
+  assert.deepEqual(computeGate(cand, partial, "regression").regressions, [holdout.id]);
+});
+
 test("regression gate: a holdout case flaky on main cannot regress, by design", () => {
   const { holdout } = gateCases();
   const g = computeGate(
