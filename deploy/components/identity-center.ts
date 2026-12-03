@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
 import {
+  IDENTITY_STORE_ID,
   INFRASTRUCTURE_ACCOUNT_ID,
   MANAGEMENT_ACCOUNT_ID,
   WORKBENCH_ACCOUNT_ID,
@@ -256,7 +257,43 @@ const accounts = {
   },
 } satisfies Record<string, Account>;
 
+/**
+ * Identity Center groups this program creates, as opposed to the ones above,
+ * which were made in the console and are only referenced by id.
+ *
+ * Not authoritative over membership: Pulumi owns the group's existence, name
+ * and description, and nothing else. No `GroupMembership` is declared here, so
+ * members are left to whatever fills the group (the group-sync job, from a
+ * Google group). `retainOnDelete` means dropping an entry from this map stops
+ * Pulumi managing the group without deleting it; `protect` means a change that
+ * would replace or delete it fails the apply instead.
+ *
+ * - `Data Engineers`: approves the Databricks break-glass roles in sheriff,
+ *   filled from `data_engineers@goodparty.org` by the `data-engineers-google`
+ *   pair in `deploy-infrastructure/group-sync/config.ts`.
+ */
+export const createdGroups = {
+  dataEngineers: {
+    displayName: "Data Engineers",
+    description:
+      "Approves Databricks break-glass requests. Mirrored from data_engineers@goodparty.org by group sync.",
+  },
+} satisfies Record<string, { displayName: string; description: string }>;
+
 export const createIdentityCenter = () => {
+  for (const [key, group] of Object.entries(createdGroups)) {
+    new aws.identitystore.Group(
+      key,
+      {
+        identityStoreId: IDENTITY_STORE_ID,
+        displayName: group.displayName,
+        description: group.description,
+      },
+      { protect: true, retainOnDelete: true },
+    );
+  }
+
+
   const entries = Object.entries(permissionSets) as [string, PermissionSet][];
 
   // Each set's ARN, by key, for the assignments below to read.
