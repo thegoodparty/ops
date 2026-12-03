@@ -44,7 +44,7 @@ describe("githubActionsPulumiPreview", () => {
     // workbench and infrastructure preview roles, asserted separately below.
     // The ECR Public login token reads nothing and pushes nothing.
     const readOnly =
-      /^(s3:(Get|List)|ssm:Get|secretsmanager:(Describe|GetResourcePolicy)|ecs:Describe|sts:AssumeRole$|ecr-public:GetAuthorizationToken$|sts:GetServiceBearerToken$)/;
+      /^(s3:(Get|List)|ssm:Get|secretsmanager:(Describe|GetResourcePolicy)|ecs:Describe|identitystore:DescribeGroup$|sts:AssumeRole$|ecr-public:GetAuthorizationToken$|sts:GetServiceBearerToken$)/;
     for (const action of actions()) {
       assert.match(action, readOnly, `${action} is not read-only`);
     }
@@ -99,6 +99,21 @@ describe("githubActionsPulumiPreview", () => {
     ).sort();
     assert.deepEqual(resources, [
       "arn:aws:secretsmanager:us-west-2:333022194791:secret:DELEGATES-??????",
+    ]);
+  });
+
+  // An import of a console-made group reads it on preview. Only the group's
+  // metadata, only the groups being adopted, and never a membership or user.
+  it("reads only the adopted groups' metadata in Identity Center", () => {
+    const identity = actions().filter((a) => a.startsWith("identitystore:"));
+    assert.deepEqual(identity, ["identitystore:DescribeGroup"]);
+    const statement = githubActionsPulumiPreview.Statement.find(
+      (s) => s.Sid === "AdoptedGroupMetadata"
+    );
+    assert.ok(statement);
+    assert.deepEqual(statement.Resource, [
+      "arn:aws:identitystore::333022194791:identitystore/d-9267e5cf96",
+      "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e",
     ]);
   });
 

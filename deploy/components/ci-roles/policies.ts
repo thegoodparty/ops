@@ -1155,6 +1155,23 @@ export const githubActionsPulumiPreview: PolicyDocument = {
       Action: ["ecr-public:GetAuthorizationToken", "sts:GetServiceBearerToken"],
       Resource: "*",
     },
+    {
+      Sid: "AdoptedGroupMetadata",
+      Effect: "Allow",
+      // Importing an Identity Center group into Pulumi reads it first, and a
+      // preview of that import fails without this read. Found by the preview of
+      // the `Approvers` import, which failed on `DescribeGroup`. Group metadata
+      // only (name and description, no members), scoped to the identity store
+      // and the one console-made group being adopted. A group Pulumi created
+      // is not read on preview, since previews do not refresh. Last, for the
+      // same reason as the assumes above.
+      Action: ["identitystore:DescribeGroup"],
+      Resource: [
+        "arn:aws:identitystore::333022194791:identitystore/d-9267e5cf96",
+        // Approvers
+        "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e",
+      ],
+    },
   ],
 };
 
