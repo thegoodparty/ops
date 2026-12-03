@@ -18,6 +18,7 @@ import {
   type PolicyDocument,
 } from "./bifrost-vk-mint";
 import { BIFROST_CONFIG_PARAMETER_NAME, secretArnPattern } from "./ecs";
+import { MODEL_METADATA_OVERRIDES_PARAMETER_NAME } from "./model-metadata-parameters";
 import { WORKBENCH_ALERT_EMAIL } from "./alert-email";
 import { BIFROST_DISCOVERY_DNS_NAME } from "./discovery";
 import {
@@ -191,7 +192,7 @@ export const VK_JANITOR_RESERVED_CONCURRENCY = 1;
  * that runs on the tick and not on the deploy, so a description that named only
  * the deploy-time work would be wrong about the schedule.
  */
-export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost keys of departed Engineers, converges governance and live config, and re-prices served models when unpriced, every ${VK_JANITOR_INTERVAL_MINUTES} minutes and on each workbench deploy (docs/bifrost-virtual-keys.md step 5, docs/bifrost-reconciler.md steps 3-4).`;
+export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost keys of departed Engineers, converges governance, live config and committed model metadata, re-prices served models, every ${VK_JANITOR_INTERVAL_MINUTES} minutes and per deploy (docs/bifrost-virtual-keys.md step 5, docs/bifrost-reconciler.md steps 3-4).`;
 
 /**
  * The rule's own description, derived from the same interval so the two cannot
@@ -199,7 +200,7 @@ export const VK_JANITOR_FUNCTION_DESCRIPTION = `Deactivates Bifrost keys of depa
  * trigger rather than the work, and it is exported for the same reason as the
  * one above: the length guard has to see the interpolated value.
  */
-export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys, the gateway's live config and its model pricing every ${VK_JANITOR_INTERVAL_MINUTES} minutes.`;
+export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys, the gateway's live config, its model metadata and its model pricing every ${VK_JANITOR_INTERVAL_MINUTES} minutes.`;
 
 /**
  * The execution role's description, which is a separate string from the
@@ -208,7 +209,7 @@ export const VK_JANITOR_RULE_DESCRIPTION = `Reconciles Bifrost virtual keys, the
  * sends; nothing reads it.
  */
 export const VK_JANITOR_ROLE_DESCRIPTION =
-  "Bifrost reconcile loop: deactivates virtual keys whose owner has left the Engineers group, converges every managed key to the committed governance, and refreshes model pricing for served models (steps 5 of docs/bifrost-virtual-keys.md, 3 and 4 of docs/bifrost-reconciler.md).";
+  "Bifrost reconcile loop: deactivates virtual keys whose owner has left the Engineers group, converges every managed key to the committed governance, applies the committed model metadata and refreshes model pricing for served models (steps 5 of docs/bifrost-virtual-keys.md, 3 and 4 of docs/bifrost-reconciler.md).";
 
 /**
  * The address the failure alarm emails. The same group alias the spend alerts
@@ -323,6 +324,9 @@ export const vkJanitorEnvironment = (): Record<string, string> => ({
   TEMPLATE_PARAMETER_NAME: VK_MINT_TEMPLATE_PARAMETER_NAME,
   OVERRIDES_PARAMETER_NAME: GOVERNANCE_OVERRIDES_PARAMETER_NAME,
   CONFIG_PARAMETER_NAME: BIFROST_CONFIG_PARAMETER_NAME,
+  // The committed model metadata, and the fourth parameter the grant below
+  // covers. Same rule as the three above: a name, never a value.
+  METADATA_PARAMETER_NAME: MODEL_METADATA_OVERRIDES_PARAMETER_NAME,
 });
 
 /** Lambda's own trust. Nothing else may assume this role. */
@@ -338,20 +342,23 @@ export const vkJanitorTrust = {
 } as const;
 
 /**
- * The three SSM parameters the reconciler's desired state lives in, in the
+ * The four SSM parameters the reconciler's desired state lives in, in the
  * account's partition.
  *
  * `/bifrost/config` is here because the plan's step 3 names it: the grant is one
- * policy on three parameters, and issuing it in one place is the point. The
+ * policy on four parameters, and issuing it in one place is the point. The
  * governance loop reads the two governance documents; `/bifrost/config` is step
  * 4's half, read by the config loop the deploy's invoke reaches and by every
- * scheduled tick after it. Granting it in step 3 and exercising it in step 4 is
- * deliberate: a reconciler that has to grow a permission after the fact is a
- * reconciler whose first real run is an `AccessDenied`. It is read-only, on
- * three named parameters, with no wildcard.
+ * scheduled tick after it; `/bifrost/model-metadata-overrides` is the model
+ * metadata half, read on both triggers for the same reason. Granting each in the
+ * step that issues the policy and exercising it later is deliberate: a reconciler
+ * that has to grow a permission after the fact is a reconciler whose first real
+ * run is an `AccessDenied`. It is read-only, on four named parameters, with no
+ * wildcard.
  */
 export const RECONCILER_PARAMETERS = [
   BIFROST_CONFIG_PARAMETER_NAME,
+  MODEL_METADATA_OVERRIDES_PARAMETER_NAME,
   ...RECONCILER_PARAMETER_NAMES,
 ] as const;
 
@@ -360,9 +367,10 @@ export const RECONCILER_PARAMETERS = [
  *
  * A name-derived ARN so this policy stays a pure function a test can read, the
  * same way the secret grant is. `/bifrost/config`'s own resource is created by
- * `ecs.ts`, and the names are constants shared with the parameters themselves,
- * so the grant and the resources cannot disagree about which parameter is which.
- * The account is the workbench one, named and not a wildcard: these three
+ * `ecs.ts` and the metadata document's by `model-metadata-parameters.ts`, and
+ * the names are constants shared with the parameters themselves, so the grant
+ * and the resources cannot disagree about which parameter is which.
+ * The account is the workbench one, named and not a wildcard: these four
  * parameters are this account's.
  */
 export const reconcilerParameterArns = (args: { region: string }): string[] =>
@@ -373,7 +381,7 @@ export const reconcilerParameterArns = (args: { region: string }): string[] =>
 
 /**
  * The execution role's whole grant: assume the one reader role, read the one
- * setup-token secret, read the three reconciler parameters, write its own log
+ * setup-token secret, read the four reconciler parameters, write its own log
  * streams.
  *
  * Deliberately absent, and asserted by `bifrost-vk-janitor.test.ts`:
@@ -428,7 +436,7 @@ export const vkJanitorExecutionPolicy = (args: {
       Sid: "ReadReconcilerParameters",
       Effect: "Allow",
       Action: ["ssm:GetParameter"],
-      // Three names, no wildcard on the name itself, so the grant reaches
+      // 4 names, no wildcard on the name itself, so the grant reaches
       // exactly the parameters the desired state is in.
       Resource: reconcilerParameterArns({ region: args.region }),
     },

@@ -98,7 +98,7 @@ restart remains, and "What this is not" says so.
 
 Established from the source at `transports/v2.3.2` (git tag
 `transports/v2.3.2`, commit `a05ea20`), not from the docs. Those are the tags
-and line numbers the table was read at; the image is now pinned at `v2.4.0`
+and line numbers the table was read at; the image is now pinned at `v2.7.0`
 (`deploy-workbench/bifrost-image.ts`), and the citations below have **not** been
 re-walked at it. What was re-checked at `v2.4.0` is that every route the
 reconciler calls still exists with the same shape (`PUT /api/config`,
@@ -305,24 +305,57 @@ computation:
 Same desired-state computation, two callers, and the minter is a third
 (decision 7).
 
-**Amendment, 2026-12-01: a third job, on both triggers.** The gateway's model
+**Amendment, 2026-12-01: a fourth job, on both triggers.** The gateway's model
 metadata comes from a datasheet outside this repository, and a model the
 datasheet lacks is listed bare — no context window, no price — rather than
 refused. That is what left `global.amazon.ergo-1.0` at a 128K window and $0 in
 `gp-pi` for the day after it was added to the model set. So the reconciler also
-carries a **pricing refresh** (`bifrost/pricing-refresh-core.ts`): it reads
-`GET /api/models/details` for every name the committed file serves, grouped by
-the datasheet row each name inherits, and forces `POST /api/pricing/force-sync`
-only when a group is bare. It runs on **both** triggers, which is a deliberate
-departure from decision 16's "one deploy" bound: that bound is about rewriting a
-person's dashboard edit, and this is the opposite kind of work — converging the
-gateway to something outside the repository, with the only write being a refused
-or absent row. The deploy's forced sync stays, as the immediate path for a model
-*this* repository adds; the tick is the only path for a row *upstream* adds,
-which is the direction the incident ran in. The freshness ladder and its failure
+carries a **pricing refresh** (`bifrost/pricing-refresh-core.ts`): one forced
+`POST /api/pricing/force-sync` per run, then `GET /api/models/details` for every
+name the committed file serves, grouped by the datasheet row each name inherits,
+with a bare group reported into `bareAfter` rather than failing the run. It
+runs on **both** triggers, which is a deliberate departure from decision 16's
+"one deploy" bound: that bound is about
+rewriting a person's dashboard edit, and this is the opposite kind of work —
+converging the gateway to something outside the repository. The pull is
+unconditional on purpose: a conditional one could only discover a missing row,
+never an upstream correction to a row that already looks right. The deploy's
+forced sync stays, as the immediate path for a model *this* repository adds, and
+a deploy therefore does not pull twice. The freshness ladder and its failure
 rules are in [`bifrost-gateway.md`](./bifrost-gateway.md), "Model metadata and
 pricing freshness". The pricing refresh throws nothing for a bare row: see
 decision 20, which reverses the earlier "loud failure" of this same amendment.
+
+**Amendment, 2026-12-01 (later the same day): a fifth job, the committed model
+metadata, and the image bump it needs.** Freshness cannot fix a model the
+datasheet does not describe at all, and the operator's requirement is that a new
+model serves with its correct window, cap and price the moment it lands, not
+within the hour. So the reconciler also applies
+`bifrost/model-metadata-overrides.json` to the gateway as **datasheet entry
+overrides**, and retires each entry when upstream carries the same values. That
+mechanism is `v2.6.0`-and-later, which is why `deploy-workbench/bifrost-image.ts`
+now pins `v2.7.0`. It runs on both triggers for the same reason the pricing
+refresh does. The design is below ("Committed model metadata") and the decision
+is 19.
+
+**Amendment, 2026-12-02: one run-level clock for the two model halves, armed at
+handler entry.** A per-call bound is not a bound on the run. With the pull
+unconditional, a tick makes twelve bounded calls — one sync, then one
+`GET /api/models/details` per served model — and twelve 60s bounds add up past
+the function's 120s timeout, which the platform answers with a kill that counts
+toward the `Errors` alarm and leaves no `failed` line to read. Both halves
+therefore share one `GATEWAY_HALVES_BUDGET_MS` (95s) clock, and the metadata half
+also takes the same signal so its per-entry reads cannot sum either. The clock
+is armed **before the first await**, not where the halves start: revocation,
+governance and the deploy's config half spend from the same invocation, so a
+slow one of those leaves the halves a shortened or already-expired signal
+(`remaining - GATEWAY_HALVES_FAILURE_MARGIN_MS` when Lambda's context is
+available) rather than a fresh 95s that pushes the abort past the platform's
+deadline. Expiry is named, not silent: `metadata-deadline` for the metadata
+half, `config-unavailable` for the pricing half, and the pricing half's own
+`PRICING_REFRESH_BUDGET_MS` (45s) stays inside the shared clock because a cap
+may only shorten it. The failure margin is what keeps the "95s of the 120"
+claim true on a late or part-spent lease, and what makes it testable at all.
 
 **Two triggers, for two different bounds.** The governance loop is a schedule
 because a person's override should land without a deploy, and 5 minutes is a
@@ -475,11 +508,67 @@ reconciler therefore composes the **complete** desired set for every `PUT`, from
 the template, the override and whatever the key must keep, and never sends a
 partial one hoping for a merge.
 
+### Committed model metadata
+
+A model the datasheet has never carried cannot be fixed by reading the datasheet
+sooner, and the deployment's own answer to that is a small committed document the
+reconciler applies itself.
+
+- **The document.** `deploy-workbench/bifrost/model-metadata-overrides.json`,
+  published as `/bifrost/model-metadata-overrides` by
+  `deploy-workbench/model-metadata-parameters.ts` on every apply, exactly as the
+  two governance documents are. One entry per `(provider, model, mode)`; the
+  fields it asserts are a closed list — `context_length`, `max_input_tokens`,
+  `max_output_tokens`, `input_cost_per_token`, `output_cost_per_token`,
+  `cache_read_input_token_cost`, `cache_creation_input_token_cost` — and every
+  entry carries `is_custom` (the datasheet has no row for this model) and a
+  `reason` for the reviewer who will delete it. The file validates at apply time,
+  so a typo fails a preview rather than a tick: `checkModelMetadataOverrides`,
+  the same shape as `checkGovernanceOverrides`.
+- **Why not `config.json`'s `datasheet_overrides`.** Bifrost reads that block at
+  boot (`loadDatasheetOverridesFromFile`) and a file entry then stands until the
+  file changes. That cannot express retiring an entry when upstream agrees, and
+  the gateway file has about 400 bytes of headroom under a 4 KiB tier anyway.
+- **The loop.** `bifrost/model-metadata.ts`, one
+  `GET /api/models/datasheet/entry?provider=&model=&mode=` per entry, then
+  exactly one of: `PUT /api/models/datasheet/overrides` (apply), `DELETE
+  /api/models/datasheet/overrides/{id}` (retire), or nothing.
+- **Upstream adoption is automatic; removing an override is declared.** Upstream
+  carrying the row and agreeing with every asserted field means the assertion has
+  done its job: the override is deleted, upstream is the source again, and the run
+  logs `upstream-adopted` naming the model so the entry can be dropped from the
+  file in the next review. Upstream carrying the row and disagreeing means ours
+  stays applied and the run logs `drift` with the field names.
+- **Deleting an entry does not delete its override, and the document says so with
+  a second list.** Nothing in the gateway records that an override was ours, so a
+  reconciler that deleted every override the file does not name would destroy a
+  person's hand-made edit on the same store. Removal is therefore a declared act:
+  the target goes in the `retired` array (`{ provider, model, mode, reason }`),
+  the reconciler makes one list call, deletes exactly the stored overrides on a
+  named target, and logs `retired`. A target may not be in both lists, and a
+  target stays in `retired` until a review removes it — a target with nothing left
+  to delete is simply `unchanged`. The reconciler never edits the committed file.
+- **The summary counts it as its own section.** `metadata.applied`,
+  `metadata.removed`, `metadata.drift` and `metadata.unchanged` in the run
+  summary, alongside `config.changed` and `pricing.bareAfter`. `applied` and
+  `removed` are counts of targets, not fields; `unchanged` is the steady state
+  for a model upstream has not caught up with.
+- **Failure is loud.** `metadata-unavailable` for a refused read and
+  `metadata-override-failed` for a refused write, a refused delete, or a stored
+  override with no id to delete by. A model is served wrong until the override
+  lands, so a silently failed apply is exactly the incident with a log line.
+
+What it does not do: assert anything upstream already describes correctly (there
+is no entry for it, and the ladder keeps that fresh), or rewrite the committed
+file when upstream disagrees (that is a review, and decision 19 says why).
+
 ### What the governance API accepts, and why that is enough
 
 `UpdateVirtualKeyRequest` at `governance.go:436-479` — line numbers in this
-paragraph are `transports/v2.4.0`'s, the current pin, because a provider entry
-now carries a `budgets` field that the older ones did not — accepts, and the
+paragraph are `transports/v2.4.0`'s, the tag this list was read at, because a
+provider entry now carries a `budgets` field that the older ones did not. Re-read
+at `v2.7.0`, the current pin, the struct is unchanged and every field line below
+is the same — accepts, and the
 handler applies: `budgets` as `[]CreateBudgetRequest`, which "replaces all VK-level
 budgets" (`:458`); `provider_configs[]` with `allowed_models`,
 `blacklisted_models`, `budgets`, `model_budgets`, `rate_limit`, `weight` and
@@ -915,7 +1004,8 @@ per-provider number and not a fleet-wide one for a reason the evidence supports:
 Bedrock is where the expensive models are, and a person who has exhausted
 Bedrock for the month can still reach Fireworks.
 
-**What it enforces, and what it does not.** At `transports/v2.4.0` the create and
+**What it enforces, and what it does not.** At `transports/v2.4.0` (the tag this
+was read at; the pin has since moved to `v2.7.0`) the create and
 update routes both take `budgets` inside a `provider_configs` entry
 (`transports/bifrost-http/handlers/governance.go:379` and `:445`), and the entry's
 budgets are written to that entry's virtual-key-scoped model config
@@ -965,6 +1055,51 @@ only.** Overrides naming individuals are how a person gets a different number,
 but the fleet's default has to live in the template or it is a list somebody has
 to maintain by hand, and the reconciler's rule is that a template value applies to
 everybody — which is exactly what a fleet-wide $1500 Bedrock cap is.
+
+### 19. Model metadata is committed, applied by the reconciler, and retired when upstream agrees
+
+Decision 8's rule (git is the source, through an SSM parameter) now covers model
+metadata as well as key governance, and the lifecycle is the part that is new.
+
+- **A committed file, not the gateway's own block.** Bifrost would take the
+  overrides from `config.json` at boot, and that is rejected for two reasons: the
+  gateway file has about 400 bytes of headroom under a 4 KiB `String` tier, and a
+  file entry stands until the file changes, which cannot express "retire this once
+  upstream agrees".
+- **Applied on both triggers.** A deploy is the moment a model enters the set; a
+  tick is the moment upstream catches up. Bounding it at the deploy (decision 16's
+  shape) would leave an assertion standing for the life of the image.
+- **Upstream adoption is automatic, and only on agreement.** Upstream carrying
+  the row and matching every asserted field deletes the override, so a later
+  upstream correction lands by itself. Upstream carrying the row and disagreeing
+  keeps ours and reports drift, because the file is a deliberate assertion about
+  a model upstream gets wrong or has not corrected yet.
+- **Removal is a declared act, because nothing records ownership.** Deleting an
+  entry stops the assertion and leaves the stored override applying, and the
+  gateway's override store has no owner field to tell a leftover of ours from a
+  person's edit. So the document has a `retired` list: naming a target there is
+  what authorises deleting the overrides on it. Inferred deletion ("everything the
+  file does not name") was rejected for exactly the reason it is tempting — it
+  would delete a hand-made override with no trace and no review.
+- **The reconciler never edits the file.** A drift report or an adopted entry is
+  a review that changes the JSON. A robot rewriting a reviewed file would make
+  the review meaningless, and the file is the only place a person can see what
+  this deployment claims.
+- **A failed apply fails the invocation.** The model is wrong until the override
+  lands, which is the whole reason the half exists. That is the opposite call to
+  decision 20's, and deliberately so: an override this deployment failed to apply
+  is our own breakage, while a row upstream has not published is theirs.
+- **The image moves with it.** Datasheet entry overrides arrive in the
+  `v2.6.0` line, so the pin moves to `v2.7.0`; the migration review, the digest
+  re-resolution and the rollback consequences are in
+  `deploy-workbench/bifrost-image.ts`.
+
+Rejected: **an overlay hosted as a merged datasheet.** The gateway would have to
+be handed a whole table we maintain, including every upstream row, so an upstream
+correction would never arrive without us regenerating it. Rejected: **a
+`config.json` section.** See above. Rejected: **reporting a failed apply** instead
+of failing it, which is the shape decision 20 uses for upstream's gaps and not for
+ours.
 
 ### 20. A persistent gap in upstream's table is its own alarm, not a thrown failure
 
@@ -1024,6 +1159,7 @@ Read from the code, not from memory.
 | Digest allowlist | new, in `ecs.ts` or beside it | none | committed paths, covering `providers.*.keys[].value` and the four whole keys, with a two-way drift test |
 | Governance template parameter | `bifrost-vk-mint.ts:100`, `:383-392` | `/bifrost/vk-mint-template`, 704 bytes as written | unchanged name, gains the budgets/rate-limit shape (839 bytes today, decision 18) |
 | Overrides parameter | new | none | `/bifrost/governance-overrides`, one String |
+| Model metadata parameter | new (2026-12-01) | none | `/bifrost/model-metadata-overrides`, one String, published from `bifrost/model-metadata-overrides.json` |
 | Parameter tier | `ecs.ts:590-593` records the ceiling | standard | standard until 4 KiB, then `Advanced` |
 | `stopTimeout` | `ecs.ts:270`, `:1265-1266` | `120` | unchanged (kept from #437) |
 | `deploymentCircuitBreaker` | `ecs.ts:1516-1522` | `{ enable, rollback }` | unchanged (kept from #437) |
@@ -1031,11 +1167,13 @@ Read from the code, not from memory.
 | `healthCheckGracePeriodSeconds` | `ecs.ts:504` | `160`, derived | unchanged |
 | Target-group timing | `ingress.ts:284`, `:311-314` | 30s deregistration, 10s interval, 2 healthy, 3 unhealthy | unchanged |
 | Reconciler timeout / concurrency | `bifrost-vk-janitor.ts:107`, `:110-117`, `:120` | 120s / 1 | unchanged; the deploy's retry window is pinned above the 120s timeout, because a throttle must not read as a convergence failure |
+| Model-halves clock | `bifrost/vk-janitor-handler.ts`, `GATEWAY_HALVES_BUDGET_MS` | none (per-call 60s only) | 95s shared by the metadata and pricing halves, armed at handler entry and clamped to Lambda's `getRemainingTimeInMillis()` less `GATEWAY_HALVES_FAILURE_MARGIN_MS` (25s); the pricing cap (`PRICING_REFRESH_BUDGET_MS`, 45s) stays inside it |
 
 Notes that belong with the table:
 
 - **The janitor's IAM changes and two of its tests reverse.** It gains
-  `ssm:GetParameter` on `/bifrost/config` and on the two governance parameters,
+  `ssm:GetParameter` on `/bifrost/config`, on the two governance parameters and
+  (since 2026-12-01) on `/bifrost/model-metadata-overrides`,
   and `deploy-workbench/bifrost-vk-janitor.test.ts` asserts the opposite today:
   "grants no identitystore action, no SSM, no CreateLogGroup and no KMS"
   (`:233-245`) and "reads no SSM template and declares no SSM parameter"
@@ -1245,7 +1383,7 @@ In this repository:
 | The spend-alert wiring an alarm would join | `deploy-workbench/index.ts:290-352`; `deploy-infrastructure/group-sync-lambda.ts:355-400` (the topic and its CloudWatch policy) |
 
 In Bifrost, at `transports/v2.3.2` (commit `a05ea20`), which is the tag these
-lines were read at; the pin has since moved to `v2.4.0` and the line numbers
+lines were read at; the pin has since moved to `v2.7.0` and the line numbers
 below are the `v2.3.2` ones:
 
 | Fact | Source |
@@ -1269,8 +1407,9 @@ below are the `v2.3.2` ones:
 | A budget duration is validated, and duplicates are refused | `governance.go:905-919` |
 | There are 66 config-store tables at this tag | `framework/configstore/tables/`, 66 `TableName()` methods |
 
-At the current pin, `transports/v2.4.0`, read for decision 18 (the line numbers
-above describe `v2.3.2` and have drifted):
+At `transports/v2.4.0`, read for decision 18 (the pin has since moved to
+`v2.7.0`; this table is the `v2.4.0` reading, and the line numbers above
+describe `v2.3.2` and have drifted):
 
 | Fact | Source |
 |---|---|

@@ -132,7 +132,8 @@ export type JanitorGateway = {
  * as long as the gap lasted -- and a real convergence failure behind it would
  * then notify nobody. It gets its own metric filter and alarm instead, on the
  * `bifrost-pricing-bare` marker line the handler writes
- * (`bifrost-vk-janitor.ts`, `VK_JANITOR_PRICING_ALARM_NAME`).
+ * (`bifrost-vk-janitor.ts`, `VK_JANITOR_PRICING_ALARM_NAME`, decision 20 of
+ * `docs/bifrost-reconciler.md`).
  *
  * `pricing-sync-failed` is the config half's third: the model catalog refused
  * `POST /api/pricing/force-sync`. It has its own code because it is the one
@@ -147,7 +148,27 @@ export type JanitorFailureCode =
   | "desired-state-unavailable"
   | "config-unavailable"
   | "convergence-failed"
-  | "pricing-sync-failed";
+  | "pricing-sync-failed"
+  /**
+   * The metadata half ran out of the run's shared budget.
+   *
+   * Reported rather than left to the platform: the model halves share one
+   * deadline (`GATEWAY_HALVES_BUDGET_MS`), armed at handler entry so the earlier
+   * phases spend from it too, and an expired one is abandoned with this name so
+   * a reader gets a code instead of an unexplained kill.
+   */
+  | "metadata-deadline"
+  /**
+   * The datasheet entry could not be read, so whether upstream carries the
+   * assertion is unknown. A read outage, not an answer about the catalog.
+   */
+  | "metadata-unavailable"
+  /**
+   * The override could not be applied or retired. The loud one: a model is
+   * served wrong until it lands, which is the whole reason the metadata half
+   * exists, so a refused write fails the invocation rather than reporting.
+   */
+  | "metadata-override-failed";
 
 export class JanitorFailure extends Error {
   constructor(

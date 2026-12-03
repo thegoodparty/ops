@@ -66,13 +66,12 @@ export type RevocationSummary = {
  * The config half's summary: a loop summary plus the one write that is not a
  * diff.
  *
- * `pricingSyncs` is a separate type rather than a field every loop carries
- * because only this half does it, and a field governance had to set to a constant
- * 0 would read as "governance synced nothing" rather than "governance does not do
+ * `pricingSyncs` is a separate field rather than part of `changed` because only
+ * this half does it, and a field governance had to set to a constant 0 would
+ * read as "governance synced nothing" rather than "governance does not do
  * that". It is a count, like `changed`: 1 on a deploy, 0 on a tick, because
  * decision 16 bounds *config convergence* at one deploy. The tick's own pricing
- * work is the freshness half below, and it pulls a datasheet only when a served
- * model has no catalog row.
+ * work is the freshness half below, which now pulls a datasheet on every run.
  */
 export type ConfigLoopSummary = LoopSummary & {
   /** How many pricing syncs this run forced. A deploy forces exactly one. */
@@ -81,34 +80,66 @@ export type ConfigLoopSummary = LoopSummary & {
 
 /**
  * The freshness half's summary: the models the workbench set serves that the
- * catalog could not describe, before and after its one forced sync.
+ * catalog could not describe, after this run's one forced sync.
  *
- * `outcome` is `converged` on every run that returns at all, because the only
- * other state is a bare row that survived the sync — and that is reported, not
- * thrown (`pricing-refresh-core.ts`): the run converges with `bareAfter`, and
- * the alarm counts the `bifrost-pricing-bare` marker line. Keeping the field
- * means the three loops read alike and the poll's `LOOP_FIELDS` check still
- * means what it says.
+ * `outcome` is `converged` on every run that returns at all: a row that is still
+ * bare after the pull is reported through `bareAfter`, not thrown (decision 20),
+ * so it never reaches a caller as a `FunctionError`, and the alarm counts the
+ * `bifrost-pricing-bare` marker line. Keeping the field means the three loops
+ * read alike and the poll's `LOOP_FIELDS` check still means what it says.
  *
- * `bareBefore` and `bareAfter` are counts of served ids, which is what
- * `/v1/models` shows; `synced` counts forced datasheet pulls, and 0 is the
- * healthy case — a run with nothing bare writes nothing, so the five-minute
- * cadence costs reads and not downloads.
+ * `bareAfter` is a count of served ids, which is what `/v1/models` shows, and it
+ * is 0 on a healthy run. `synced` counts forced datasheet pulls, and
+ * the pull is unconditional now (a conditional one could never notice upstream
+ * correcting a model that already looked right), so 0 has two causes: a deploy,
+ * whose config half pulled the same datasheet seconds earlier, and a tick whose
+ * pull the gateway refused. `config.pricingSyncs` is what separates them.
  */
 export type PricingSummary = {
   outcome: "converged";
-  bareBefore: number;
+  /** Served ids the catalog could not describe after this run's pull. */
   bareAfter: number;
   synced: number;
 };
 
 /**
+ * The model-metadata half's summary: what the committed document asserted, what
+ * upstream took over, and where the two disagree.
+ *
+ * The same counted idiom as the other loops, with the three numbers that matter
+ * named separately rather than folded into `changed`:
+ *
+ * - `applied` — targets this run told the gateway about, because no override was
+ *   stored or the stored one was not this document's.
+ * - `removed` — targets whose override was deleted because upstream now carries
+ *   the row and agrees. This is upstream adopting, and seeing it once per entry
+ *   is the healthy end of an entry's life.
+ * - `drift` — targets upstream carries but describes differently. Ours stays
+ *   applied; the count and the per-model log line are what a person acts on, by
+ *   deleting the entry in a review.
+ * - `unchanged` — targets whose stored override is already exactly this
+ *   document's, which is the steady state for a model upstream has not caught up
+ *   with.
+ *
+ * `outcome` is `converged` on every run that returns, for the same reason the
+ * pricing half's is: a failed read or apply throws, so it reaches the caller as
+ * a `FunctionError` rather than as a count.
+ */
+export type MetadataSummary = {
+  outcome: "converged";
+  applied: number;
+  removed: number;
+  drift: number;
+  unchanged: number;
+};
+
+/**
  * The run's own summary: what the function says it did.
  *
- * `outcome` is the field every caller reads. `governance`, `config` and
- * `revocation` are there so a failed run names which half failed without a
- * reader having to fetch a log line, and so the two halves are never collapsed
- * into one ambiguous count.
+ * `outcome` is the field every caller reads. `governance`, `config`, `pricing`,
+ * `metadata` and `revocation` are there so a failed run names which half failed
+ * without a reader having to fetch a log line, and so no two halves are ever
+ * collapsed into one ambiguous count.
  */
 export type ReconcilerSummary = {
   outcome: "converged" | "not-converged";
@@ -118,6 +149,7 @@ export type ReconcilerSummary = {
   governance: LoopSummary;
   config: ConfigLoopSummary;
   pricing: PricingSummary;
+  metadata: MetadataSummary;
 };
 
 /**
@@ -149,12 +181,14 @@ export const summarizeRun = (args: {
   governance: LoopSummary;
   config: ConfigLoopSummary;
   pricing: PricingSummary;
+  metadata: MetadataSummary;
 }): ReconcilerSummary => ({
   outcome:
     args.revocation.outcome === "ok" &&
     args.governance.outcome === "converged" &&
     args.pricing.outcome === "converged" &&
-    configConverged(args) 
+    args.metadata.outcome === "converged" &&
+    configConverged(args)
       ? "converged"
       : "not-converged",
   trigger: args.trigger,
@@ -162,6 +196,7 @@ export const summarizeRun = (args: {
   governance: args.governance,
   config: args.config,
   pricing: args.pricing,
+  metadata: args.metadata,
 });
 
 /**
@@ -206,8 +241,17 @@ const configConverged = (args: {
  * counts cannot be read as converged: `decideInvokeAttempt` and the failure
  * message both dereference these, and a TypeError inside the poll would report
  * itself as "could not complete" rather than as the unreadable reply it is.
+ * `metadata` joins them for the same reason `pricing` did: a reply that omitted
+ * the half whose whole job is "a model must not be served wrong" would be a
+ * summary a reader could not distinguish from one where it never ran.
  */
-const LOOP_FIELDS = ["revocation", "governance", "config", "pricing"] as const;
+const LOOP_FIELDS = [
+  "revocation",
+  "governance",
+  "config",
+  "pricing",
+  "metadata",
+] as const;
 
 /** A summary if the value looks like one, otherwise `undefined`. */
 const asSummary = (value: unknown): ReconcilerSummary | undefined => {

@@ -3,8 +3,10 @@
  * since step 3 of `docs/bifrost-reconciler.md`, the reconciler's as well.
  *
  * The thin shell around `vk-janitor-core.ts`. It assumes the read-only
- * membership role, reads the setup token, reads the three SSM parameters the
- * desired state lives in, reads the gateway's keys over HTTP, writes the `PUT`s
+ * membership role, reads the setup token, reads the four SSM parameters the
+ * desired state lives in (`TEMPLATE_PARAMETER_NAME`, `OVERRIDES_PARAMETER_NAME`,
+ * `CONFIG_PARAMETER_NAME`, `METADATA_PARAMETER_NAME`), reads the gateway's keys
+ * over HTTP, writes the `PUT`s
  * the two loops decide on, and logs what it did. The decisions — marker only,
  * empty group aborts, the once-only retention timer, every read before the first
  * write, diff before write — are in the core so they can be tested without an
@@ -49,6 +51,10 @@
  *   TEMPLATE_PARAMETER_NAME   `/bifrost/vk-mint-template`, the default shape
  *   OVERRIDES_PARAMETER_NAME  `/bifrost/governance-overrides`, the per-person
  *                             document
+ *   CONFIG_PARAMETER_NAME     `/bifrost/config`, the committed gateway file the
+ *                             config half converges and the pricing half reads
+ *   METADATA_PARAMETER_NAME   `/bifrost/model-metadata-overrides`, the committed
+ *                             model metadata the metadata half applies
  */
 
 import {
@@ -92,6 +98,14 @@ import {
   type PricingRefreshGateway,
   type PricingRefreshResult,
 } from "./pricing-refresh-core";
+import {
+  modelMetadataDocument,
+  ORPHAN_PAGE_SIZE,
+  reconcileModelMetadata,
+  type DatasheetEntryView,
+  type ModelMetadataGateway,
+  type ModelMetadataResult,
+} from "./model-metadata";
 import {
   reconcilerTrigger,
   summarizeRun,
@@ -148,6 +162,24 @@ export type JanitorDeps = {
     setupToken: string,
   ) => ConfigGateway & PricingRefreshGateway;
   /**
+  /**
+   * Reads `/bifrost/model-metadata-overrides`, the committed document the
+   * metadata half applies. Text, like `readConfig`, because the parse and the
+   * document's shape belong to `model-metadata.ts`.
+   */
+  readModelMetadata: () => Promise<string>;
+  /**
+   * The metadata half's gateway client: the datasheet entry routes, over the
+   * same base URL and token.
+   *
+   * A third interface rather than a third method on `createConfigGateway`, for
+   * the reason that one is separate from `createGateway`: this half reads and
+   * writes a different route family (the datasheet, not the process
+   * configuration), and one object pretending to be all three would blur which
+   * loop may write what.
+   */
+  createMetadataGateway: (setupToken: string, deadline?: AbortSignal) => ModelMetadataGateway;
+  /**
    * One line per decision; never given a body or a key.
    *
    * A structured entry is written as JSON and a string is written as it stands,
@@ -159,6 +191,25 @@ export type JanitorDeps = {
   log: (entry: Record<string, unknown> | string) => void;
   /** Injectable so a test's retention deadline is deterministic. */
   now: () => Date;
+  /** Overridable so a test can prove the shared clock without waiting 95s. */
+  gatewayHalvesBudgetMs?: number;
+  /** Overridable so a test can prove the failure margin without waiting 25s. */
+  gatewayHalvesFailureMarginMs?: number;
+};
+
+/**
+ * The one field of the Lambda context this handler reads.
+ *
+ * Structural rather than `aws-lambda`'s `Context`: the handler needs a number
+ * and nothing else, and importing the whole runtime type to spell it would tie
+ * the tests to a shape they never construct.
+ */
+export type JanitorContext = {
+  /**
+   * How long the invocation has left, from the platform's own clock. The real
+   * context always has it; an optional method lets a test pass a bare object.
+   */
+  getRemainingTimeInMillis?: () => number;
 };
 
 /**
@@ -175,12 +226,20 @@ export type JanitorRun = {
   governance: ReconcileResult;
   config: ConfigConvergenceResult;
   /**
-   * The freshness half: the served models checked for bare catalog rows, and
-   * the forced sync when one was found. It runs on **both** triggers, unlike the
-   * config half — that is the point of it, since the row it is waiting for
-   * arrives between deploys.
+   * The freshness half: the served models checked for bare catalog rows, after
+   * the one forced sync every run makes. It runs on **both** triggers, unlike
+   * the config half — that is the point of it, since both an upstream
+   * correction and a row published after the last deploy arrive between deploys.
    */
   pricing: PricingRefreshResult;
+  /**
+   * The model-metadata half: what the committed document asserted, what upstream
+   * adopted, and where upstream disagrees. It runs on **both** triggers, like
+   * the freshness half and unlike the config half, because the two moments that
+   * matter are a deploy (a model just entered the set) and any tick (upstream
+   * just published or corrected the row).
+   */
+  metadata: ModelMetadataResult;
   /**
    * The one field a caller reads. It is what the deploy's poll asserts, and it
    * distinguishes "ran and converged" from "ran and did not converge" — the
@@ -193,24 +252,34 @@ export type JanitorRun = {
 /**
  * The handler, with its AWS and Bifrost dependencies injected.
  *
- * Two jobs, in a fixed order, on one set of reads:
+ * Five jobs, in a fixed order, on one set of reads:
  *
  * 1. **Revocation** (step 5 of `docs/bifrost-virtual-keys.md`): the loop that
  *    deactivates a key whose owner has left `Engineers`.
  * 2. **Governance convergence** (step 3 of `docs/bifrost-reconciler.md`): the
  *    diff-and-apply loop that brings every existing managed key to template
  *    plus override.
- *
  * 3. **Config convergence** (step 4 of `docs/bifrost-reconciler.md`): the same
  *    diff-and-apply shape over the live subset of `config.json`, which is the
  *    half the deploy's invoke exists to run.
+ * 4. **Model metadata** (`docs/bifrost-reconciler.md`, "Committed model
+ *    metadata"): apply the committed window, output cap and price assertions as
+ *    datasheet entry overrides, and retire each one upstream has caught up with.
+ * 5. **Pricing freshness**: one forced datasheet pull, then the check that every
+ *    served model is described.
  *
  * Revocation first because it is the fail-closed half: a run that has just
  * deactivated a departed owner's key must not then converge that key's
  * governance, and running the other way round would spend a `PUT` on a key
- * about to be deactivated. Neither loop mints, so nothing here grants access.
- * Config convergence comes last because it does not depend on the rest and a
- * failure in it must not leave governance half-written.
+ * about to be deactivated. None of the loops mints, so nothing here grants
+ * access. Config convergence comes after governance because it does not depend
+ * on the rest and a failure in it must not leave governance half-written.
+ *
+ * The two model halves are last and in that order deliberately. Metadata runs
+ * before the freshness check, so the check sees the rows this run just asserted:
+ * with an override in place a model the datasheet cannot describe is no longer
+ * bare, and a bare row that survives both is a real fault rather than a model
+ * somebody meant to assert.
  *
  * A run that reaches the gateway but fails a read logs one `failed` line and
  * rethrows, so the invocation fails and step 6's alarm can count it. A run that
@@ -226,12 +295,26 @@ export type JanitorRun = {
  */
 export const createJanitorHandler =
   (deps: JanitorDeps) =>
-  async (event: unknown): Promise<JanitorRun> => {
+  async (event: unknown, context?: JanitorContext): Promise<JanitorRun> => {
     const trigger = reconcilerTrigger(event);
+    // Armed here, before anything else runs, and not after the config half: the
+    // platform's timeout covers the whole invocation, so revocation, governance
+    // and config spend from the same clock the two model halves do
+    // (`gatewayHalvesBudgetMs`).
+    const halvesBudgetMs = gatewayHalvesBudgetMs({
+      configuredMs: deps.gatewayHalvesBudgetMs,
+      failureMarginMs: deps.gatewayHalvesFailureMarginMs,
+      remainingMs: context?.getRemainingTimeInMillis?.(),
+    });
+    const gatewayHalvesDeadline =
+      halvesBudgetMs > 0
+        ? AbortSignal.timeout(halvesBudgetMs)
+        : AbortSignal.abort();
     let revocation: JanitorResult;
     let governance: ReconcileResult;
     let config: ConfigConvergenceResult;
     let pricing: PricingRefreshResult;
+    let metadata: ModelMetadataResult;
     try {
       let directory: MembershipDirectory;
       try {
@@ -284,8 +367,22 @@ export const createJanitorHandler =
         });
         governance = abortedReconcile();
         config = await runConfigConvergence(deps, setupToken, trigger);
-        pricing = await runPricingRefresh(deps, setupToken);
-        return finishRun(deps, trigger, revocation, governance, config, pricing);
+        metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
+        pricing = await runPricingRefresh(
+          deps,
+          setupToken,
+          config.pricingSync.outcome === "synced",
+          gatewayHalvesDeadline,
+        );
+        return finishRun(
+          deps,
+          trigger,
+          revocation,
+          governance,
+          config,
+          metadata,
+          pricing,
+        );
       }
       logRevocation(deps, revocation);
 
@@ -324,7 +421,17 @@ export const createJanitorHandler =
       logConvergence(deps, governance);
 
       config = await runConfigConvergence(deps, setupToken, trigger);
-      pricing = await runPricingRefresh(deps, setupToken);
+      // The same clock the earlier phases spent from. A slow revocation or
+      // config half leaves these halves a signal that is already expired, which
+      // is a named `metadata-deadline`/`config-unavailable` inside the
+      // function's timeout rather than a run the platform kills.
+      metadata = await runModelMetadata(deps, setupToken, gatewayHalvesDeadline);
+      pricing = await runPricingRefresh(
+        deps,
+        setupToken,
+        config.pricingSync.outcome === "synced",
+        gatewayHalvesDeadline,
+      );
     } catch (error) {
       deps.log({
         event: "vk-janitor",
@@ -338,7 +445,15 @@ export const createJanitorHandler =
       throw error;
     }
 
-    return finishRun(deps, trigger, revocation, governance, config, pricing);
+    return finishRun(
+      deps,
+      trigger,
+      revocation,
+      governance,
+      config,
+      metadata,
+      pricing,
+    );
   };
 
 /**
@@ -398,14 +513,15 @@ const runConfigConvergence = async (
 
 /**
  * The freshness half: what the workbench set serves, whether the catalog can
- * describe it, and one forced sync when it cannot.
+ * describe it, and the one forced sync every run makes.
  *
  * **On both triggers, unlike the config half.** Decision 16 bounds *config
  * convergence* at one deploy, and a tick still has no business rewriting a
  * person's dashboard edit. This is the opposite kind of work: it converges the
- * gateway to something outside the repository (upstream's datasheet), it only
- * writes when a served model has no catalog row, and the window it closes is the
- * one a deploy cannot — a row that appears after the last apply.
+ * gateway to something outside the repository (upstream's datasheet), it forces
+ * a sync and then reads every served model on every run, and the window it
+ * closes is the one a deploy cannot — a price or a row that moves after the last
+ * apply.
  *
  * The model set is read from `/bifrost/config`, the same parameter the config
  * half reads on a deploy. On a tick that is one extra `GetParameter`, which is
@@ -415,6 +531,8 @@ const runConfigConvergence = async (
 const runPricingRefresh = async (
   deps: JanitorDeps,
   setupToken: string,
+  alreadySynced: boolean,
+  deadline: AbortSignal,
 ): Promise<PricingRefreshResult> => {
   let text: string;
   try {
@@ -425,22 +543,121 @@ const runPricingRefresh = async (
       "could not read /bifrost/config",
     );
   }
-  return refreshPricing({
+  const result = await refreshPricing({
     gateway: deps.createConfigGateway(setupToken),
     models: servedModels(text),
+    // A deploy's config half has just forced the same sync; a tick has not.
+    alreadySynced,
+    // Two bounds, whichever comes first: this half's own cap
+    // (`PRICING_REFRESH_BUDGET_MS`) and the run's shared clock for the model
+    // halves. One deadline per half rather than one per call, because 1 + N
+    // calls each bounded at 60s add up past the function's timeout.
+    deadline: AbortSignal.any([
+      deadline,
+      AbortSignal.timeout(PRICING_REFRESH_BUDGET_MS),
+    ]),
   });
+  // Logged here rather than in `finishRun` because this is the only place that
+  // knows whether a pull was attempted: `synced: 0` is both "the config half
+  // pulled a second earlier" (a deploy, and healthy) and "the gateway refused"
+  // (a tick, and worth a line).
+  //
+  // Both branches carry `bareAfter` as a top-level number, because it is the
+  // fact a reader wants on the line. The alarm does not filter on it: the phrase
+  // filter (`VK_JANITOR_PRICING_FILTER_PATTERN`, `bifrost-vk-janitor.ts`)
+  // counts the marker line written below and nothing else.
+  if (result.bareAfter > 0) {
+    deps.log({
+      event: "bifrost-pricing-refresh",
+      outcome: "converged",
+      bareAfter: result.bareAfter,
+      synced: result.synced,
+      // What an operator acts on without the gateway: the ids are what
+      // `/v1/models` shows, and the sources are the datasheet rows whose
+      // absence caused it. Never a price, never a credential.
+      ids: result.ids,
+      sources: result.sources,
+    });
+  } else if (!alreadySynced && result.synced === 0) {
+    deps.log({
+      event: "bifrost-pricing-refresh",
+      outcome: "refused-sync",
+      bareAfter: 0,
+      synced: 0,
+      ids: [],
+      sources: [],
+    });
+  }
+  // The alarm's own line, written only when a served model is *still* bare after
+  // the pull -- the condition the metric is about, and the same one the summary
+  // records as `bareAfter > 0`. A bare phrase and not a JSON document on purpose:
+  // the filter that counts it is a quoted phrase
+  // (`VK_JANITOR_PRICING_FILTER_PATTERN`), so CloudWatch matches a token in the
+  // line the runtime wrote, whatever Lambda prefixed it with, instead of asking
+  // a JSON filter to find a document inside that prefix.
+  if (result.bareAfter === 0) return result;
+  deps.log(
+    `${VK_JANITOR_PRICING_BARE_MARKER} ${JSON.stringify({
+      bareAfter: result.bareAfter,
+      ids: result.ids,
+      sources: result.sources,
+    })}`,
+  );
+  return result;
 };
 
-/** The run's summary and its one log line, after both halves have returned. */
+/**
+ * The model-metadata half: the committed document, and the loop that applies,
+ * retires or reports each entry.
+ *
+ * **On both triggers, and that is the difference from the config half.** A
+ * metadata entry has two moments: a model just entered the workbench set and
+ * upstream has no row for it (a deploy), and upstream just published or
+ * corrected the row (any tick). Bounding it at the deploy would leave the
+ * assertion standing for the life of the image, which is the opposite of "adopt
+ * upstream as it becomes available".
+ *
+ * It runs before the pricing refresh and after the config half, so the freshness
+ * check sees the rows this half just asserted: with an override in place a model
+ * the datasheet cannot describe is no longer bare, and a bare row that survives
+ * both is a real fault rather than a model somebody meant to assert.
+ */
+const runModelMetadata = async (
+  deps: JanitorDeps,
+  setupToken: string,
+  deadline: AbortSignal,
+): Promise<ModelMetadataResult> => {
+  let text: string;
+  try {
+    text = await deps.readModelMetadata();
+  } catch {
+    throw new JanitorFailure(
+      "desired-state-unavailable",
+      "could not read /bifrost/model-metadata-overrides",
+    );
+  }
+  const result = await reconcileModelMetadata({
+    gateway: deps.createMetadataGateway(setupToken, deadline),
+    document: modelMetadataDocument(text),
+    deadline,
+  });
+  // Logged where it runs, for the same reason the config half is: the next tick
+  // reads its own writes, so a change reported only by the run summary would be
+  // gone by the time anything failed after it.
+  logMetadata(deps, result);
+  return result;
+};
+
+/** The run's summary and its one log line, after every half has returned. */
 const finishRun = (
   deps: JanitorDeps,
   trigger: ReconcilerSummary["trigger"],
   revocation: JanitorResult,
   governance: ReconcileResult,
   config: ConfigConvergenceResult,
+  metadata: ModelMetadataResult,
   pricing: PricingRefreshResult,
 ): JanitorRun => {
-  logPricing(deps, pricing);
   const summary = summarizeRun({
     trigger,
     revocation: {
@@ -466,9 +683,15 @@ const finishRun = (
       // that did not force the sync it was supposed to.
       pricingSyncs: config.pricingSync.outcome === "synced" ? 1 : 0,
     },
+    metadata: {
+      outcome: metadata.outcome,
+      applied: metadata.applied.length,
+      removed: metadata.removed.length,
+      drift: metadata.drift.length,
+      unchanged: metadata.unchanged,
+    },
     pricing: {
       outcome: "converged",
-      bareBefore: pricing.bareBefore,
       bareAfter: pricing.bareAfter,
       synced: pricing.synced,
     },
@@ -479,7 +702,7 @@ const finishRun = (
   // A separate event name from the governance loop's summary lines above, which
   // are per-loop; this one is the run.
   deps.log({ event: "reconciler-run", ...summary });
-  return { revocation, governance, config, pricing, summary };
+  return { revocation, governance, config, pricing, metadata, summary };
 };
 
 /** The config half's summary and one line per section it changed. */
@@ -529,46 +752,65 @@ const logConfig = (deps: JanitorDeps, result: ConfigConvergenceResult): void => 
 };
 
 /**
- * The freshness summary: how many served names were bare, and whether this run
- * pulled a datasheet to fix them.
+ * The model-metadata summary and one line per target it touched.
  *
- * Counts and names, never a value and never a credential. This line is the run
- * summary a reader gets, and the marker line below it is the alarm's. A healthy
- * run logs nothing here.
+ * The summary is worth a line whenever the document is not empty: the half's
+ * whole job is to be temporary, so "how many entries still apply, and are any of
+ * them in drift" is a fact a person should be able to read without diffing two
+ * ticks. An empty document prints nothing, because it is the correct steady state
+ * and this runs every five minutes. The per-entry lines name the target and the
+ * field names, never a value.
  */
-const logPricing = (deps: JanitorDeps, result: PricingRefreshResult): void => {
-  // A healthy run says nothing beyond the `reconciler-run` line: this runs every
-  // five minutes. This half only pulls when something was bare, so `bareBefore`
-  // is the run's own trigger and any nonzero bare count is news: it means the
-  // catalog could not describe a served model at some point in this run.
-  if (result.bareBefore === 0 && result.bareAfter === 0) return;
+const logMetadata = (deps: JanitorDeps, result: ModelMetadataResult): void => {
+  const entries =
+    result.applied.length +
+    result.removed.length +
+    result.drift.length +
+    result.unchanged;
+  if (entries === 0) return;
   deps.log({
-    event: "bifrost-pricing-refresh",
-    outcome: "converged",
-    bareBefore: result.bareBefore,
-    bareAfter: result.bareAfter,
-    synced: result.synced,
-    // Named so an operator can act without the gateway: the ids are what
-    // `/v1/models` shows, and the sources are the datasheet rows whose absence
-    // caused it.
-    ids: result.ids,
-    sources: result.sources,
+    event: "bifrost-model-metadata",
+    outcome: result.outcome,
+    applied: result.applied.length,
+    removed: result.removed.length,
+    drift: result.drift.length,
+    unchanged: result.unchanged,
   });
-  // The alarm's own line, written only when a served model is *still* bare after
-  // the sync -- the condition the metric is about. It is a bare phrase and not a
-  // JSON document on purpose: the filter that counts it is a quoted phrase
-  // (`VK_JANITOR_PRICING_FILTER_PATTERN`), so CloudWatch matches a token in the
-  // line the runtime wrote, whatever Lambda prefixed it with, instead of asking
-  // a JSON filter to find a document inside that prefix. The previous shape
-  // depended on exactly that, and the tree should not.
-  if (result.bareAfter === 0) return;
-  deps.log(
-    `${VK_JANITOR_PRICING_BARE_MARKER} ${JSON.stringify({
-      bareAfter: result.bareAfter,
-      ids: result.ids,
-      sources: result.sources,
-    })}`,
-  );
+  for (const entry of result.applied) {
+    deps.log({
+      event: "bifrost-model-metadata",
+      outcome: "applied",
+      provider: entry.provider,
+      model: entry.model,
+      mode: entry.mode,
+      fields: entry.fields,
+    });
+  }
+  for (const entry of result.removed) {
+    // Two removals read differently and both are news. `upstream-adopted` is the
+    // automatic end of an entry's life: upstream carries the row and agrees, so
+    // the override is gone and the entry can be deleted from the committed file
+    // in a review. `retired` is a review's own act, confirmed here.
+    deps.log({
+      event: "bifrost-model-metadata",
+      outcome: entry.why ?? "upstream-adopted",
+      provider: entry.provider,
+      model: entry.model,
+      mode: entry.mode,
+    });
+  }
+  for (const entry of result.drift) {
+    // Ours stays applied and upstream disagrees. The model name and the fields
+    // are the whole message: somebody has to decide whether the file is stale.
+    deps.log({
+      event: "bifrost-model-metadata",
+      outcome: "drift",
+      provider: entry.provider,
+      model: entry.model,
+      mode: entry.mode,
+      fields: entry.fields,
+    });
+  }
 };
 
 /** A run's revocation summary and its per-key lines. */
@@ -807,17 +1049,124 @@ export const createJanitorGateway = (args: {
  * `GatewayFailure` carrying only the status, so no error path can put a response
  * body into a log.
  */
+/**
+ * How long one admin call may take before it is abandoned.
+ *
+ * Sixty seconds is the gateway's own bound on the datasheet fetch it performs
+ * for `POST /api/pricing/force-sync` (`SyncFromURL`'s client timeout), so a
+ * client-side bound above it would only wait for something the gateway has
+ * already given up on; below it, this would abandon pulls the gateway would have
+ * completed. It also keeps a stalled call well inside the function's 120s
+ * timeout (`bifrost/vk-janitor-contract.ts`), so a hung pull cannot consume the
+ * budget the rest of the run needs.
+ */
+export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * How long the freshness half may spend on the gateway, from its first call.
+ *
+ * A per-call bound is not a bound on the run. A tick forces one sync and then
+ * reads one `GET /api/models/details` per served model (eleven in `config.json`),
+ * and each of those calls is abandoned after its own 60s. Twelve of those add up
+ * past the function's 120s timeout (`VK_JANITOR_TIMEOUT_SECONDS`), and a run that
+ * overruns is killed by the platform: no `failed` line to read, counted toward
+ * the three-in-a-row `Errors` alarm, indistinguishable from a crash. The deadline
+ * turns the same slowness into the named failure a refused read already gives
+ * (`config-unavailable`).
+ *
+ * Forty-five seconds is this half's own cap, and it is a cap rather than the
+ * bound: the two model halves share one `GATEWAY_HALVES_BUDGET_MS` clock armed at
+ * handler entry, and this signal is combined with it, so the pricing half gets
+ * whichever expires first. The two can therefore never sum past the shared clock
+ * — which is the property the earlier "105s of the 120" arithmetic assumed and
+ * did not hold, because the metadata half was only bounded per call. A metadata
+ * half that used the whole budget leaves this one an already-expired signal, and
+ * that is a named `config-unavailable` rather than a platform kill. A healthy
+ * tick needs a handful of seconds for the pull plus eleven local searches, so
+ * this is slack, not a target.
+ */
+/**
+ * The two model halves' shared bound, measured from the invocation's own clock.
+ *
+ * 95s of the invocation's 120s covers the metadata half and the pricing half
+ * together. The clock is armed at handler entry, not when the halves start
+ * (`gatewayHalvesDeadline`), because the platform's timeout covers the whole
+ * invocation: a slow revocation, governance or config half spends from the same
+ * 95s, so it cannot leave a stalled model half running past the platform kill.
+ * The remaining 25s covers cold start, the failure line and the summary reply.
+ * `PRICING_REFRESH_BUDGET_MS` is the freshness half's own, shorter cap.
+ */
+export const GATEWAY_HALVES_BUDGET_MS = 95_000;
+
+export const PRICING_REFRESH_BUDGET_MS = 45_000;
+
+/**
+ * How much of the model halves' budget has to be left for a failure to be
+ * reported when the platform hands the handler its own remaining time.
+ *
+ * `getRemainingTimeInMillis()` counts from the invocation's own deadline, which
+ * includes the harness writing the `failed` line and the platform recording the
+ * error. Spending that last stretch inside a gateway wait would trade a named
+ * failure for the kill this whole budget exists to avoid, so the clock is
+ * capped at 95s and then clamped to `remaining - 25s`. Below the floor there is
+ * no budget to hand a half at all: the clock is already expired, which is the
+ * named `metadata-deadline` / `config-unavailable` rather than a kill.
+ */
+export const GATEWAY_HALVES_FAILURE_MARGIN_MS = 25_000;
+
+/**
+ * The shared clock's length for this invocation.
+ *
+ * `configuredMs` is the caller's override (a test's 50ms, or a deployed
+ * value); `remainingMs` is Lambda's own countdown when the runtime passes a
+ * context. The clock is the smaller of the budget and `remaining - margin`, so
+ * a lease that started late, or an invocation already part-spent, shortens it
+ * rather than pushing the abort past the platform's deadline. With no context
+ * the budget stands alone, which is what the tests and any other caller get.
+ *
+ * A non-positive result is not an error: it means the invocation has less than
+ * the failure margin left, and the caller arms an already-aborted signal so the
+ * model halves refuse to start a call with no budget
+ * (`pricing-refresh-core.ts`'s `deadline?.aborted` guard, `model-metadata.ts`'s
+ * `outOfTime`).
+ */
+export const gatewayHalvesBudgetMs = (args: {
+  configuredMs?: number;
+  failureMarginMs?: number;
+  remainingMs?: number;
+}): number => {
+  const budget = args.configuredMs ?? GATEWAY_HALVES_BUDGET_MS;
+  if (args.remainingMs === undefined) return budget;
+  const margin = args.failureMarginMs ?? GATEWAY_HALVES_FAILURE_MARGIN_MS;
+  return Math.min(budget, args.remainingMs - margin);
+};
+
 export const createConfigGateway = (args: {
   baseUrl: string;
   setupToken: string;
+  /** Overridable so a test can prove the abort without waiting a minute. */
+  requestTimeoutMs?: number;
 }): ConfigGateway & PricingRefreshGateway => {
   const base = args.baseUrl.replace(/\/+$/, "");
+  const timeoutMs = args.requestTimeoutMs ?? GATEWAY_REQUEST_TIMEOUT_MS;
 
   const call = async (
     method: "GET" | "PUT" | "POST",
     path: string,
     body?: Record<string, unknown>,
+    /**
+     * The caller's run-level deadline, when it has one. Two bounds apply,
+     * whichever comes first: this call's own `timeoutMs`, and the deadline.
+     */
+    deadline?: AbortSignal,
   ): Promise<{ status: number; json: unknown }> => {
+    // Every request here is bounded. The pricing sync is the one that matters:
+    // it makes the gateway fetch and parse a multi-megabyte datasheet, and
+    // without a client-side bound a pull stalled behind a saturated task would
+    // run until the Lambda's own timeout killed the invocation -- which counts
+    // as a failed run and, three in a row, pages as "the reconciler is not
+    // converging". With the bound it is a refused sync instead: reported, and
+    // retried on the next tick.
     const response = await fetch(`${base}${path}`, {
       method,
       headers: {
@@ -825,6 +1174,13 @@ export const createConfigGateway = (args: {
         ...(body ? { "content-type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      // Every call is bounded, and the freshness half adds a second bound on top:
+      // the run's deadline (`PRICING_REFRESH_BUDGET_MS`), so a read that starts
+      // with little budget left is abandoned with it instead of spending another
+      // 60s the invocation does not have.
+      signal: deadline
+        ? AbortSignal.any([AbortSignal.timeout(timeoutMs), deadline])
+        : AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     let parsed: unknown;
@@ -899,16 +1255,21 @@ export const createConfigGateway = (args: {
       if (status !== 200) throw new GatewayFailure(status);
     },
 
-    forcePricingSync: async () => {
+    forcePricingSync: async (deadline?: AbortSignal) => {
       // `POST`, and a body the endpoint does not read: `forceSyncPricing` at the
       // pinned tag takes no input and answers `{"status":"success","message":
       // "pricing synced successfully"}`. Only the status is read, so a change to
       // that body cannot break the loop.
-      const { status } = await call("POST", "/api/pricing/force-sync");
+      const { status } = await call(
+        "POST",
+        "/api/pricing/force-sync",
+        undefined,
+        deadline,
+      );
       if (status !== 200) throw new GatewayFailure(status);
     },
 
-    listModelDetails: async (provider, query) => {
+    listModelDetails: async (provider, query, deadline?: AbortSignal) => {
       // `GET /api/models/details` takes `provider`, a `query` it matches
       // fuzzily, and a `limit` that defaults to 20. The query is the model's own
       // id, so the row this asks for is the first exact match; the caller filters
@@ -918,10 +1279,178 @@ export const createConfigGateway = (args: {
       const { status, json: payload } = await call(
         "GET",
         `/api/models/details?${search.toString()}`,
+        undefined,
+        deadline,
       );
       if (status !== 200) throw new GatewayFailure(status);
       const models = record(payload).models;
       return Array.isArray(models) ? models.map(record) : [];
+    },
+  };
+};
+
+/**
+ * The metadata half's client, over the datasheet entry routes.
+ *
+ * A third adapter rather than more methods on `createConfigGateway`, for the
+ * reason that one is separate from `createJanitorGateway`: a different route
+ * family, a different response shape, and a loop that may write where the config
+ * loop may not. What all three share is the transport and the setup token, which
+ * is the setup token's own story (`bifrost-gateway.md`, "Protecting the admin
+ * surface").
+ *
+ * Three answers are decisions rather than errors, and all three are about the
+ * catalog rather than about the gateway:
+ *
+ * - `GET .../entry` answers `404` when the target has neither a pricing row nor
+ *   an override. That is "nothing here yet", which is exactly the state the
+ *   metadata half applies an override for, so it is `null` rather than a throw.
+ * - `DELETE .../overrides/{id}` answers `404` when the override is already gone,
+ *   which is the outcome the caller wanted. `"absent"` says so instead of
+ *   failing a run that has nothing left to do.
+ * - Everything else non-2xx is a `GatewayFailure` carrying only the status, so
+ *   no error path can put a response body in a log.
+ *
+ * The apply body is deliberately narrow: the target, `is_custom`, and the
+ * `pricing_patch` the document asserts. The route refuses unknown fields
+ * (`DisallowUnknownFields`), which is a second wall behind the document's own
+ * validation, and it computes the baseline itself so the drift report is against
+ * whatever upstream said at the moment of the write.
+ */
+export const createMetadataGateway = (args: {
+  baseUrl: string;
+  setupToken: string;
+  /** Overridable so a test can prove the abort without waiting a minute. */
+  requestTimeoutMs?: number;
+  /** The run's shared deadline for the model halves, when the caller has one. */
+  deadline?: AbortSignal;
+}): ModelMetadataGateway => {
+  const base = args.baseUrl.replace(/\/+$/, "");
+  const timeoutMs = args.requestTimeoutMs ?? GATEWAY_REQUEST_TIMEOUT_MS;
+
+  const call = async (
+    method: "GET" | "PUT" | "DELETE",
+    path: string,
+    body?: Record<string, unknown>,
+    deadline?: AbortSignal,
+  ): Promise<{ status: number; json: unknown }> => {
+    const signals = [AbortSignal.timeout(timeoutMs), deadline, args.deadline].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        "X-Bifrost-Setup-Token": args.setupToken,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      // The per-call bound, this call's deadline and the run's shared clock, all
+      // at once: this half runs on every tick and before the freshness half, so a
+      // stalled call would hold the whole invocation until the Lambda's 120s
+      // kill -- a failed run that pages three in a row -- and the halves after it
+      // would never run.
+      signal: AbortSignal.any(signals),
+    });
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    return { status: response.status, json: parsed };
+  };
+
+  const record = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : {};
+
+  return {
+    getDatasheetEntry: async (provider, model, mode, deadline) => {
+      const search = new URLSearchParams({ provider, model, mode });
+      const { status, json: payload } = await call(
+        "GET",
+        `/api/models/datasheet/entry?${search.toString()}`,
+        undefined,
+        deadline,
+      );
+      if (status === 404) return null;
+      if (status !== 200) throw new GatewayFailure(status);
+      return record(payload) as DatasheetEntryView;
+    },
+
+    saveOverride: async (body, deadline) => {
+      const { status } = await call(
+        "PUT",
+        "/api/models/datasheet/overrides",
+        body,
+        deadline,
+      );
+      if (status !== 200) throw new GatewayFailure(status);
+    },
+
+    deleteOverride: async (id, deadline) => {
+      const { status } = await call(
+        "DELETE",
+        `/api/models/datasheet/overrides/${encodeURIComponent(id)}`,
+        undefined,
+        deadline,
+      );
+      if (status === 404) return "absent";
+      if (status !== 200) throw new GatewayFailure(status);
+      return "deleted";
+    },
+
+    listOverrides: async (deadline) => {
+      // `GET /api/models/datasheet?overridden_only=true`, paged to the end. The
+      // route caps `limit` at 500, and it reports the total before paging, so
+      // the loop stops on a short page *or* on the count it has already read --
+      // a deleted row between two pages must not make this spin.
+      const overrides: Array<{
+        id: string;
+        provider: string;
+        model: string;
+        mode: string;
+      }> = [];
+      let offset = 0;
+      for (;;) {
+        const search = new URLSearchParams({
+          overridden_only: "true",
+          limit: String(ORPHAN_PAGE_SIZE),
+          offset: String(offset),
+        });
+        const { status, json: payload } = await call(
+          "GET",
+          `/api/models/datasheet?${search.toString()}`,
+          undefined,
+          deadline,
+        );
+        if (status !== 200) throw new GatewayFailure(status);
+        const body = record(payload);
+        const entries = Array.isArray(body.entries) ? body.entries : [];
+        for (const raw of entries) {
+          const entry = record(raw);
+          for (const value of Array.isArray(entry.overrides)
+            ? entry.overrides
+            : []) {
+            const row = record(value);
+            if (typeof row.id !== "string" || row.id === "") continue;
+            overrides.push({
+              id: row.id,
+              provider: typeof row.provider === "string" ? row.provider : "",
+              model: typeof row.model === "string" ? row.model : "",
+              mode: typeof row.mode === "string" ? row.mode : "",
+            });
+          }
+        }
+        offset += entries.length;
+        const total =
+          typeof body.total_count === "number" ? body.total_count : undefined;
+        if (entries.length === 0) break;
+        if (total !== undefined && offset >= total) break;
+      }
+      return overrides;
     },
   };
 };
@@ -1026,6 +1555,23 @@ export const handler = createJanitorHandler({
 
   createConfigGateway: (setupToken: string) =>
     createConfigGateway({
+      baseUrl: requireEnv("BIFROST_BASE_URL"),
+      setupToken,
+    }),
+
+  readModelMetadata: async () => {
+    const ssm = new SSMClient({ region: AWS_REGION });
+    const response = await ssm.send(
+      new GetParameterCommand({ Name: requireEnv("METADATA_PARAMETER_NAME") }),
+    );
+    const value = response.Parameter?.Value;
+    if (!value) throw new Error("METADATA_PARAMETER_NAME has no value");
+    return value;
+  },
+
+  createMetadataGateway: (setupToken: string, deadline?: AbortSignal) =>
+    createMetadataGateway({
+      deadline,
       baseUrl: requireEnv("BIFROST_BASE_URL"),
       setupToken,
     }),

@@ -1,0 +1,26 @@
+{
+  "$comment": [
+    "Model metadata this deployment asserts itself, for a model the gateway serves and Bifrost's pricing datasheet cannot describe yet. The reconciler applies each entry as a datasheet entry override on every deploy and on every five-minute janitor run (deploy-workbench/bifrost/model-metadata.ts, docs/bifrost-reconciler.md).",
+    "",
+    "Why it exists: /v1/models is what a coding harness reads to learn a model's context window and its price, and both come from Bifrost's datasheet. A model with no datasheet row is listed bare, the harness falls back to 128K and $0, and every request on it logs at $0. That is the 2026-12-01 global.amazon.ergo-1.0 incident. The freshness ladder makes the gateway read the datasheet at boot, at every deploy and every five minutes; this file covers the case no amount of freshness covers, where the row does not exist upstream yet.",
+    "",
+    "Where it lives: this file is published as the SSM parameter /bifrost/model-metadata-overrides on every apply, so a console edit to the parameter is overwritten by the next one, and an edit made in the gateway's UI is overwritten by the next reconcile. This file is the source, and a change here is a review.",
+    "",
+    "One entry per (provider, model, mode). provider, model and mode are required and are Bifrost's own identifiers: provider is the provider's name in config.json (bedrock, fireworks), and model is the id the key serves, exactly as /v1/models lists it. is_custom: true says the datasheet has no row for this model at all, which is the new-model case; is_custom: false says upstream has the row and we disagree with it. reason is one line for the reviewer: where the asserted numbers came from.",
+    "",
+    "pricing_patch is the set of fields this entry asserts, and it is a closed list: context_length, max_input_tokens, max_output_tokens, input_cost_per_token, output_cost_per_token, cache_read_input_token_cost, cache_creation_input_token_cost. Token counts are whole numbers; costs are per token, so $1.00 per million input tokens is 0.000001. Assert the whole metadata a model needs, not just the window: a row with a window and no price still logs at $0.",
+    "",
+    "How an entry retires: automatically, and only when upstream agrees. The reconciler reads the gateway's view of the entry each run. If upstream now carries the row and every asserted field already equals ours, it deletes the override and upstream is the source again, so a later upstream correction lands on the next sync instead of fighting this file. If upstream carries the row and disagrees with us, ours stays applied and the run reports the disagreement as drift, naming the model and the fields.",
+    "",
+    "Deleting an entry is not enough to remove an override. It stops the assertion, and stops nothing else: the override already stored on the gateway keeps applying, because nothing there records that this deployment wrote it. Removing it is the \"retired\" list's job, and that is a second, declared act: one { provider, model, mode, reason } per target, and the reconciler deletes every stored override whose target it names. A target may not be in both lists. Nothing else is ever deleted, so a hand-made override on a target this file never named survives.",
+
+    "A retired target stays in the list. There is no owner field on a gateway override, so this list is the only record that deleting it is safe; a target with nothing left to delete is simply unchanged, and the entry can go once a review has seen that.",
+
+    "Empty is the correct state: {\"entries\": [], \"retired\": []}. It means every model the workbench set serves is described by upstream's datasheet, and nothing is left asserted here, which is where the deployment wants to be. An entry is a deliberate, temporary assertion about a model upstream does not describe correctly yet.",
+    "",
+    "Shape, as it is written:",
+    "  { \"provider\": \"bedrock\", \"model\": \"global.amazon.example-1.0\", \"mode\": \"chat\", \"is_custom\": true, \"reason\": \"Bedrock model card: 1M input, 128K output; $1.00/$3.00 per 1M\", \"pricing_patch\": { \"context_length\": 1000000, \"max_input_tokens\": 1000000, \"max_output_tokens\": 131072, \"input_cost_per_token\": 0.000001, \"output_cost_per_token\": 0.000003 } }"
+  ],
+  "entries": [],
+  "retired": []
+}

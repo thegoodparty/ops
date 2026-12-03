@@ -56,13 +56,17 @@ sentence, and each code points at a different cause:
 |---|---|---|
 | `membership-unavailable` | the cross-account read to the management account failed ("could not assume the directory role") | the `bifrost-vk-reader` trust in `deploy/components/bifrost-vk-reader.ts` and this function's role |
 | `gateway-unavailable` | the setup token could not be read ("could not read the setup token") | `BIFROST_SETUP_TOKEN` in the `bifrost/gateway` secret |
-| `desired-state-unavailable` | a governance document or `/bifrost/config` is absent or unreadable | `aws ssm get-parameter --name /bifrost/governance-overrides`; a bad *parse* is a red `deploy-workbench` run, not this alarm, so suspect a **deleted** parameter |
-| `config-unavailable` | the gateway's live config, or one served model's catalog row, could not be read | the gateway call section below |
+| `desired-state-unavailable` | a governance document, `/bifrost/config` or `/bifrost/model-metadata-overrides` is absent or unreadable | `aws ssm get-parameter --name /bifrost/governance-overrides` (and `... --name /bifrost/model-metadata-overrides`); a bad *parse* is a red `deploy-workbench` run, not this alarm, so suspect a **deleted** parameter |
+| `config-unavailable` | the gateway's live config, or one served model's catalog row, could not be read — including a read abandoned at the run's shared clock | the gateway call section below |
 | `convergence-failed` | everything was read, and a write or the convergence itself failed | the gateway call section below, then `vk-janitor-core.ts` |
 | `pricing-sync-failed` | a `deploy-workbench` apply forced a pricing sync and the gateway refused it | the gateway call section below, then `POST /api/pricing/force-sync` by hand (`bifrost-gateway.md`, "Model metadata and pricing freshness") |
-A bare pricing row is **not** in that table any more: it is a state outside this
-repository, so it no longer fails the run and no longer holds this alarm open. It
-has its own alarm, below.
+| `metadata-unavailable` | a committed model-metadata entry's datasheet row could not be read | the gateway call section below; the model and the route are in the reconciler log line |
+| `metadata-override-failed` | a `PUT` or `DELETE` on `/api/models/datasheet/overrides` was refused, so a model is still served without the values this deployment asserts. **The message names the model** | check the image is `v2.7.0` or later (`deploy-workbench/bifrost-image.ts`; the route does not exist below `v2.6.0`), then the gateway call section below. `GET /api/models/datasheet?overridden_only=true` shows what the gateway holds |
+| `metadata-deadline` | the metadata half ran out of the run's shared budget (`GATEWAY_HALVES_BUDGET_MS`, armed at handler entry and shortened by Lambda's own remaining time) | check gateway latency, then `GET /api/models/datasheet?overridden_only=true`. A run that reaches this with an empty document means an earlier phase (revocation, governance, config) spent the clock, so check those first |
+
+A bare pricing row is **not** in that table: it is a state outside this
+repository, so it does not fail the run and does not hold this alarm open. It has
+its own alarm, below.
 
 ### 2. The two causes that are not this alarm's fault
 
@@ -140,8 +144,12 @@ gap, so a single tick — or a datasheet that is mid-publish — is not a page.
    to do here), the model leaves the workbench set (`bifrost/config.json`), or —
    while waiting — the reconciler asserts the values itself from
    `bifrost/model-metadata-overrides.json` with `is_custom: true`, which is the
-   supported way to serve a model the datasheet does not describe. The entry
-   retires itself once upstream carries the same values.
+   supported way to serve a model the datasheet does not describe.
+5. To remove an assertion, deleting its entry is not enough: the stored override
+   keeps applying. Move the target to the document's `retired` list
+   (`{ provider, model, mode, reason }`) in the same PR. The reconciler deletes
+   every stored override on a named target and logs `retired`; any other override
+   is left alone, on purpose.
 
 **Do not** silence this alarm to clear it. A bare model is a wrong price on every
 request on it, and the ids in the log line are the fix.

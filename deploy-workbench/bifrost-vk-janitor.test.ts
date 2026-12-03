@@ -14,6 +14,7 @@ import {
   GOVERNANCE_OVERRIDES_PARAMETER_NAME,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
 } from "./governance-parameters";
+import { MODEL_METADATA_OVERRIDES_PARAMETER_NAME } from "./model-metadata-parameters";
 import { BIFROST_PORT } from "./network";
 import { BIFROST_DISCOVERY_DNS_NAME } from "./discovery";
 import {
@@ -366,16 +367,17 @@ describe("the descriptions stay inside the limits the services enforce", () => {
     // Governance convergence and config convergence, the two halves of the loop.
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /governance/);
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /live config/);
-    // And the freshness half, which is the one job that runs on the tick and
-    // not on the deploy: a description that named only the deploy-time work
-    // would be wrong about the schedule.
+    // Both model halves, which run on the tick as well as the deploy: a
+    // description that named only the deploy-time work would be wrong about the
+    // schedule.
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /model metadata/);
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /re-prices served models/);
     // The five-minute tick and the deploy's invoke, which are the two triggers.
     assert.match(
       VK_JANITOR_FUNCTION_DESCRIPTION,
       new RegExp(`every ${VK_JANITOR_INTERVAL_MINUTES} minutes`),
     );
-    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /on each workbench deploy/);
+    assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /per deploy/);
     // The plan references stay, because they are what tells an operator which
     // design the sentence is true against.
     assert.match(VK_JANITOR_FUNCTION_DESCRIPTION, /docs\/bifrost-virtual-keys\.md/);
@@ -412,6 +414,7 @@ describe("the shared secret and the grants", () => {
     assert.deepEqual(Object.keys(vkJanitorEnvironment()).sort(), [
       "BIFROST_BASE_URL",
       "CONFIG_PARAMETER_NAME",
+      "METADATA_PARAMETER_NAME",
       "OVERRIDES_PARAMETER_NAME",
       "READER_ROLE_ARN",
       "READER_SESSION_NAME",
@@ -427,7 +430,11 @@ describe("the shared secret and the grants", () => {
         /token-[a-z0-9]/i.test(value),
       ),
     );
-    for (const name of ["TEMPLATE_PARAMETER_NAME", "OVERRIDES_PARAMETER_NAME"] as const) {
+    for (const name of [
+      "TEMPLATE_PARAMETER_NAME",
+      "OVERRIDES_PARAMETER_NAME",
+      "METADATA_PARAMETER_NAME",
+    ] as const) {
       assert.match(vkJanitorEnvironment()[name], /^\/bifrost\//);
     }
   });
@@ -453,17 +460,17 @@ describe("the shared secret and the grants", () => {
    * the plan names these two tests as the ones that reverse in the same PR as
    * the grant.
    */
-  it("reads the three reconciler parameters by name, and nothing wider", () => {
+  it("reads the four reconciler parameters by name, and nothing wider", () => {
     const statement = policy().Statement.find(
       (s) => s.Sid === "ReadReconcilerParameters",
     );
     assert.ok(statement, "no ReadReconcilerParameters statement");
     assert.deepEqual(statement.Action, ["ssm:GetParameter"]);
 
-    // Exactly the three the plan names: the config store, the template and the
-    // per-person overrides. No wildcard on the name, and no `GetParameters` or
-    // `GetParametersByPath` — the plural and the path walk reach more than this
-    // job has any use for.
+    // Exactly the four: the gateway file, the committed model metadata, the
+    // template and the per-person overrides. No wildcard on the name, and no
+    // `GetParameters` or `GetParametersByPath` — the plural and the path walk
+    // reach more than this job has any use for.
     assert.deepEqual(
       statement.Resource.map((arn) =>
         arn.replace(/^arn:aws:ssm:[^:]+:[0-9]{12}:parameter/, ""),
@@ -472,11 +479,13 @@ describe("the shared secret and the grants", () => {
     );
     assert.deepEqual([...RECONCILER_PARAMETERS], [
       BIFROST_CONFIG_PARAMETER_NAME,
+      MODEL_METADATA_OVERRIDES_PARAMETER_NAME,
       VK_MINT_TEMPLATE_PARAMETER_NAME,
       GOVERNANCE_OVERRIDES_PARAMETER_NAME,
     ]);
     assert.deepEqual([...RECONCILER_PARAMETERS], [
       "/bifrost/config",
+      "/bifrost/model-metadata-overrides",
       "/bifrost/vk-mint-template",
       "/bifrost/governance-overrides",
     ]);
@@ -531,6 +540,11 @@ describe("the shared secret and the grants", () => {
     // and the policy cannot disagree about which parameter it is.
     assert.equal(vkJanitorEnvironment().CONFIG_PARAMETER_NAME, BIFROST_CONFIG_PARAMETER_NAME);
     assert.match(SOURCE, /CONFIG_PARAMETER_NAME:\s*BIFROST_CONFIG_PARAMETER_NAME/);
+    // The model metadata document, same rule: a name, covered by the same grant.
+    assert.equal(
+      vkJanitorEnvironment().METADATA_PARAMETER_NAME,
+      MODEL_METADATA_OVERRIDES_PARAMETER_NAME,
+    );
     assert.ok((RECONCILER_PARAMETERS as readonly string[]).includes(BIFROST_CONFIG_PARAMETER_NAME));
   });
 });
@@ -620,7 +634,7 @@ describe("the three-consecutive-failure alarm (step 6)", () => {
     assert.match(handler, /event:\s*"bifrost-pricing-refresh"/);
     assert.match(handler, /bareAfter:\s*result\.bareAfter/);
     assert.match(handler, /\$\{VK_JANITOR_PRICING_BARE_MARKER\}/);
-    assert.match(handler, /if \(result\.bareAfter === 0\) return;/);
+    assert.match(handler, /if \(result\.bareAfter === 0\) return result;/);
   });
 
   it("names the pricing metric in its own namespace and alarms on six runs", () => {
