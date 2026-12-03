@@ -13,11 +13,13 @@
  *   6. guards: reserved target, dry-run, removal cap (`./guards`, pure)
  *   7. apply in order: create users, add memberships, remove memberships
  *   8. record the run: metrics, audit events, and the heartbeat on success only
+ *   9. on an apply whose removals crossed the pair's threshold, publish one
+ *      summary naming who was removed (`./notify`)
  *
  * Everything here is dependency-injected -- a `DirectoryClient`, an
- * `IdentityDirectory`, a metrics sink, a logger and a clock -- so the tests can
- * assert the property the whole job hangs on (a failed or partial source read
- * produces **no** writes at all) without reaching Google or AWS.
+ * `IdentityDirectory`, a metrics sink, a notifier, a logger and a clock -- so
+ * the tests can assert the property the whole job hangs on (a failed or partial
+ * source read produces **no** writes at all) without reaching Google or AWS.
  *
  * The invariant behind the ordering at step 7: create, then add, then remove
  * means the group is never temporarily smaller than the union of source and
@@ -40,6 +42,11 @@ import {
 import { resolveCreateUserName, type IdentityDirectory } from "./identity";
 import { emailRef, type Logger } from "./log";
 import { METRIC_NAMES, type Metrics } from "./metrics";
+import {
+  formatRemovalSummary,
+  type Notifier,
+  type RemovedMember,
+} from "./notify";
 import {
   SourceReadError,
   fetchSourceMembers,
@@ -211,12 +218,89 @@ export type PairDeps = {
   directory: DirectoryClient;
   identity: IdentityDirectory;
   metrics: Metrics;
+  notify: Notifier;
   log: Logger;
   now: () => number;
 };
 
 const errorDetail = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
+
+/**
+ * Resolves each removed user id to an address and publishes one summary.
+ *
+ * Runs only on an apply whose removals crossed the pair's threshold, after the
+ * removals themselves, because it reports what happened rather than what was
+ * planned. Never throws: the group change is already made, and a directory
+ * lookup or an SNS failure that turned a successful apply into an abort would
+ * trade a missing name for a false failure. A failed lookup degrades that
+ * member to their opaque user id, and the message says so.
+ */
+const publishRemovalSummary = async (options: {
+  pair: SyncPair;
+  userIds: string[];
+  identity: IdentityDirectory;
+  notify: Notifier;
+  log: Logger;
+  removedAt: number;
+  counts: PairCounts;
+}): Promise<void> => {
+  const { pair, userIds, identity, notify, log, removedAt, counts } = options;
+  const removed: RemovedMember[] = [];
+  for (const userId of userIds) {
+    try {
+      const email = await identity.describeUserEmail(userId);
+      removed.push(
+        email
+          ? { value: email, resolved: true }
+          : { value: userId, resolved: false },
+      );
+    } catch (err) {
+      removed.push({ value: userId, resolved: false });
+      log("member.skipped", {
+        pairId: pair.id,
+        groupId: pair.targetGroupId,
+        memberType: "USER",
+        reason: "removal-name-lookup-failed",
+        userId,
+        error: errorDetail(err),
+      });
+    }
+  }
+
+  const unresolvedCount = removed.filter((member) => !member.resolved).length;
+  try {
+    await notify.publish(
+      formatRemovalSummary({
+        pairId: pair.id,
+        sourceGroupEmail: pair.sourceGroupEmail,
+        targetGroupId: pair.targetGroupId,
+        removedAt: new Date(removedAt),
+        removed,
+        counts: {
+          added: counts.added,
+          skipped: counts.skipped,
+          failed: counts.failed,
+        },
+      }),
+    );
+    // The counts and the outcome only. The addresses are in the message, and
+    // the rule in ./log is that they never reach CloudWatch.
+    log("notify.published", {
+      pairId: pair.id,
+      groupId: pair.targetGroupId,
+      removedCount: removed.length,
+      unresolvedCount,
+    });
+  } catch (err) {
+    log("notify.failed", {
+      pairId: pair.id,
+      groupId: pair.targetGroupId,
+      removedCount: removed.length,
+      error: errorDetail(err),
+    });
+  }
+};
 
 /**
  * Runs one pair. Never throws: every failure becomes an abort in the returned
@@ -226,7 +310,7 @@ export const runPair = async (
   pair: SyncPair,
   deps: PairDeps & { overrideRemovalCap?: boolean },
 ): Promise<PairOutcome> => {
-  const { directory, identity, metrics, log, now } = deps;
+  const { directory, identity, metrics, notify, log, now } = deps;
   const startedAt = now();
   const counts = emptyCounts();
   let aborted: PairOutcome["aborted"] = null;
@@ -336,6 +420,8 @@ export const runPair = async (
     for (const member of sourceMembers) {
       if (member.userId) userIds.set(member.email, member.userId);
     }
+    /** The members this run actually took out, in removal order. */
+    const removedUserIds: string[] = [];
 
     for (const email of result.toCreate) {
       try {
@@ -417,6 +503,7 @@ export const runPair = async (
       try {
         await identity.removeMembership(membership.membershipId);
         counts.removed += 1;
+        removedUserIds.push(membership.userId);
         log("member.removed", {
           pairId: pair.id,
           groupId: pair.targetGroupId,
@@ -433,6 +520,22 @@ export const runPair = async (
           error: errorDetail(err),
         });
       }
+    }
+
+    // The removals alarm can only say how many. This says who, and only on an
+    // apply that crossed the pair's own threshold in the config: a rehearsal
+    // returned above, and an abort never reaches the removals at all. A
+    // per-write failure below still publishes, because the removals happened.
+    if (pair.mode === "apply" && counts.removed > pair.removalAlertThreshold) {
+      await publishRemovalSummary({
+        pair,
+        userIds: removedUserIds,
+        identity,
+        notify,
+        log,
+        removedAt: startedAt,
+        counts,
+      });
     }
 
     if (counts.failed > 0) {
@@ -537,6 +640,7 @@ export const runSync = async (options: {
   directory: DirectoryClient;
   identityFor: (pair: SyncPair) => IdentityDirectory;
   metrics: Metrics;
+  notify: Notifier;
   log: Logger;
   now: () => number;
   override?: { pairId?: string; overrideRemovalCap?: boolean };
@@ -623,6 +727,7 @@ export const runSync = async (options: {
         directory: options.directory,
         identity: options.identityFor(pair),
         metrics,
+        notify: options.notify,
         log,
         now,
         overrideRemovalCap:

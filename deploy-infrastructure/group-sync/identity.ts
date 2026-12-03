@@ -23,6 +23,11 @@
  *   already gone and is success. That is what makes a whole-run retry after a
  *   partial failure converge.
  *
+ * `describeUserEmail` is the one read this file makes that the sync algorithm
+ * does not need: it turns a removed member's opaque user id into the address the
+ * removal summary names. It is read-only, it runs after the apply on the alert
+ * path only, and nothing it returns reaches a log line (see `./notify`).
+ *
  * Region: Identity Center is global and its ARNs carry no region, but the SDK
  * needs one to pick an endpoint. `us-west-2` is the home region, confirmed by
  * the engineer (open question 2 resolved in step 3), and the same value
@@ -33,6 +38,7 @@ import {
   CreateGroupMembershipCommand,
   CreateUserCommand,
   DeleteGroupMembershipCommand,
+  DescribeUserCommand,
   GetUserIdCommand,
   IdentitystoreClient,
   ListGroupMembershipsCommand,
@@ -51,10 +57,11 @@ export const REGION = "us-west-2";
 export const GROUP_SYNC_GRANT_ROLE_ARN = `arn:aws:iam::${MANAGEMENT_ACCOUNT_ID}:role/identity-group-sync-grant`;
 
 /**
- * The operations the sync algorithm needs from the directory, and nothing
- * else. Everything the assumed role is *not* granted (`ListUsers`,
- * `DescribeUser`, `DeleteUser`, every group mutation) has no method here
- * either, so a future change cannot reach it without widening both.
+ * The operations the sync algorithm needs from the directory plus the one
+ * read the removal summary needs, and nothing else. Everything the assumed
+ * role is *not* granted (`ListUsers`, `DeleteUser`, every group mutation) has
+ * no method here either, so a future change cannot reach it without widening
+ * both the grant and this interface.
  */
 export interface IdentityDirectory {
   /** `GetUserId` on `emails.value`; `null` when the user does not exist yet. */
@@ -67,6 +74,14 @@ export interface IdentityDirectory {
   removeMembership(membershipId: string): Promise<void>;
   /** `ListGroupMemberships`, every page, before the diff is computed. */
   listMemberships(): Promise<TargetMembership[]>;
+  /**
+   * `DescribeUser` for the address the removal summary names.
+   *
+   * Returns the store's `UserName`, which is the email for every user this job
+   * creates or finds by `emails.value`. `null` when the user is gone, which the
+   * caller renders as the user id rather than failing the notification.
+   */
+  describeUserEmail(userId: string): Promise<string | null>;
 }
 
 /** The subset of the SDK client the adapter uses, so a fake is one method. */
@@ -277,8 +292,39 @@ export const createIdentityDirectory = (options: {
     }
   };
 
+  const describeUserEmail = async (
+    userId: string,
+  ): Promise<string | null> => {
+    try {
+      const result = await withRetry(
+        () =>
+          client.send(
+            new DescribeUserCommand({
+              IdentityStoreId: identityStoreId,
+              UserId: userId,
+            }),
+          ),
+        retryOptions,
+      );
+      // `UserName` and not `Emails[0]`: the store holds the address in both for
+      // the users this job creates, and `UserName` is the attribute the identity
+      // store is keyed on, so it is the one that exists even on a user made by
+      // hand without an `Emails` entry.
+      return result.UserName ?? null;
+    } catch (err) {
+      // The member was removed from the group already; a user that no longer
+      // describes is a missing name, not a failed run.
+      if (err instanceof ResourceNotFoundException) return null;
+      throw new SyncAbortError(
+        "identity-read-failed",
+        `DescribeUser failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   return {
     resolveUserId,
+    describeUserEmail,
 
     async createUser(email: string, name?: DirectoryUserName): Promise<string> {
       const normalized = normalizeEmail(email);

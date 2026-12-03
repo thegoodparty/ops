@@ -486,9 +486,11 @@ list of `{ email, userId: string | null }`.
 membership can be past the first page, and a single-page read would compute a
 diff against a truncated target. An error here aborts the pair.
 
-No target email is read. The diff is computed on Identity Store user ids, so
-the job needs no `DescribeUser` or `ListUsers`, which keeps the assumed
-role's policy to the five actions in "IAM".
+No target email is read, and the diff is computed on Identity Store user ids,
+so the diff itself needs no `DescribeUser` and no `ListUsers`. The one later
+read of user metadata is `DescribeUser`, in step 9, and only to name the members
+a run removed in the summary email; it never feeds the diff. `ListUsers` is
+still absent, which keeps the assumed role's policy to six actions in "IAM".
 
 ### 5. Compute the diff
 
@@ -609,6 +611,26 @@ audit event with counts and duration, and the heartbeat. On abort, emit
 heartbeat — the heartbeat's absence is the dead-man's switch, and an aborted
 run is exactly what it is for.
 
+### 9. Name who was removed
+
+An apply whose `Removed` count exceeds the pair's `removalAlertThreshold`
+publishes one summary to the same SNS topic the alarms use, after the removals
+have been applied. A dry-run publishes nothing, and a pair that aborted before
+its removals publishes nothing, because there is nothing to report.
+
+The message is plain text and reads as an expected event: the pair id, the
+source group, the target group, the UTC run time, the removed addresses one per
+line, the added/skipped/failed counts, a line saying this is normal on a real
+membership change, and a pointer at the Google Admin audit log for the source
+group, where the change's author is recorded.
+
+Each address is a `DescribeUser` read of the user id the run just removed,
+returning `UserName` (the email for every user this job creates or resolves on
+`emails.value`). A failed or empty read is not a failed run: that member is
+rendered as their Identity Store user id, and the message says so. Nothing that
+looks up an address is retried beyond the existing throttling backoff, and no
+address reaches a log line (see "Structured logging").
+
 ## IAM
 
 Two roles, in two accounts, each scoped to the calls it makes. Neither gets
@@ -624,6 +646,7 @@ instances.
 | `AssumeSyncGrant` | `sts:AssumeRole` | `arn:aws:iam::333022194791:role/identity-group-sync-grant` |
 | `ReadGoogleSecret` | `secretsmanager:GetSecretValue` | the one service-account secret ARN, `-*` suffix |
 | `ReadConfig` | `ssm:GetParameter` | `arn:aws:ssm:us-west-2:394495727159:parameter/identity-group-sync/pairs` |
+| `PublishRemovalSummary` | `sns:Publish` | `arn:aws:sns:us-west-2:394495727159:identity-group-sync-alerts`, the topic the alarms already use |
 | `PutSyncMetrics` | `cloudwatch:PutMetricData` | `*`, conditioned on `cloudwatch:namespace = IdentityGroupSync` |
 | `OwnLogs` | `logs:CreateLogStream`, `logs:PutLogEvents` | the one log group, `:*` |
 
@@ -647,6 +670,7 @@ records every assume under one distinguishable name.
 | `AddMembership` | `identitystore:CreateGroupMembership` | target group ARN, identity store ARN, `user/*` |
 | `RemoveMembership` | `identitystore:DeleteGroupMembership` | target group ARN, identity store ARN, `user/*`, `membership/*` |
 | `ListMemberships` | `identitystore:ListGroupMemberships` | target group ARN, identity store ARN, `membership/*` |
+| `DescribeRemovedUser` | `identitystore:DescribeUser` | identity store ARN, `user/*` |
 
 The resource forms mirror the reasoning in `deploy/components/sheriff-grant.ts`:
 the group and identity store are literals, while the user id and the returned
@@ -661,11 +685,11 @@ pair" lists two changes rather than one: the config cannot widen the grant.
 
 **Deliberately absent, and asserted by a test:**
 
-- `identitystore:DeleteUser`, `identitystore:UpdateUser`,
-  `identitystore:DescribeUser`, `identitystore:ListUsers`. No described
-  operation reads user metadata, and `ListUsers` would enumerate the whole
-  identity store, which is more than this job's rule allows. The absence of
-  `DeleteUser` is the executable form of non-goal 1.
+- `identitystore:DeleteUser`, `identitystore:UpdateUser` and
+  `identitystore:ListUsers`. `ListUsers` would enumerate the whole identity
+  store, which is more than this job's rule allows, and nothing deletes or
+  updates a user. The absence of `DeleteUser` is the executable form of
+  non-goal 1.
 - `identitystore:CreateGroup`, `identitystore:DeleteGroup`,
   `identitystore:UpdateGroup`, `identitystore:DescribeGroup`. Group existence
   is not this job's business (non-goal 7); the group id is a config literal.
@@ -677,6 +701,15 @@ pair" lists two changes rather than one: the config cannot widen the grant.
   first is sheriff's requester gate, not this job's; the second is not needed
   because the job lists the whole target group rather than one member's
   memberships.
+
+**`DescribeUser` was on that list, and the exception is recorded here.** The
+mirror runs entirely on user ids, so until this change nothing in the job read
+user metadata. The removal summary (step 9) needs exactly one operation it did
+not have: the address of a member the run has just removed, so the alert says
+*who* left instead of only how many. The grant is `DescribeUser` on the
+identity store and `user/*`, read-only, and it runs after the apply on the alert
+path. Nothing it returns reaches CloudWatch; the address goes into the email
+only. `ListUsers` stays absent, so the job still cannot enumerate the directory.
 
 ### Google access, read-only
 
@@ -781,7 +814,8 @@ evaluate.
 One JSON object per line, with an `audit` field so a metric filter can key on
 it (the `sheriff` convention, `{ $.audit = "..." }`). Events: `sync.started`,
 `sync.completed`, `sync.aborted`, `member.added`, `member.removed`,
-`member.skipped`, `user.created`, `removal_cap.tripped`.
+`member.skipped`, `user.created`, `removal_cap.tripped`, `notify.published`,
+`notify.failed`, `notify.disabled`.
 
 **Membership is personal data, and the logs say so by not containing it.** A
 per-member event logs the pair id, the group id, the opaque Identity Store
@@ -792,6 +826,29 @@ domain (not the local part), the Google member type and the reason, so a
 misconfiguration is debuggable without putting addresses in CloudWatch. The
 GoodParty data rules apply to this job the same way they apply to everything
 else in this container.
+
+**The removal summary is the one exception, and it is not a log.** The
+addresses of removed members go into the SNS email (step 9) and nowhere else:
+`notify.published` and `notify.failed` carry the pair id, the removed count and
+an error string when the publish fails, never a member. A lookup that cannot
+name a member logs `member.skipped` with `reason: "removal-name-lookup-failed"`
+and the user id, the same shape as the profile-lookup failure. Publishing a
+summary does not change the audit trail, which still says how many.
+
+### The removal summary email
+
+The removals alarm below can only report a count, because CloudWatch holds no
+addresses. One email per run that crosses the threshold names the members:
+subject `[IdentityGroupSync] <pairId> removed N member(s)`, body naming the
+source group, the target group, the UTC run time, the removed addresses, the
+counts and the Google Admin audit-log pointer for the source group. It goes to
+the same topic and subscription as the alarms, so a reader gets one stream of
+mail rather than two.
+
+The function publishes it with `sns:Publish` on that topic in its own role; the
+topic policy still admits only CloudWatch's alarm actions, and an unset
+`ALERT_TOPIC_ARN` (a local run) skips the summary with one `notify.disabled`
+line rather than aborting the sync.
 
 ### The dead-man's switch
 
@@ -818,7 +875,9 @@ new aws.cloudwatch.MetricAlarm("groupSyncHeartbeat", {
 ```
 
 The removals alarm is separate, because removals are not errors and an error
-alarm would never see them:
+alarm would never see them. Its description reads as expected behaviour: a
+removal means the member left the Google Workspace group or an admin took them
+out of it, the metric's datapoint is how many, and the summary email names them.
 
 ```ts
 new aws.cloudwatch.MetricAlarm("groupSyncRemovals", {
@@ -841,7 +900,8 @@ A third alarm on `RemovalCapTripped > 0` and on `Aborted` makes the guards
 visible rather than silent. All three publish to an SNS topic subscribed to
 `aws-infrastructure@goodparty.org`, the same address the infrastructure budget
 and `sheriff` use; the subscription stays unconfirmed until someone accepts
-the email, which is called out in the PR body like the `sheriff` one.
+the email, which is called out in the PR body like the `sheriff` one. That topic
+is also where the removal summary goes.
 
 ## Secrets
 
@@ -930,6 +990,13 @@ role and wiring (step 3). Both are `node --test` via `tsx`, picked up by
 - **Unit, idempotency.** `ConflictException` on create-user and on
   create-membership, and `ResourceNotFoundException` on delete-membership, are
   each treated as success, and a re-run of the same diff is a no-op.
+- **Unit, the removal summary.** No publish below the pair's threshold, one
+  summary with every removed address at or over it, the user-id fallback when a
+  `DescribeUser` read throws or the user is gone, no publish in a dry-run, no
+  publish on a pair that aborted, a summary still published when a removal that
+  did land is followed by a failed write, and a failed publish that logs
+  `notify.failed` without failing the run. The addresses are asserted present
+  in the message and absent from every log line.
 - **Unit, reserved target.** A pair naming the `Admins` group id aborts with
   `reason: "reserved-target"` and no writes.
 - **Integration, against a scratch identity store.** Step 4's
@@ -968,8 +1035,10 @@ role and wiring (step 3). Both are `node --test` via `tsx`, picked up by
   account's identity store.
 - **Test-only IAM.** The assumed role's policy is asserted by a test that pins
   the exact action list and asserts the absence of `DeleteUser`,
-  `CreateGroup`, `DeleteGroup` and every `sso:*` action, the way
-  `deploy/sheriff-grant.test.ts` pins its list.
+  `CreateGroup`, `DeleteGroup`, `ListUsers` and every `sso:*` action, the way
+  `deploy/sheriff-grant.test.ts` pins its list. `DescribeUser` is in the pinned
+  list, scoped to the identity store and `user/*`, with the reason recorded in
+  "IAM".
 
 ## Implementation plan
 
