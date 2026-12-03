@@ -1075,6 +1075,20 @@ re-own has exactly that defect in reverse: a new file beside
 `governance-desired-state.ts` would land bot-approvable while every listed file
 stayed owned.
 
+The `deploy-workbench/` root is the deliberate exception, and it is not the
+same hole. Re-owning `/deploy-workbench/` whole would reverse the 2026-10-29
+de-own for the whole project and put every workbench PR back under human
+review, which this plan has no basis to do. For the composition path the files
+that can put `azure` into a managed key are enumerable, and they are the ones
+listed: the Pulumi program (`index.ts`), the two modules that set the Lambda
+entry points, the validator and its callers, and the documents they read. A new
+root file reaches a key only through one of those owned files — an import in
+`index.ts`, an entry point in a Lambda module, or a call from a re-owned script
+— so the file-scoped re-own does not leave the "next file over" hole the
+directory rule exists to prevent. It is the same kind of exception the header
+already makes for a repository-root file: name the file when no directory can
+be scoped without widening the change past its purpose.
+
 **And the file list was incomplete in the way that mattered most.** The validator
 is only the first link. `checkGovernanceOverrides` is called from
 [`governance-parameters.ts:151`](../deploy-workbench/governance-parameters.ts)
@@ -1169,6 +1183,29 @@ authority, which is why it is reviewed rather than appended to a refusal — and
 it means §2's claim that the override guard is "not an enforcement layer" is
 doing less work than it sounds: the guard *is* the enforcement, and CODEOWNERS
 is what makes it survive a merge.
+
+**And the re-own updates the test that pins the shipped file.**
+`delegate/review/codeowners.test.ts:35-45` asserts that
+`deploy-workbench/index.ts` and `deploy-workbench/bifrost/vk-reader.ts` resolve
+to `unowned`; both become `owned`, so step 5 replaces them in the de-owned list
+with paths that stay unowned (`deploy-workbench/Pulumi.yaml` and
+`deploy-workbench/discovery.ts`) and adds an `owned` block for the re-owned
+paths, in the style of the carve-out test at `:48-63`. That block is what pins
+the new patterns *and* their position after the owner-less lines: move the
+re-own above `/deploy-workbench/` and the last-match rule silently resolves it
+back to unowned, which is the failure the file's own header says the test
+exists for. The test file is under `delegate/`, already human-owned, so it
+needs no pattern of its own.
+
+**The same PR updates the two prose descriptions of the opt-out list, because
+both become false the moment it lands.** `.github/CODEOWNERS`'s header says
+"`deploy-workbench/` is the fourth. All four are no longer owned" and presents
+`deploy/` as the only carve-out; `CLAUDE.md`'s "Review and approval" says "Four
+Pulumi trees are de-owned" and "`deploy/` is de-owned **except for a named
+carve-out**". Step 5 updates both to say `deploy-workbench/` is de-owned except
+for the same kind of named carve-out, lists the re-owned paths, and gives the
+reason — the managed-key guard's call chain — so the file, the test and the two
+descriptions agree.
 
 And `UNMANAGED_PROVIDERS` **must live in a production module** that both the
 validator and the tests import, not in a test file. `governance-desired-state.ts`
@@ -1754,7 +1791,9 @@ trace and uncapped spend.
    validator refusal** from §2 and its test, the two parity-test rewrites — the
    template one carrying the new assertion that no provider it names is in
    `UNMANAGED_PROVIDERS` (§2) — the new `collect_human` test, and the
-   **CODEOWNERS re-own** from §7.1.
+   **CODEOWNERS re-own** from §7.1, with the
+   `delegate/review/codeowners.test.ts` update and the `.github/CODEOWNERS`
+   header and `CLAUDE.md` text that describe the opt-out list.
 
    That last one is not housekeeping, and it covers the **whole call chain**
    (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
@@ -1770,7 +1809,11 @@ trace and uncapped spend.
    the preflight script exits non-zero on a bad document (§7.1). **Ten patterns
    in total: the `deploy-workbench/bifrost/` directory and nine files.** All of
    it lives under `deploy-workbench/`, one of the four owner-less trees
-   ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)).
+   ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)). The same PR updates
+   `delegate/review/codeowners.test.ts`, which pins the shipped file, and the
+   two prose descriptions of the opt-out list — `.github/CODEOWNERS`'s header
+   and `CLAUDE.md` — because both currently say all four trees are owner-less
+   and `deploy/` is the only carve-out.
    Without the re-own there is a two-PR route with no human review either way:
    delete the *call*, then add `azure` to `governance-overrides.json`. Neither PR
    touches the validator, and the janitor writes Azure into every key on every
@@ -1827,6 +1870,11 @@ trace and uncapped spend.
      that adds `azure` after `config.json` does: it must fail on the
      `UNMANAGED_PROVIDERS` disjointness assertion, because the two inclusion
      checks alone would pass it.
+   - `delegate/review/codeowners.test.ts` is updated with the re-own: the two
+     replacement paths (`deploy-workbench/Pulumi.yaml`,
+     `deploy-workbench/discovery.ts`) resolve `unowned`, and every re-owned
+     path resolves `owned`, which also pins the block's position after the
+     owner-less lines.
    - `docs/runbooks.md` carries the Foundry section, and a reader who has never
      seen this plan could follow the sentinel swap from it.
    - `pulumi preview` shows a **task-definition replacement** — the digest moved,
