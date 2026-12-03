@@ -516,6 +516,31 @@ test("a repairable failure does carry it, so the repair turn can run", async () 
   assert.equal(result.messages?.length, 1);
 });
 
+// The only link between the child's `refused` flag and the review layer's
+// refusal handling: the tests on either side stub past it.
+const refusedChild = async () => ({
+  ok: false as const,
+  error: "No output generated.",
+  errorName: "AI_NoOutputGeneratedError",
+  repairable: false,
+  refused: true,
+  steps: 1,
+  toolCalls: [],
+  messages: [],
+});
+
+test("a child that refused comes out as error_refused", async () => {
+  const result = await runAgent(baseConfig(), "hi", {}, { spawn: refusedChild });
+  assert.equal(result.errorSubtype, "error_refused");
+});
+
+test("an abort beats a refusal: a run the parent killed is error_aborted", async () => {
+  const abortController = new AbortController();
+  abortController.abort();
+  const result = await runAgent(baseConfig(), "hi", { abortController }, { spawn: refusedChild });
+  assert.equal(result.errorSubtype, "error_aborted");
+});
+
 test("the child's environment is the caller's allowlist, never process.env", async () => {
   // The whole credential boundary: `agentEnv()`'s result crosses, and `runAgent`
   // must not reach around it to `process.env`. Pinned by putting a name the

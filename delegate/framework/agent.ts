@@ -42,7 +42,14 @@ const log = (agent: string, event: string, data?: Record<string, unknown>) =>
  * Stored `ReviewRecord`s carry these strings, so a replay has to be able to read
  * them.
  */
-export type RunnerError = "error_max_steps" | "error_max_budget_usd" | "error_aborted" | "error_agent";
+export type RunnerError =
+  | "error_max_steps"
+  | "error_max_budget_usd"
+  | "error_aborted"
+  | "error_agent"
+  // The model declined to answer (a last step on `content-filter`). Distinct from
+  // `error_agent` so a caller can treat a refusal as a deliberate outcome.
+  | "error_refused";
 
 /**
  * What this run spent, as the operator's `usage` line and the caps' input.
@@ -342,7 +349,13 @@ export const runAgent = async (
   }
 
   if (!child.ok) {
-    const subtype: RunnerError = controller.signal.aborted ? "error_aborted" : "error_agent";
+    // An abort wins over a refusal: a run the parent killed is not one the model
+    // declined, whatever its last step said.
+    const subtype: RunnerError = controller.signal.aborted
+      ? "error_aborted"
+      : child.refused === true
+        ? "error_refused"
+        : "error_agent";
     log(config.name, "error", {
       errorName: child.errorName,
       error: child.error,

@@ -214,3 +214,24 @@ export const renderFailureBody = (args: {
     footer,
   ].join("\n\n");
 };
+
+/**
+ * The body when the model declined to review the PR.
+ *
+ * Not a failure of the reviewer and not a clean result: the verdict is withheld,
+ * so the text says a human has to review. A retry is not offered, because asking
+ * the model again about the same change is not expected to change its answer.
+ */
+export const renderRefusalBody = (args: {
+  runId: string;
+  headSha: string;
+  logsUrl?: string;
+}): string => {
+  const sha7 = args.headSha.slice(0, 7);
+  const footer = `_run ${args.runId} · ${sha7}_`;
+  const logs = args.logsUrl ? ` Details are in the [run logs](${args.logsUrl}).` : "";
+  return [
+    `**Review declined.** The model declined to review \`${sha7}\`. This is not an approval or a clean result; the \`pr-reviewer\` check is marked as an error. A human needs to review this PR.${logs}`,
+    footer,
+  ].join("\n\n");
+};

@@ -180,6 +180,53 @@ test("a provider failure comes back as a value, not a rejection", async () => {
   assert.match((result as { error: string }).error, /provider said no/);
 });
 
+const filtered = (): Step => ({
+  content: [],
+  finishReason: { unified: "content-filter", raw: "refusal" },
+  usage: usage(10, 0),
+  warnings: [],
+});
+
+const answerSchema = { type: "object", properties: { status: { type: "string" } } };
+
+test("a last step on content-filter is a refusal, not a generic failure", async () => {
+  const root = checkout();
+  const { provider } = scripted([filtered()]);
+
+  const result = await runChild(spec(root, { output: { schema: answerSchema } }), { provider });
+
+  assert.equal(result.ok, false);
+  assert.equal((result as { refused?: boolean }).refused, true);
+  assert.equal((result as { errorName: string }).errorName, "AI_NoOutputGeneratedError");
+});
+
+test("a refusal after tool steps is still a refusal", async () => {
+  const root = checkout();
+  const { provider } = scripted([
+    toolStep([{ id: "c1", name: "Read", input: { file_path: "src/a.ts" } }]),
+    filtered(),
+  ]);
+
+  const result = await runChild(spec(root, { output: { schema: answerSchema } }), { provider });
+
+  assert.equal(result.ok, false);
+  assert.equal((result as { refused?: boolean }).refused, true);
+});
+
+test("no output on a step that stopped normally keeps the generic failure", async () => {
+  // The gotcha: not every NoOutputGeneratedError is a refusal. An empty answer
+  // that ended on `stop` is a model that said nothing, which is a fault to see.
+  const root = checkout();
+  const { provider } = scripted([
+    { content: [], finishReason: { unified: "stop", raw: "end_turn" }, usage: usage(10, 0), warnings: [] },
+  ]);
+
+  const result = await runChild(spec(root, { output: { schema: answerSchema } }), { provider });
+
+  assert.equal(result.ok, false);
+  assert.equal((result as { refused?: boolean }).refused, undefined);
+});
+
 test("every model call asks Anthropic for a prompt cache breakpoint", async () => {
   // Anthropic caches nothing unless a request asks, and the AI SDK asks for
   // nothing by default. Without the breakpoint each tool step re-sends the whole

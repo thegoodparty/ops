@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCallDecision, ToolCallHandler } from "../framework/types";
-import { agentEnv, gatingFor, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
+import { agentEnv, failureReport, gatingFor, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
 import { pathGuardHook } from "./guards";
 import { normalizeGuardPath } from "../framework/tool-paths";
 import { decide } from "./gates";
@@ -1043,4 +1043,75 @@ test("the verdict at B is recomputed from B's inputs, never taken from A", () =>
 // approval could have leaked into B's bundle, and it does not.
 test("an approval puts nothing in the prior-findings channel", () => {
   assert.deepEqual(priorFindingsFrom(approvedAtA), []);
+});
+
+// --- a refusal fails closed ---
+
+test("a refusal is a failed pass marked refused, with no repair turn and no verdict", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  let repairs = 0;
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    repair: true,
+    run: async (config, _, overrides) => {
+      if (overrides.continuation) repairs++;
+      return config.name === "postmortem-selector"
+        ? { agent: config.name, output: '{"ids":[]}', durationMs: 1 }
+        : {
+            agent: config.name,
+            output: "Agent error: No output generated.",
+            durationMs: 1,
+            costUsd: 0.5,
+            errorSubtype: "error_refused",
+            // Even with a conversation attached, a refusal is not repaired.
+            messages: [{ role: "user", content: "review this" }],
+          };
+    },
+  });
+
+  assert.equal(pass.status, "failed");
+  if (pass.status === "failed") {
+    assert.equal(pass.refused, true);
+    assert.match(pass.reason, /error_refused/);
+    assert.equal(pass.costUsd, 0.5);
+  }
+  assert.equal(repairs, 0);
+});
+
+test("a failure that is not a refusal is not marked refused", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    run: async (config) =>
+      config.name === "postmortem-selector"
+        ? { agent: config.name, output: '{"ids":[]}', durationMs: 1 }
+        : { agent: config.name, output: "Agent error: boom", durationMs: 1, errorSubtype: "error_agent" },
+  });
+
+  assert.equal(pass.status, "failed");
+  if (pass.status === "failed") assert.equal(pass.refused, undefined);
+});
+
+test("a refusal posts a comment, never an approval, asks for a human, and emits reason refused", () => {
+  const report = failureReport({
+    reason: "agent error (error_refused): Agent error: No output generated.",
+    refused: true,
+    runId: "r1",
+    headSha: "abc1234567",
+  });
+
+  assert.equal(report.event, "COMMENT");
+  assert.match(report.body, /declined to review/);
+  assert.match(report.body, /human needs to review/i);
+  assert.equal(report.statusDescription, "Reviewer declined: a human must review");
+  assert.equal(report.eventReason, "refused");
+});
+
+test("any other failure keeps its text as the event reason and the generic body", () => {
+  const report = failureReport({ reason: "agent error (error_agent): boom", refused: false, runId: "r1", headSha: "abc1234567" });
+
+  assert.equal(report.event, "COMMENT");
+  assert.match(report.body, /Review failed/);
+  assert.equal(report.statusDescription, "Reviewer failed: no verdict");
+  assert.equal(report.eventReason, "agent error (error_agent): boom");
 });
