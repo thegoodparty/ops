@@ -239,6 +239,94 @@ test("agentEnv keeps the provider key and the process names, and no credential p
   assert.deepEqual(Object.keys(env).sort(), ["ANTHROPIC_API_KEY", "AWS_REGION", "HOME", "PATH"]);
 });
 
+test("agentEnv passes the three new provider names, and never the role ARN or a credential path", () => {
+  const env = agentEnv({
+    AWS_BEARER_TOKEN_BEDROCK: "bedrock-api-key-x",
+    FIREWORKS_API_KEY: "fw",
+    DELEGATE_BEDROCK_PROFILES: "{}",
+    DELEGATE_BEDROCK_ROLE_ARN: "arn:aws:iam::1:role/r",
+    AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/x",
+    AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1/credentials",
+    AWS_PROFILE: "admin",
+    AWS_ACCESS_KEY_ID: "AKIA",
+    AWS_SECRET_ACCESS_KEY: "s",
+    AWS_SESSION_TOKEN: "t",
+  });
+  assert.deepEqual(Object.keys(env).sort(), ["AWS_BEARER_TOKEN_BEDROCK", "DELEGATE_BEDROCK_PROFILES", "FIREWORKS_API_KEY"]);
+});
+
+const sessionPass = (deps: Partial<Parameters<typeof reviewPass>[1]>, seen: { env: unknown[]; spawned: number }) =>
+  reviewPass(passBundle(), {
+    cwd: mkdtempSync(join(tmpdir(), "review-pass-")),
+    run: async (config, _, overrides) => {
+      seen.spawned++;
+      seen.env.push(overrides.env);
+      return config.name === "postmortem-selector"
+        ? { agent: config.name, output: '{"ids":[]}', durationMs: 1 }
+        : { agent: config.name, output: JSON.stringify(clean), durationMs: 1, costUsd: 0.1 };
+    },
+    ...deps,
+  });
+
+test("with the role ARN set, the child env carries the minted token and no AWS key or the ARN", async () => {
+  const seen = { env: [] as unknown[], spawned: 0 };
+  const mints: string[][] = [];
+  const pass = await sessionPass(
+    {
+      env: {
+        PATH: "/usr/bin",
+        DELEGATE_BEDROCK_ROLE_ARN: "arn:aws:iam::1:role/r",
+        AWS_ACCESS_KEY_ID: "AKIA",
+        AWS_SECRET_ACCESS_KEY: "s",
+        AWS_SESSION_TOKEN: "t",
+        AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/x",
+      },
+      mintToken: async (arn, name) => {
+        mints.push([arn, name]);
+        return "bedrock-api-key-minted";
+      },
+    },
+    seen,
+  );
+  assert.equal(pass.status, "complete");
+  assert.deepEqual(mints, [["arn:aws:iam::1:role/r", "review-42"]], "minted once for the whole pass");
+  assert.ok(seen.spawned >= 2);
+  for (const env of seen.env as Record<string, string>[]) {
+    assert.deepEqual(env, { PATH: "/usr/bin", AWS_BEARER_TOKEN_BEDROCK: "bedrock-api-key-minted" });
+  }
+});
+
+test("with no role ARN there is no STS call and the env is what it was", async () => {
+  const seen = { env: [] as unknown[], spawned: 0 };
+  const pass = await sessionPass(
+    {
+      env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk" },
+      mintToken: async () => {
+        throw new Error("must not be called");
+      },
+    },
+    seen,
+  );
+  assert.equal(pass.status, "complete");
+  for (const env of seen.env as Record<string, string>[]) assert.deepEqual(env, { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk" });
+});
+
+test("an STS failure fails the run before anything spawns", async () => {
+  const seen = { env: [] as unknown[], spawned: 0 };
+  const pass = await sessionPass(
+    {
+      env: { DELEGATE_BEDROCK_ROLE_ARN: "arn:aws:iam::1:role/r" },
+      mintToken: async () => {
+        throw new Error("AccessDenied: not authorized to assume");
+      },
+    },
+    seen,
+  );
+  assert.equal(pass.status, "failed");
+  if (pass.status === "failed") assert.match(pass.reason, /bedrock token mint failed: AccessDenied/);
+  assert.equal(seen.spawned, 0);
+});
+
 // A guard is asked about one tool call, so the helper builds the call and reads
 // the contract's own decision.
 const guardCall = async (guard: ToolCallHandler, tool: string, input: unknown) =>

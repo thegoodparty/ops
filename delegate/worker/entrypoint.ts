@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { assertDeadlineFitsRoleChain } from "../framework/bedrock-token";
 import type { AgentJob } from "../framework/types";
 import { setupReviewerGitHubAuth } from "./github-auth";
 import { runReview } from "../review/run";
@@ -53,6 +54,14 @@ const main = async () => {
   // unref'd hard-exit timer fires. The blocking git clone below sets its own
   // execFileSync timeout because a sync hang there would starve this timer.
   const deadlineMs = Number(process.env.AGENT_DEADLINE_MS ?? 45 * 60 * 1000);
+  // Bedrock runs on a role-chained session that AWS caps at one hour, so a
+  // deadline at or past it could outlive the token. Refuse to start.
+  try {
+    assertDeadlineFitsRoleChain(deadlineMs);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
   const abortController = new AbortController();
   const deadline = setTimeout(() => {
     console.error(`Agent exceeded ${deadlineMs}ms deadline — aborting`);

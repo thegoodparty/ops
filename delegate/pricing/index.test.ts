@@ -21,11 +21,28 @@ const usage = (input: number, output: number, cacheRead = 0, cacheWrite = 0) => 
   cacheWriteTokens: cacheWrite,
 });
 
-test("S5 ships the Anthropic rows, and only them", () => {
-  // S8 adds Bedrock's and S9 Fireworks'. Every row stays live once added — none
-  // supersedes another, because S10 moves only the subagents — so the assertion
-  // is about which providers have landed, not about a maximum.
-  assert.deepEqual(pricedModels(), ["claude-opus-5-5", "claude-sonnet-5-5"]);
+test("the table prices the Anthropic rows and the prefixed Bedrock and Fireworks rows", () => {
+  // Every row stays live once added: none supersedes another, so the assertion is
+  // about which keys are priced, not about a maximum. A key is priced by exactly
+  // what an agent config names, prefix included.
+  assert.deepEqual(pricedModels(), [
+    "bedrock:claude-opus-5-5",
+    "bedrock:claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "fireworks:deepseek-v4p1-flash-1017-us",
+  ]);
+});
+
+test("each provider-prefixed key prices a sample usage to a known number", () => {
+  const sample = usage(1_000_000, 1_000_000, 1_000_000, 1_000_000);
+  assert.equal(costUsdFor("bedrock:claude-opus-5-5", sample), 4 + 20 + 0.2 + 5);
+  assert.equal(costUsdFor("bedrock:claude-sonnet-5-5", sample), 2 + 10 + 0.1 + 2.5);
+  // Fireworks: 0.45 in, 1.8 out, 0.009 cached, cache write encoded as 0.
+  assert.ok(Math.abs((costUsdFor("fireworks:deepseek-v4p1-flash-1017-us", sample) ?? NaN) - (0.45 + 1.8 + 0.009)) < 1e-9);
+  assert.equal(typeof costUsdFor("fireworks:deepseek-v4p1-flash-1017-us", usage(1, 1)), "number");
+  // A prefix the table does not know stays unpriced, never free.
+  assert.equal(costUsdFor("bedrock:claude-haiku-5-5", sample), undefined);
 });
 
 test("every row is four non-negative numbers, so a rate edit cannot be half-done", () => {
@@ -86,13 +103,13 @@ test("a table passed in is the one used, so a test can pin a rate", () => {
 });
 
 test("the shipped file says what it is for, so the next provider knows the rule", () => {
-  // The rule is the one the credentials follow: the rate lands in repo in the step
-  // whose code spends it, before that code spends it. A row added without reading
-  // this is how the wrong rate gets in.
+  // The rule is the one the credentials follow: the rate lands in repo before any
+  // agent config names the key that spends it. A row added without reading this is
+  // how the wrong rate gets in.
   const raw = JSON.parse(readFileSync(join(__dirname, "models.json"), "utf-8")) as PriceTable;
   assert.match(raw.unit, /per 1M tokens/);
-  assert.match(String(raw.note), /S8/);
-  assert.match(String(raw.note), /S9/);
+  assert.match(String(raw.note), /before any config names it/);
+  assert.match(String(raw.note), /`bedrock:` and `fireworks:`/);
   // And every row records where its number came from: a rate with no source is a
   // number nobody can check.
   for (const [id, rates] of Object.entries(raw.models)) {

@@ -117,9 +117,16 @@ describe("the spend counter", () => {
 
 describe("the price table", () => {
   it("prices both Anthropic models the shipped code calls", () => {
-    // S5 ships the Anthropic rows, because the spend cap cannot fire against an
-    // empty table. S8 adds Bedrock's and S9 Fireworks'; none supersedes another.
-    assert.deepEqual(pricedModels(), ["claude-opus-5-5", "claude-sonnet-5-5"]);
+    // The Anthropic rows are bare keys, because the spend cap cannot fire against
+    // an empty table. The prefixed Bedrock and Fireworks rows sit beside them;
+    // none supersedes another.
+    assert.deepEqual(pricedModels(), [
+      "bedrock:claude-opus-5-5",
+      "bedrock:claude-sonnet-5-5",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "fireworks:deepseek-v4p1-flash-1017-us",
+    ]);
     for (const id of ["claude-opus-5-5", "claude-sonnet-5-5"]) {
       const rates = priceTable.models[id];
       for (const field of ["input", "output", "cacheRead", "cacheWrite"] as const) {
