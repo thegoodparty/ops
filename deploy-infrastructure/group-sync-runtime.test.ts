@@ -96,6 +96,8 @@ const ADMINS_GROUP_ID = "88c1b330-a001-707a-06ca-94e289013bf5";
 // `deploy-infrastructure/group-sync/config.ts` and in the management-account
 // grant, both pinned here so the three cannot drift.
 const APPROVERS_GROUP_ID = "e841e310-0051-7062-2ea4-9905d12f345e";
+// The `Data Engineers` group, the `data-engineers-google` pair's target.
+const DATA_ENGINEERS_GROUP_ID = "__DATA_ENGINEERS_GROUP_ID__";
 
 const pairById = (id: string) => {
   const found = SYNC_PAIRS.find((pair) => pair.id === id);
@@ -115,7 +117,7 @@ describe("the configured sync pair", () => {
     // group was reviewed, and this is the reviewed change that flips it to
     // `apply`. It is asserted here rather than assumed, so a pair that quietly
     // starts writing -- or stops -- is a failing test.
-    assert.equal(SYNC_PAIRS.length, 2);
+    assert.equal(SYNC_PAIRS.length, 3);
     const pair = pairById("engineers-google");
     assert.deepEqual(pair, {
       id: "engineers-google",
@@ -139,6 +141,20 @@ describe("the configured sync pair", () => {
       sourceGroupEmail: "eng-admin@goodparty.org",
       targetGroupId: APPROVERS_GROUP_ID,
       mode: "apply",
+      removalCap: { maxCount: 5, maxFraction: 0.1 },
+      allowlist: ["@goodparty.org"],
+      removalAlertThreshold: 0,
+    });
+  });
+
+  it("dry-runs the data_engineers@ Workspace group into Data Engineers first", () => {
+    // "Adding a pair" step 4: a new pair starts `dry-run`, and flipping it to
+    // `apply` is a separate reviewed change once its dry-run diff is checked.
+    assert.deepEqual(pairById("data-engineers-google"), {
+      id: "data-engineers-google",
+      sourceGroupEmail: "data_engineers@goodparty.org",
+      targetGroupId: DATA_ENGINEERS_GROUP_ID,
+      mode: "dry-run",
       removalCap: { maxCount: 5, maxFraction: 0.1 },
       allowlist: ["@goodparty.org"],
       removalAlertThreshold: 0,
@@ -1477,32 +1493,35 @@ describe("the invocation", () => {
     const { deps } = handlerDeps({
       calls,
       metrics: metrics.metrics,
-      pages: [alice, alice],
+      pages: [alice, alice, alice],
     });
     const outcomes = await handle({ action: "sync" }, deps);
 
-    // Both configured pairs run, in config order, and both are `apply`, so each
-    // one's diff reaches the write path. The dry-run path is covered separately
-    // above; this test is what would fail if a mode in the config stopped
+    // Every configured pair runs, in config order. The two `apply` pairs reach
+    // the write path; the `dry-run` pair computes the same diff and writes
+    // nothing. This test is what would fail if a mode in the config stopped
     // matching the mode the handler acts on.
     assert.deepEqual(
       outcomes.map((outcome) => outcome.pairId),
-      ["engineers-google", "approvers-google"],
+      ["engineers-google", "approvers-google", "data-engineers-google"],
     );
     for (const outcome of outcomes) {
       assert.equal(outcome.aborted, null);
       assert.equal(outcome.counts.wouldAdd, 1);
-      assert.equal(outcome.counts.added, 1);
+      assert.equal(
+        outcome.counts.added,
+        outcome.pairId === "data-engineers-google" ? 0 : 1,
+      );
     }
-    // One create and one membership per pair, the same fixture member in each
-    // pair's own target group.
+    // One create and one membership per `apply` pair, the same fixture member
+    // in each pair's own target group, and nothing for the dry-run pair.
     assert.deepEqual(writes(calls), [
       "CreateUser:alice@goodparty.org",
       "CreateGroupMembership:u-alice",
       "CreateUser:alice@goodparty.org",
       "CreateGroupMembership:u-alice",
     ]);
-    for (const pairId of ["engineers-google", "approvers-google"]) {
+    for (const pairId of ["engineers-google", "approvers-google", "data-engineers-google"]) {
       assert.equal(
         metricValues(metrics.records as never, pairId).get(METRIC_NAMES.success),
         1,
