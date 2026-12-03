@@ -422,7 +422,7 @@ Two things this table makes obvious and worth saying out loud:
 - **The Bedrock pattern the engineer wants to mirror has no exact analogue.**
   Bedrock's boundary is account separation plus a per-model IAM policy, and both
   are enforced by AWS (the policy by denying `bedrock:InvokeModel` on any ARN
-  the list does not build — [`bedrock-models.ts:143-175`](../utils/bedrock-models.ts)).
+  the list does not build — [`bedrock-models.ts:151-179`](../utils/bedrock-models.ts)).
   On Azure the equivalent is a Policy layer *you* build and a data-plane RBAC
   assignment, and the model restriction is a property of what you deployed rather
   than of what you may invoke. Different mechanism, similar outcome, and the
@@ -521,7 +521,7 @@ for it when the decision changes.
 Bedrock moved every entry to `global.` cross-region inference profiles on
 2026-11-04, for cost, knowing that prompts and outputs may leave the United
 States ([`bifrost-gateway.md`](./bifrost-gateway.md), "Inference residency";
-[`bedrock-models.ts:157-168`](../utils/bedrock-models.ts) for the region
+[`bedrock-models.ts:161-168`](../utils/bedrock-models.ts) for the region
 wildcard and why a region list is not a control there). Choosing Global Standard
 is the same trade: cheaper, broader quota, newest models first, and a residency
 guarantee given up deliberately.
@@ -603,11 +603,11 @@ Bedrock allowlist and the same list the IAM policy is built from):
 | `global.anthropic.claude-sonnet-5-5` | Bedrock | The delegate reviewer's subagent model ([`delegate-harness-migration.md:385,410,422`](./delegate-harness-migration.md)) |
 | `global.anthropic.claude-opus-5-5` | Bedrock | The same reviewer's orchestrator model (`:385`) |
 | `global.anthropic.claude-haiku-5-5` | Bedrock | The cheap Claude class; no repo-level statement of which workload selects it |
-| `global.openai.gpt-6.2-sol` | Bedrock | Frontier general/coding, newest in the Sol line ([`bedrock-models.ts:115-122`](../utils/bedrock-models.ts)) |
+| `global.openai.gpt-6.2-sol` | Bedrock | Frontier general/coding, newest in the Sol line ([`bedrock-models.ts:114-124`](../utils/bedrock-models.ts)) |
 | `global.openai.gpt-6.1-terra` | Bedrock | The Terra sibling the Sol entry replaced; still served |
-| `global.xai.grok-4.7` | Bedrock | Specialist/alternate frontier; "not sold through Marketplace, IAM only" ([`bedrock-models.ts:131-136`](../utils/bedrock-models.ts)) |
-| `global.moonshotai.kimi-k3.1` | Bedrock | Open-weight long-context reasoning, 1M context (`:99-110`) |
-| `global.zai.glm-5.3` | Bedrock | Long-tail class; the entry itself says access "is unverified when granted" (`:137-142`) |
+| `global.xai.grok-4.7` | Bedrock | Specialist/alternate frontier; "not sold through Marketplace, IAM only" ([`bedrock-models.ts:137-142`](../utils/bedrock-models.ts)) |
+| `global.moonshotai.kimi-k3.1` | Bedrock | Open-weight long-context reasoning, 1M context (`:101-113`) |
+| `global.zai.glm-5.3` | Bedrock | Long-tail class; the entry itself says access "is unverified when granted" (`:143-148`) |
 | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-us` | Fireworks | **The fleet default.** `worker-default` and `coordinator-default` are aliases of it ([`config.json`](../deploy-workbench/bifrost/config.json), `config.test.ts:1005-1018`) |
 
 ### 5.2 The mapping
@@ -1279,9 +1279,14 @@ Every item names what it blocks. "Phase N" refers to §9.
 8. **RBAC**: `Cognitive Services Contributor` for the deploy SP on `rg-foundry`;
    `Reader` for the preview SP (§7.1's table). *Blocks*: step 4.
 9. **Preview app registration + federated credential**, subject
-   `repo:thegoodparty/ops:pull_request`, if PR previews are wanted. *Note*: that
-   subject is the one AWS deliberately refuses, so this is a real widening and it
-   is why the preview SP holds `Reader` and nothing else. *Blocks*: step 8, and
+   `repo:thegoodparty/ops:pull_request`, if PR previews are wanted — **and the
+   `azure` entry in the preview role's
+   `pulumiBackendReadStatements(["ops","org","workbench","infrastructure"])`**
+   ([`ci-roles/policies.ts:977-982`](../deploy/components/ci-roles/policies.ts)),
+   merged and **applied** before the `pulumi-preview.yml` matrix entry, or the
+   preview dies at `pulumi login` with S3 `AccessDenied`. *Note*: that subject
+   is the one AWS deliberately refuses, so this is a real widening and it is
+   why the preview SP holds `Reader` and nothing else. *Blocks*: step 8, and
    step 8 is deferrable.
 10. **`deploy-azure.yml`** with the `azure-deploy` environment. *Blocks*:
     step 3.
@@ -2038,11 +2043,22 @@ restarting.
 **Phase 5 — deferrable, and deliberately last.**
 
 8. **PR previews for the Azure stack.** The preview app registration and
-   federated credential (`:pull_request` subject) and the `pulumi-preview.yml`
-   matrix entry.
+   federated credential (`:pull_request` subject), the `pulumi-preview.yml`
+   matrix entry, and the AWS preview role's read of the `azure` state prefix.
+   The last one is easy to miss: `pulumi-preview.yml` assumes the AWS
+   `PREVIEW_ROLE` before `./deploy.sh` (`:198`), and every matrix project reads
+   its state through `githubActionsPulumiPreview`, whose backend access is
+   `pulumiBackendReadStatements(["ops","org","workbench","infrastructure"])`
+   ([`ci-roles/policies.ts:977-982`](../deploy/components/ci-roles/policies.ts)).
+   Add `azure` to that list in `policies.ts`, merged and **applied** before the
+   matrix entry, or the `azure` preview fails at `pulumi login` with S3
+   `AccessDenied` — §7.1 trap one, for the preview role instead of the deploy
+   role.
    **Acceptance:** a PR touching `deploy-azure/**` gets a preview comment and
    no credentials it should not have; the fork skip in `pulumi-preview.yml`
-   covers the new project.
+   covers the new project; and the preview role's `azure` state read is applied
+   before the matrix entry, so the preview reaches `organization/azure/main`
+   rather than failing at `pulumi login`.
    **Deferrable because** it is review ergonomics, not a control, and because
    the `pull_request` subject is the one AWS refuses.
 
@@ -2116,7 +2132,7 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 
 | # | Item | Blocking? |
 |---|---|---|
-| 11 | Preview app registration and PR previews (step 8) | No |
+| 11 | Preview app registration, the preview role's `azure` state read, and PR previews (step 8) | No — but the `azure` backend read must be applied before the matrix entry |
 | 12 | A Key Vault for the client secret, and rotation automation | No — the runbook covers it |
 | 13 | Private connectivity to Azure | No, and see the correction in §11: it is a different project, not a deferred one |
 | 14 | Partner/Marketplace models | No — deferred by §5 |
