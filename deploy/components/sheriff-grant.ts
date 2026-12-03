@@ -48,6 +48,13 @@ const ENGINEERS_GROUP_ARN =
 const APPROVERS_GROUP_ARN =
   "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e";
 
+// The `Data Engineers` group id, mirrored from
+// `deploy-infrastructure/sheriff/config.ts`. It approves the Databricks roles,
+// checked live on every click, so `IsMemberInGroups` names it. Same literal
+// reason as above.
+const DATA_ENGINEERS_GROUP_ARN =
+  "arn:aws:identitystore:::group/__DATA_ENGINEERS_GROUP_ID__";
+
 // `DeleteGroupMembership` takes a `MembershipId` that does not exist when the
 // policy is written, so the membership resource has to be a wildcard. It is
 // scoped to the membership type, not `*`, and the call still has to name the
@@ -87,8 +94,8 @@ export const sheriffGrantTrust = {
 //
 // `identitystore:GetUserId` resolves the requester from their Slack email
 // (open question 3, settled by the engineer in favour of email mapping), and
-// `identitystore:IsMemberInGroups` is the two membership gates: `Engineers` at
-// request time and `Approvers` at decision time. Both were absent in step 3,
+// `identitystore:IsMemberInGroups` is the membership gates: `Engineers` at
+// request time, and `Approvers` or `Data Engineers` at decision time. Both were absent in step 3,
 // when the requester mapping was a maintained table, the approver set was a
 // hard-coded Slack id list and the tool did no directory read at all; the
 // policy is no longer "unchanged from step 2".
@@ -133,13 +140,15 @@ export const sheriffGrantPolicy: PolicyDocument = {
       Sid: "MembershipGates",
       Effect: "Allow",
       // IsMemberInGroups supports Group, GroupMembership, Identitystore and
-      // User. The two group ARNs are the only groups ever queried: `Engineers`
-      // for the requester gate and `Approvers` for the decision-time gate.
+      // User. The three group ARNs are the only groups ever queried:
+      // `Engineers` for the requester gate, and `Approvers` and
+      // `Data Engineers` for the decision-time gates.
       // Nothing wider is added: no other group, no `*`.
       Action: ["identitystore:IsMemberInGroups"],
       Resource: [
         ENGINEERS_GROUP_ARN,
         APPROVERS_GROUP_ARN,
+        DATA_ENGINEERS_GROUP_ARN,
         IDENTITY_STORE_ARN,
         USER_ARN,
         MEMBERSHIP_ARN,
