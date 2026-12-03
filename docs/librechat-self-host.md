@@ -1,24 +1,17 @@
 # LibreChat, self-hosted
 
-> **Status: proposal, for review.** The decisions below come from the engineer's
-> brief (Workbench account, Google SSO against the existing Workspace, per-user
-> budgets, no Bifrost) and from reading the upstream repository at `v0.8.9` and
-> this repo's own Pulumi. Where I made a call of my own it is marked **decided
-> here**, with the reasoning, so review can argue with the reasoning rather than
-> guess at it. The one part I could not settle from documentation is per-user
-> budget enforcement; "Per-user budgets" says exactly where it holds, where it
+> **Reading conventions.** Requirements come from the engineer's brief
+> (Workbench account, Google SSO against the existing Workspace, per-user
+> budgets, no Bifrost). Calls made while writing are marked **decided here**,
+> with the reasoning, so review can argue with the reasoning rather than guess
+> at it. Claims about LibreChat are cited to the upstream repository at
+> `v0.8.9`; anything not verified is marked **unverified**, with how to check
+> it. The per-user budget section says exactly where the cap holds, where it
 > leaks, and what closing the leak costs.
-
-> What exists today: no internal chat product. Engineers reach models through
-> `gp-pi` (Fireworks key in the container) and, since the Bifrost work landed,
-> through `https://bifrost.workbench.goodparty.org` with a per-person virtual
-> key. Non-engineers have no way to use a model except the commercial web apps.
-> This plan adds one: the open-source LibreChat chat UI, running in
-> `goodparty-workbench`, signing people in with their existing Google Workspace
-> account, calling Amazon Bedrock with the task's IAM role and Fireworks with an
-> org key, with a per-user spend ledger in front of both. **It changes no
-> infrastructure.** Every step in "Progress" is a PR (or a console action) that
-> someone still has to do.
+>
+> This plan changes no infrastructure by itself. Every step in "Progress" is a
+> PR or a console action, and this document is a frozen spec: status is derived
+> from the PRs that name it, never written here.
 
 ## Objective and success criteria
 
@@ -97,11 +90,11 @@ deployment runs the process and owns its backup.
 | Uploads and avatars | S3 bucket in Workbench, `fileStrategy: "s3"` | managed | The task's filesystem is ephemeral, and the S3 client already prefers the default credential chain (`packages/api/src/cdn/s3.ts`), so no static keys. |
 | ALB + ACM + Route 53 | Workbench, `*.workbench.goodparty.org` | managed | The same ingress idiom as `deploy-workbench/ingress.ts`. |
 | Logs, alarms | CloudWatch + SNS email | managed | Same alert address and topic shape as `deploy-workbench/alarms.ts`. |
-| Admin panel | **not deployed** | — | It is a separate app (`docs/configuration/admin_panel`). Phase 1 has one admin and uses `npm run` scripts against Mongo; the panel is phase 3 and is the reason the balances question is answerable from a browser at all. |
+| Admin panel | **not deployed in phase 1** | — | A separate app and image (`registry.librechat.ai/librechat-ai/librechat-admin-panel`), with no data store of its own; every change goes through `/api/admin` into Mongo. Phase 3 (step 21): its own ECS service and URL, `ADMIN_PANEL_SESSION_SECRET`, `ADMIN_PANEL_URL` on the API, and the Google callback `/api/admin/oauth/google/callback`. It manages users, roles, groups, grants and config; **balances are not among them**, so the balance scripts stay. |
 
-Two deliberate omissions worth stating: no RAG/vector store, and no code
-interpreter (`LIBRECHAT_CODE_*`), because both add a service and a data path
-that the first phase does not need.
+Two deliberate omissions from **phase 1**, both because they add a service and
+a data path the first phase does not need: no RAG/vector store (phase 4), and
+no code interpreter (phase 3, step 22).
 
 ### One task, and what that costs
 
@@ -140,14 +133,28 @@ Three stateful things, three different answers:
   mid-conversation loses that conversation's in-flight stream, which the user
   sees as a stall and retries.
 
-**Unverified:** whether `db.t4g.medium` is enough for a dozen people, and
-whether DocumentDB's T4g CPU-credit behaviour shows up under LibreChat's index
-builds at startup. Verify with a spike: deploy DocumentDB 5.0 `db.t4g.medium`,
-run the app, and watch `CPUUtilization` and `DatabaseCpuCreditsBalance` for a
-fortnight. T4g medium runs in unlimited mode and bills $0.09/vCPU-hour above
-baseline ([DocumentDB pricing](https://aws.amazon.com/documentdb/pricing/)),
-which is a bill, not an outage, and the spike is what turns that into a sizing
-decision.
+**Sizing, and the Bifrost incident this plan must not repeat.** Bifrost's
+Postgres started at `db.t4g.micro` on the same "small and burstable" argument,
+and the gateway went down when the instance's storage saturated on IO. The
+class was raised in the console to `db.m5.large` (x86) to end the outage, and
+`c4e5627` reconciled the code; `e939198` added the alarms that had been missing
+— `FreeableMemory` and `DiskQueueDepth` — because the task had CPU and memory to
+spare throughout. Three lessons land here: the failure was IO, not CPU; the
+task's own metrics looked healthy while the database was down; and a console
+resize the code does not agree with is a second outage waiting for the next
+apply.
+
+So `db.t4g.medium` is a hypothesis, not a default. **Unverified:** whether it is
+enough for a dozen people, and whether DocumentDB's T4g CPU-credit behaviour
+shows up under LibreChat's startup index builds. Verify with a spike that
+includes a realistic data set and repeated index builds, and watch
+`DiskQueueDepth`, `ReadLatency` and `WriteLatency` as well as `CPUUtilization`,
+`FreeableMemory` and `CPUCreditBalance`; add the memory and disk-queue alarms in
+the same PR as the cluster, not after an outage. T4g medium runs in unlimited
+mode and bills $0.09/vCPU-hour above baseline
+([DocumentDB pricing](https://aws.amazon.com/documentdb/pricing/)), which is a
+bill, not an outage — but IO saturation is an outage, so if the spike shows
+queueing, move to a non-burstable class rather than buying credits.
 
 ## Deployment in Workbench
 
@@ -298,10 +305,13 @@ The flow, in the order it happens:
    with `Email domain not allowed`
    (`packages/api/src/auth/domain.ts` — an exact, lowercased domain comparison,
    not a suffix match).
-4. First login creates the account with the role `USER` and, under
-   `balance.startBalance`, opens its balance record
-   (`packages/api/src/auth/provision.ts`). Later logins refresh the avatar and
-   follow an email change.
+4. With `ALLOW_SOCIAL_REGISTRATION=false`, the login is admitted only if the
+   account already exists; an unknown email stops here with `Social
+   registration is disabled`. An admitted login refreshes the avatar and
+   follows an email change (`api/strategies/socialLogin.js`). If social
+   registration is ever turned on, first login creates the account with the
+   role `USER` and, under `balance.startBalance`, opens its balance record
+   (`packages/api/src/auth/provision.ts`).
 
 Exact configuration:
 
@@ -315,17 +325,18 @@ GOOGLE_CALLBACK_URL=/oauth/google/callback
 ALLOW_EMAIL_LOGIN=false         # no password login
 ALLOW_REGISTRATION=false        # /register returns 403 unless a valid invite token
 ALLOW_SOCIAL_LOGIN=true
-ALLOW_SOCIAL_REGISTRATION=true  # the only creation path, domain-gated
+ALLOW_SOCIAL_REGISTRATION=false # only pre-provisioned accounts; see below
 ```
 
 `ALLOW_REGISTRATION=false` closes `/api/auth/register` even though a local
 account created that way would be `ADMIN` on an empty database — that door is
 shut before the bootstrap below needs it (`api/server/middleware/validateRegistration.js`
-returns 403 without an invite). What stays open is
-`ALLOW_SOCIAL_REGISTRATION`, the social path, and `registration.socialLogins:
-['google']` is what limits it to Google — a second provider's strategy only
-mounts if its credentials are set (`api/server/index.js` gates on
-`ALLOW_SOCIAL_LOGIN` and each strategy's own config), and none are.
+returns 403 without an invite). What stays open is the Google social path for
+accounts that already exist: `ALLOW_SOCIAL_REGISTRATION=false` means a first
+Google login creates nothing, and `registration.socialLogins: ['google']` is
+what limits it to Google — a second provider's strategy only mounts if its
+credentials are set (`api/server/index.js` gates on `ALLOW_SOCIAL_LOGIN` and
+each strategy's own config), and none are.
 
 ```yaml
 # librechat.yaml
@@ -343,6 +354,38 @@ this plan does **not** use it: Google's `hd` claim, which an OIDC client can
 require. `passport-google-oauth20`'s strategy is constructed without an `hd`
 parameter (`api/strategies/googleStrategy.js`), and LibreChat never reads the
 claim, so `hd` is not a control here. Say so rather than implying it is.
+
+**A named allowlist, without a new credential.** `allowedDomains` is the whole
+Workspace, which is broader than "the people who should have a chat account".
+The narrower gate is pre-provisioning: `ALLOW_SOCIAL_REGISTRATION` is checked
+only after the existing-user lookup (`api/strategies/socialLogin.js`), so with
+it false a Google login for an account that already exists proceeds and one for
+an unknown email fails with `Social registration is disabled`.
+`config/create-user.js` accepts `--provider=google`
+(`api/server/services/AuthService.js:413,449`), so the allowed set is created
+ahead of time:
+
+```bash
+npm run create-user -- person@goodparty.org "Person" person --provider=google
+```
+
+with a generated password nobody uses, because Google is the only login.
+`allowedDomains: ['goodparty.org']` stays as the outer check.
+
+**Unverified:** this exact combination — a CLI-created `provider: google`
+account, social registration off, then a Google login — has not been run.
+Verify in the phase-0 spike: create one account, confirm it logs in, and
+confirm a different Workspace account is refused. If it fails, the fallback is
+`ALLOW_SOCIAL_REGISTRATION=true` with the whole Workspace, and the Google Group
+gate below becomes the way to narrow it.
+
+**Can the admin panel define the allowed set? No.** It manages accounts that
+already exist — list/search, roles, groups, grants and config
+(`docs/features/admin_panel`) — and it has no create-user or invite action and
+does not sit in the login path. With Google SSO the account is created on first
+login, so a panel that only edits existing accounts cannot decide who gets in.
+The panel is still worth deploying (step 21) for roles, groups and config after
+people exist; it is not the gate.
 
 What Google Cloud needs, once, by whoever owns the Workspace project:
 
@@ -395,12 +438,12 @@ group sync. Neither reads Google groups, and reading them means a Workspace
 service account with domain-wide delegation — the credential
 `agent-swarm/README.md` and `docs/bifrost-gateway.md` both explicitly declined
 to create, and which this plan does not want as a second reason. The access
-control is `allowedDomains` plus the Workspace account itself: everybody in the
-org can log in. If that is too broad, the honest options are (a) build the
-delegated service account and gate on a group in a login hook, or (b) use
-`registration.allowedDomains` with a `chat-users@goodparty.org` alias — which
-Google does not accept as an email domain. Recommend (a) only if the engineer
-says "the whole org is too broad"; it is its own plan.
+control is the named allowlist above (or `allowedDomains` for the whole org if
+the allowlist spike fails). If a Google Group is the desired source of truth,
+the honest route is (a) build the delegated service account and gate on a group
+in a login hook; (b) alias-as-domain does not work because Google does not
+accept `chat-users@goodparty.org` as an email domain. Recommend (a) only if the
+engineer wants group membership to be the gate; it is its own plan.
 
 **Offboarding** is two things and neither is automatic:
 
@@ -828,9 +871,10 @@ Each phase is useful on its own and reversible on its own.
   OAuth client and Internal consent screen; decide the phase-1 model list; decide
   the monthly allowance. Nothing else can start without the client.
 - **Phase 1 — the smallest thing that works: chat, one provider, no budget.**
-  DocumentDB, the ECR mirror, the task, the ALB, Google SSO with
-  `allowedDomains`, Bedrock only, and no file uploads, no search, no RAG, no
-  code interpreter. Success criteria 1, 2, 3 and 7. Deliberately **without
+  DocumentDB, the ECR mirror, the task, the ALB, Google SSO with the named
+  allowlist (or `allowedDomains` for the whole Workspace if the allowlist
+  spike fails), Bedrock only, and no file uploads, no search, no RAG, no code
+  interpreter. Success criteria 1, 2, 3 and 7. Deliberately **without
   balance**, so the ledger's behaviour can be watched against real traffic
   before it is allowed to refuse anyone.
 - **Phase 2 — the budget.** Enable `balance` with a generous `startBalance`,
@@ -842,7 +886,8 @@ Each phase is useful on its own and reversible on its own.
   see the numbers is how a cap gets a reputation for being wrong.
 - **Phase 3 — shape it to what people asked for.** Fireworks as the second
   provider, Meilisearch and conversation search, S3 uploads, the admin panel,
-  Redis for a second task if load justifies it.
+  the code interpreter (its own sandboxed service, JWT-authenticated, no public
+  ingress), Redis for a second task if load justifies it.
 - **Phase 4 — the things this plan deliberately leaves out.** RAG and file
   search; a Workspace-group gate (its own plan, because it needs a
   domain-wide-delegated service account); retention policy.
@@ -873,9 +918,12 @@ after merge.
       export. Tests pinning that every entry is a cross-region profile and that
       the list is a subset of what the account can invoke.
 - [ ] 3. Add the DocumentDB cluster to `deploy-workbench/`: 5.0, instance-based,
-      `db.t4g.medium`, 20 GB, private, encrypted, 7-day backups, deletion
-      protection, and its managed master secret. One instance, not elastic —
-      partial unique indexes are 5.0-instance-only.
+      20 GB, private, encrypted, 7-day backups, deletion protection, and its
+      managed master secret. One instance, not elastic — partial unique indexes
+      are 5.0-instance-only. The class starts at `db.t4g.medium` only if the
+      sizing spike in "State, and the DocumentDB question" shows headroom;
+      memory and disk-queue alarms land in this same PR, per the Bifrost
+      incident.
 - [ ] 4. Add `librechat-image.ts` and the ECR mirror: the `librechat-ai/librechat`
       repository, tag+digest pin, a test failing on drift between the module and
       the workflow literal, and the mirror step in the workflow.
@@ -896,8 +944,11 @@ after merge.
 - [ ] 9. Add `librechat/fill-secrets.sh` and the committed `librechat.yaml` and
       `.env` templates: Google client id and secret, the four crypto/JWT values,
       `ALLOW_EMAIL_LOGIN=false`, `ALLOW_REGISTRATION=false`,
-      `allowedDomains: ['goodparty.org']`, `socialLogins: ['google']`, and the
-      Bedrock env. Generate `MEILI_MASTER_KEY` here even though Meilisearch is
+      `ALLOW_SOCIAL_REGISTRATION=false`, `allowedDomains: ['goodparty.org']`,
+      `socialLogins: ['google']`, and the Bedrock env. Pre-provision the named
+      allowlist with `config/create-user.js --provider=google` if the phase-0
+      spike in "Google SSO" passes. Generate `MEILI_MASTER_KEY` here even though
+      Meilisearch is
       step 19, so the value never has to be added to a live secret twice. This
       is the first deploy that can actually log someone in.
 - [ ] 10. Add the post-apply verification to the workflow: `/health` 200, and
@@ -944,10 +995,32 @@ after merge.
 - [ ] 20. Optional, and only if phase 1's load says so: add Redis and a second
       LibreChat task, moving `desiredCount` to 2 and confirming
       `USE_REDIS_STREAMS` behaviour.
-- [ ] 21. Add the admin panel as its own service (it is a separate app with its
-      own `ADMIN_PANEL_SESSION_SECRET` and its own Google callback
-      `/api/admin/oauth/google/callback`), and re-open the balances question
-      against what it actually exposes.
+- [ ] 21. Add the admin panel as its own ECS service (phase 3): the
+      `registry.librechat.ai/librechat-ai/librechat-admin-panel` image pinned by
+      digest, `ADMIN_PANEL_SESSION_SECRET` in `librechat/app`, `API_SERVER_URL`
+      at the internal API, `VITE_API_BASE_URL` at the public URL,
+      `ADMIN_PANEL_URL` on the API, an ALB target group and listener rule on
+      its own hostname, and the Google callback
+      `${DOMAIN_SERVER}/api/admin/oauth/google/callback` registered on the
+      OAuth client. It has no data store; every change goes through
+      `/api/admin` into Mongo. It manages users, roles, groups, grants and
+      config — **not balances** — so the balance scripts stay, and the
+      balances question is re-opened only to confirm what the panel actually
+      exposes. It is independent of the budget and can be pulled forward.
+      Confirm the admin-panel entitlement before pulling or mirroring the
+      image (`librechat.example.yaml` ties use to a purchased package).
+- [ ] 22. Add the code interpreter (phase 3): the open-source
+      `ClickHouse/code-interpreter` service as its own ECS service (API gateway,
+      sandboxed workers, file server), no public ingress, a security-group rule
+      from the LibreChat task only, `LIBRECHAT_CODE_BASEURL`, and JWT auth —
+      `CODEAPI_AUTH_PROVIDER=librechat-jwt`, an Ed25519 private key in
+      `librechat/app`, and the matching JWKS on the code service. `execute_code`
+      stays in `endpoints.agents.capabilities`; `interface.runCode` decides
+      which roles may use it. Sandbox network access off, stateless sessions,
+      and memory/CPU/upload limits set on the code service; stateful sessions
+      and attached code environments are separate decisions. S3 uploads (step
+      12) are the file path. Verify with a spreadsheet upload and a Run Code
+      block.
 
 ## Risks
 
@@ -956,11 +1029,11 @@ after merge.
 | **Per-user cap leaks on long single requests** (prompt-only reservation, clamped balance) | High — it is how the code works | Medium — cents to dollars per user per month | `preset.max_tokens` per model spec (step 14); the monthly reconcile quantifies it; the runbook says what to do when one user's overshoot is large |
 | A model is added without a rate, so it bills at $6/1M | Medium | High — the cap then enforces a wrong number | A test on the committed `librechat.yaml` (step 13) requiring a rate for every listed model; the Bedrock list is a reviewed file |
 | `autoRefillEnabled` gets turned on in a config edit | Low | High — the cap becomes an allowance | Same test; and a note in the file beside the setting |
-| DocumentDB `db.t4g.medium` is undersized at startup index builds | Medium | Medium — slow first boot, CPU-credit bill | The spike in "State, and the DocumentDB question"; resize is a one-line change |
+| DocumentDB is undersized, the way Bifrost's `db.t4g.micro` was | Medium | High — an IO-saturated store is an outage, and the task can look healthy throughout | The sizing spike in "State, and the DocumentDB question"; memory and disk-queue alarms in the cluster PR; move to a non-burstable class if the spike queues |
 | Upgrade crosses a migration that needs the API stopped, and it is done live | Medium | High — corrupt or half-migrated indexes | The upgrade runbook, `migrate:tenant-indexes` dry run on a restored copy first, and stopping the service (one task makes this trivial) |
 | Losing `CREDS_KEY`/`CREDS_IV` makes stored credentials unreadable | Low | High — every stored user credential is lost | Both are in Secrets Manager, versioned, and named in the restore runbook; the deployment never rotates them |
 | Chat content contains customer or restricted data | Medium | High — a data-handling incident, not an outage | Say it in the rollout note; `retentionMode` is the lever; `docs/` data rules apply; no automatic redaction exists |
-| The Workspace group gate people expected does not exist | High — it is not a LibreChat feature | Medium — broader access than expected | Phase 1 gates on `allowedDomains` only and says so; a delegated service account is its own plan (phase 4) |
+| The Workspace group gate people expected does not exist | High — it is not a LibreChat feature | Medium — broader access than expected | Phase 1 gates on the named allowlist (or `allowedDomains` if the spike fails) and says so; a delegated service account is its own plan (phase 4) |
 | Google consent screen is External or Testing | Medium — the console is easy to get wrong | Medium — sign-in works but tokens expire weekly, or verification is demanded | A runbook entry with the exact screen, and a post-setup check; the symptom (weekly re-login) is distinctive |
 | Bedrock per-user attribution is not available, so nobody can prove who spent what outside LibreChat | High — it is a consequence of one task role | Low for now, high if finance asks | The account budget catches total spend; per-user dollars come from LibreChat's transactions, and "Cost, attribution" states the limit |
 | Two providers means two key-rotation procedures | High | Low | One runbook entry listing both stores; Bifrost's rotation procedure is the template |
@@ -969,11 +1042,13 @@ after merge.
 ## Open questions a human has to answer
 
 1. **Who may use it, and does "everyone at goodparty.org" mean everyone?**
-   Recommended: `allowedDomains: ['goodparty.org']` and tell people it exists,
-   because a per-group gate needs a domain-wide-delegated Workspace service
-   account that this org has twice declined to create. The tradeoff: every
-   employee, including people who have no reason to touch a model, gets a
-   personal allowance and a chat box.
+   Recommended: the named allowlist — pre-provision the accounts that should
+   have access and set `ALLOW_SOCIAL_REGISTRATION=false`, so a Workspace account
+   that was not provisioned is refused. The fallback if the allowlist spike
+   fails is `allowedDomains: ['goodparty.org']`, which means every employee gets
+   a personal allowance and a chat box. A Google Group gate needs a
+   domain-wide-delegated Workspace service account that this org has twice
+   declined to create, so it stays its own plan (phase 4).
 2. **What is the monthly allowance, and is `startBalance` the same number?**
    Recommended: one number, $20/month, with `startBalance` also $20 so a new
    account is not a special case. The tradeoff: at a dozen people that is a
@@ -1033,9 +1108,12 @@ markdown twins (`https://docs.fireworks.ai/<path>.md`) — `Account quotas`,
 that way. Bedrock cost attribution comes from AWS's
 `Track usage and costs in Amazon Bedrock`.
 
-LibreChat is MIT (`LICENSE`). Nothing this plan uses is behind a commercial
-licence, and there is no enterprise tier to trip over: the admin panel, the
-balance system, Google SSO and the Bedrock endpoint are all in the MIT
-repository. The one thing that is *not* in the product is the Workspace-group
-gate, and the plan says so rather than planning around a feature that does not
-exist.
+LibreChat is MIT (`LICENSE`), and the balance system, Google SSO and the
+Bedrock endpoint are in that repository. The admin panel is the exception to
+check before phase 3: it is a separate image, and `librechat.example.yaml`'s
+terms tie the right to download and use the admin panel code to a purchased
+package and prohibit resale, redistribution or transfer. Confirm the
+entitlement before pulling or mirroring
+`registry.librechat.ai/librechat-ai/librechat-admin-panel`. The one thing that
+is *not* in the product at all is the Workspace-group gate, and the plan says
+so rather than planning around a feature that does not exist.
