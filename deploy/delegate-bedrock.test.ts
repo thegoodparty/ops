@@ -67,10 +67,8 @@ describe("delegateBedrockEnvironment", () => {
     assert.deepEqual(delegateBedrockEnvironment({}), []);
   });
 
-  it("only ever holds the two prod keys, once filled", () => {
-    for (const key of Object.keys(DELEGATE_BEDROCK_PROD_PROFILES)) {
-      assert.ok(["claude-opus-5-5", "claude-sonnet-5-5"].includes(key));
-    }
+  it("holds exactly the two prod keys", () => {
+    assert.deepEqual(Object.keys(DELEGATE_BEDROCK_PROD_PROFILES).sort(), ["claude-opus-5-5", "claude-sonnet-5-5"]);
     for (const arn of Object.values(DELEGATE_BEDROCK_PROD_PROFILES)) {
       assert.match(arn, /^arn:aws:bedrock:us-west-2:394495727159:application-inference-profile\/.+/);
     }
