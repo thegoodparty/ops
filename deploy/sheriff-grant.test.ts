@@ -265,6 +265,16 @@ describe("sheriffGrantPolicy", () => {
     }
   });
 
+  // The id is a literal duplicated from the runtime config. Read the source so
+  // the policy and the Databricks approver gate cannot drift.
+  it("mirrors the Data Engineers group id in the sheriff config", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../deploy-infrastructure/sheriff/config.ts"),
+      "utf8",
+    );
+    assert.match(source, new RegExp(`DATA_ENGINEERS_GROUP_ID = "${DATA_ENGINEERS_GROUP_ID}"`));
+  });
+
   // The Engineers gate reads its group id from the runtime config. Read the
   // source so the policy and the gate cannot drift.
   it("mirrors the Engineers group id in the sheriff config", () => {

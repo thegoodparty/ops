@@ -35,6 +35,7 @@ import {
   type RequestRecord,
 } from "./sheriff/policy";
 import { ROLES, roleConfig, roleOf } from "./sheriff/roles";
+import { APPROVERS_GROUP_ID, DATA_ENGINEERS_GROUP_ID } from "./sheriff/config";
 
 const PII_VIEWER = roleConfig("databricks:pii_viewer")!;
 const TRANSFORMER = roleConfig("databricks:transformer")!;
@@ -101,6 +102,15 @@ describe("roles", () => {
         "databricks:admin",
       ],
     );
+  });
+
+  it("is approved by Approvers for AWS admin and Data Engineers for Databricks", () => {
+    for (const role of ROLES) {
+      assert.equal(
+        role.approvers.id,
+        role.system === "aws" ? APPROVERS_GROUP_ID : DATA_ENGINEERS_GROUP_ID,
+      );
+    }
   });
 
   it("reads a record written before roles existed as aws:admin", () => {
@@ -712,15 +722,17 @@ describe("handleBlockActions for a Databricks request", () => {
     message: { ts: "1.1" },
   };
 
-  it("checks the clicker against Approvers in Identity Center", async () => {
+  it("checks the clicker against Data Engineers in Identity Center", async () => {
     const { store } = recordingStore({ request: dbRequest() });
     const invoked: unknown[] = [];
     let looked = "";
+    let group = "";
     await handleBlockActions(click, fakeSlackClient("bo@goodparty.org").slack, {
       store,
       assumeGrantRole: (async () => ({})) as never,
-      lookupApprover: (async (_c: unknown, email: string) => {
+      lookupApprover: (async (_c: unknown, email: string, groupId: string) => {
         looked = email;
+        group = groupId;
         return { status: "member", identityStoreUserId: "isid-bo" };
       }) as never,
       invokeSelf: async (payload) => {
@@ -728,10 +740,32 @@ describe("handleBlockActions for a Databricks request", () => {
       },
     });
     assert.equal(looked, "bo@goodparty.org");
+    assert.equal(group, DATA_ENGINEERS_GROUP_ID);
     assert.equal((invoked[0] as { action: string; decision: string }).decision, "approved");
   });
 
-  it("refuses a clicker outside Approvers and decides nothing", async () => {
+  it("keeps Approvers for an AWS admin request", async () => {
+    const { store } = recordingStore({
+      request: dbRequest({
+        role: "aws:admin",
+        requesterPrincipal: undefined,
+        requesterIdentityStoreId: "isid-ana",
+      }),
+    });
+    let group = "";
+    await handleBlockActions(click, fakeSlackClient("bo@goodparty.org").slack, {
+      store,
+      assumeGrantRole: (async () => ({})) as never,
+      lookupApprover: (async (_c: unknown, _e: string, groupId: string) => {
+        group = groupId;
+        return { status: "member", identityStoreUserId: "isid-bo" };
+      }) as never,
+      invokeSelf: async () => undefined,
+    });
+    assert.equal(group, APPROVERS_GROUP_ID);
+  });
+
+  it("refuses a clicker outside Data Engineers and decides nothing", async () => {
     const { store } = recordingStore({ request: dbRequest() });
     const invoked: unknown[] = [];
     const { slack, ephemerals } = fakeSlackClient("bo@goodparty.org");
@@ -744,7 +778,7 @@ describe("handleBlockActions for a Databricks request", () => {
       },
     });
     assert.equal(invoked.length, 0);
-    assert.match(JSON.stringify(ephemerals), /Approvers group/);
+    assert.match(JSON.stringify(ephemerals), /Data Engineers group/);
   });
 });
 

@@ -8,13 +8,17 @@
  * `docs/sheriff-databricks.md`.
  *
  * Every role keeps the same duration options (`DURATION_OPTIONS`), the same
- * per-user daily request cap, the same two-person rule and, for now, the same
- * gates: requesters are the `Engineers` Identity Center group and approvers
- * the `Approvers` group. Databricks does not show group members to a principal
- * that is not an admin, so its own groups cannot be the gate. The active-grant
+ * per-user daily request cap, the same two-person rule and the same requester
+ * gate, the `Engineers` Identity Center group. The
+ * `Approvers` group approves `aws:admin` and `Data Engineers` approves the
+ * Databricks roles. Both are Identity Center groups: Databricks does not show
+ * group members to a principal that is not an admin, so its own groups cannot
+ * be the gate. The active-grant
  * lock is per person and role, so someone can hold `aws:admin` and
  * `databricks:pii_viewer` at once, but not two `pii_viewer` grants.
  */
+import { APPROVERS_GROUP_ID, DATA_ENGINEERS_GROUP_ID } from "./config";
+
 export type RoleSystem = "aws" | "databricks";
 
 export type RoleId =
@@ -33,6 +37,21 @@ export type RoleConfig = {
    * Identity Store group for AWS, the Unity Catalog role group for Databricks.
    */
   group: string;
+  /** The Identity Center group whose members may approve this role. */
+  approvers: { id: string; name: string; howToJoin: string };
+};
+
+const APPROVERS = {
+  id: APPROVERS_GROUP_ID,
+  name: "Approvers",
+  howToJoin: "Ask an engineer to add you to eng-admin@goodparty.org.",
+};
+
+const DATA_ENGINEERS = {
+  id: DATA_ENGINEERS_GROUP_ID,
+  name: "Data Engineers",
+  howToJoin:
+    "Ask an AWS admin to add you to the Data Engineers group in IAM Identity Center.",
 };
 
 export const ROLES: readonly RoleConfig[] = [
@@ -41,24 +60,28 @@ export const ROLES: readonly RoleConfig[] = [
     system: "aws",
     label: "AWS admin (AdministratorAccess)",
     group: "Admins",
+    approvers: APPROVERS,
   },
   {
     id: "databricks:pii_viewer",
     system: "databricks",
     label: "Databricks pii_viewer",
     group: "pii_viewer",
+    approvers: DATA_ENGINEERS,
   },
   {
     id: "databricks:transformer",
     system: "databricks",
     label: "Databricks transformer",
     group: "transformer",
+    approvers: DATA_ENGINEERS,
   },
   {
     id: "databricks:admin",
     system: "databricks",
     label: "Databricks admin",
     group: "admin",
+    approvers: DATA_ENGINEERS,
   },
 ];
 
