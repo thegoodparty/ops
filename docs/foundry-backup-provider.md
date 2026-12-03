@@ -1197,15 +1197,18 @@ back to unowned, which is the failure the file's own header says the test
 exists for. The test file is under `delegate/`, already human-owned, so it
 needs no pattern of its own.
 
-**The same PR updates the two prose descriptions of the opt-out list, because
-both become false the moment it lands.** `.github/CODEOWNERS`'s header says
+**The same PR updates the three prose descriptions of the opt-out list, because
+all three become false the moment it lands.** `.github/CODEOWNERS`'s header says
 "`deploy-workbench/` is the fourth. All four are no longer owned" and presents
 `deploy/` as the only carve-out; `CLAUDE.md`'s "Review and approval" says "Four
 Pulumi trees are de-owned" and "`deploy/` is de-owned **except for a named
-carve-out**". Step 5 updates both to say `deploy-workbench/` is de-owned except
-for the same kind of named carve-out, lists the re-owned paths, and gives the
-reason — the managed-key guard's call chain — so the file, the test and the two
-descriptions agree.
+carve-out**"; and `docs/plan-gated-merges.md`'s "The carve-out" says "`deploy/`
+is de-owned except for the reviewer's own logic and authority" and describes
+the resolver test as "each de-owned tree resolves to unowned, each carved-out
+path to owned". Step 5 updates all three to say `deploy-workbench/` is de-owned
+except for the same kind of named carve-out, lists the re-owned paths, and
+gives the reason — the managed-key guard's call chain — so the file, the test
+and the three descriptions agree.
 
 And `UNMANAGED_PROVIDERS` **must live in a production module** that both the
 validator and the tests import, not in a test file. `governance-desired-state.ts`
@@ -1793,7 +1796,8 @@ trace and uncapped spend.
    `UNMANAGED_PROVIDERS` (§2) — the new `collect_human` test, and the
    **CODEOWNERS re-own** from §7.1, with the
    `delegate/review/codeowners.test.ts` update and the `.github/CODEOWNERS`
-   header and `CLAUDE.md` text that describe the opt-out list.
+   header, `CLAUDE.md` and `docs/plan-gated-merges.md` text that describe the
+   opt-out list.
 
    That last one is not housekeeping, and it covers the **whole call chain**
    (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
@@ -1811,9 +1815,9 @@ trace and uncapped spend.
    it lives under `deploy-workbench/`, one of the four owner-less trees
    ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)). The same PR updates
    `delegate/review/codeowners.test.ts`, which pins the shipped file, and the
-   two prose descriptions of the opt-out list — `.github/CODEOWNERS`'s header
-   and `CLAUDE.md` — because both currently say all four trees are owner-less
-   and `deploy/` is the only carve-out.
+   three prose descriptions of the opt-out list — `.github/CODEOWNERS`'s header,
+   `CLAUDE.md` and `docs/plan-gated-merges.md` — because all three currently say
+   all four trees are owner-less and `deploy/` is the only carve-out.
    Without the re-own there is a two-PR route with no human review either way:
    delete the *call*, then add `azure` to `governance-overrides.json`. Neither PR
    touches the validator, and the janitor writes Azure into every key on every
