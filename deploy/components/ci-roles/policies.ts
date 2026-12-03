@@ -423,6 +423,22 @@ export const githubActionsPulumiDeploy: PolicyDocument = {
 
 const OPS_MAIN_SUBJECT = "repo:thegoodparty/ops:ref:refs/heads/main";
 
+/** A job in this GitHub environment presents this as `sub`, not the ref. */
+const opsEnvironmentSubject = (environment: string) =>
+  `repo:thegoodparty/ops:environment:${environment}`;
+
+type OpsWorkflowTrustOptions = {
+  /**
+   * GitHub environments whose jobs may also assume the role, by environment
+   * name. A job that declares an environment presents the environment in
+   * `sub` instead of the ref, so the main-ref pin alone refuses it. Listed
+   * only where the environment is part of the role's design, never as a
+   * convenience: an environment is only as narrow as its own deployment
+   * branch policy, which lives in GitHub rather than here.
+   */
+  environmentSubjects?: string[];
+};
+
 /**
  * Trust for a role that exactly one workflow, on main, may assume.
  *
@@ -441,33 +457,52 @@ const OPS_MAIN_SUBJECT = "repo:thegoodparty/ops:ref:refs/heads/main";
  * on both sides: the whole workflows directory is now code-owned, and this
  * condition means an added file would not be believed even if it landed.
  *
+ * `environmentSubjects` is off by default, and every role that predates it
+ * renders the document exactly as before: one `sub`, as a string. A caller
+ * that names an environment gets the main ref *and* the environment subject
+ * under one `StringEquals`, which is an OR. `job_workflow_ref` is unchanged,
+ * because the claim is issued to environment jobs as well; `sub` is the only
+ * thing that moves.
+ *
  * Changing this is a tightening, so it has no apply-ordering hazard in either
  * direction: the workflows that assume these roles already satisfy the new
  * condition, and the old policy admits them too. The ordering rule in
- * docs/workbench-account.md is about *widening*.
+ * docs/workbench-account.md is about *widening*. Trusting an environment
+ * subject is a widening, so the PR that does it is applied before the
+ * workflow that presents the subject.
  */
-const opsWorkflowTrust = (...workflowFiles: string[]): TrustPolicyDocument => ({
-  Version: "2012-10-17",
-  Statement: [
-    {
-      Effect: "Allow",
-      Principal: {
-        Federated: "arn:aws:iam::333022194791:oidc-provider/token.actions.githubusercontent.com",
-      },
-      Action: "sts:AssumeRoleWithWebIdentity",
-      Condition: {
-        StringEquals: {
-          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": OPS_MAIN_SUBJECT,
-          "token.actions.githubusercontent.com:job_workflow_ref":
-            workflowFiles.length === 1
-              ? `thegoodparty/ops/.github/workflows/${workflowFiles[0]}@refs/heads/main`
-              : workflowFiles.map((f) => `thegoodparty/ops/.github/workflows/${f}@refs/heads/main`),
+const opsWorkflowTrust = (
+  workflowFiles: string | string[],
+  { environmentSubjects = [] }: OpsWorkflowTrustOptions = {},
+): TrustPolicyDocument => {
+  const files = Array.isArray(workflowFiles) ? workflowFiles : [workflowFiles];
+
+  return {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow",
+        Principal: {
+          Federated: "arn:aws:iam::333022194791:oidc-provider/token.actions.githubusercontent.com",
+        },
+        Action: "sts:AssumeRoleWithWebIdentity",
+        Condition: {
+          StringEquals: {
+            "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+            "token.actions.githubusercontent.com:sub":
+              environmentSubjects.length === 0
+                ? OPS_MAIN_SUBJECT
+                : [OPS_MAIN_SUBJECT, ...environmentSubjects],
+            "token.actions.githubusercontent.com:job_workflow_ref":
+              files.length === 1
+                ? `thegoodparty/ops/.github/workflows/${files[0]}@refs/heads/main`
+                : files.map((f) => `thegoodparty/ops/.github/workflows/${f}@refs/heads/main`),
+          },
         },
       },
-    },
-  ],
-});
+    ],
+  };
+};
 
 export const githubActionsOrgDeployTrust = opsWorkflowTrust("deploy-org.yml");
 
@@ -502,6 +537,55 @@ export const githubActionsDelegateEvalTrust = opsWorkflowTrust(
 export const githubActionsDelegateEvalCachePushTrust = opsWorkflowTrust(
   "delegate-eval-cache-push.yml",
 );
+
+// The Azure (Foundry) deploy role, step 2 of
+// `docs/foundry-backup-provider.md`. Inert until step 3 creates
+// `.github/workflows/deploy-azure.yml` with `environment: azure-deploy`; the
+// filename and the environment name are credential values, and both are
+// pinned here so a rename fails at the assume rather than somewhere quieter.
+//
+// Why this is a role of its own, against "one deploy role, one pull-request
+// role" (docs/deploy-role-trust.md). The plan records the exception rather
+// than bending the rule. A job that declares a GitHub environment presents
+// `repo:thegoodparty/ops:environment:azure-deploy` in `sub` *instead of* the
+// ref, and every scoped role's trust pins the ref, so none of them can be
+// assumed by this workflow as written. The environment is wanted because
+// Entra federated credentials match issuer and subject only - there is no
+// `job_workflow_ref` equivalent - so the environment, with its main-only
+// deployment branch policy and its approval gate, stands in for the file pin
+// this side already has. The admin deploy role was the other candidate, and is
+// wrong for a job that reads state and writes infrastructure through Pulumi.
+//
+// Both subjects, deliberately: the branch-push subject and the environment
+// subject. A job that omits the environment presents the main ref, and the
+// plan asks for both rather than betting on which one a future run presents.
+// Neither is a wildcard and neither is a pull_request subject.
+//
+// The weakness the plan names, and what this document does about it: `sub`
+// is not pinned to a ref for the environment caller, so on `sub` alone a run
+// in another branch that declares `azure-deploy` would match.
+// `job_workflow_ref` still names `@refs/heads/main`, so a branch run of the
+// file itself fails that pin, and the environment's deployment branch policy -
+// `main` only, created in step 3 - is the second control. Neither covers a
+// caller that reaches the job through a reusable workflow, which presents the
+// called file's ref (the same property the delegate eval cache-push trust
+// below relies on). That residual is recorded rather than solved here: step 3
+// adds a push workflow, not a `workflow_call` one, and
+// docs/foundry-backup-provider.md, section 7.1, is where the reasoning lives.
+//
+// No protect: nothing can assume it until step 3 lands, and it should stay
+// easy to correct while that step is in flight.
+export const githubActionsAzureDeployTrust = opsWorkflowTrust(
+  "deploy-azure.yml",
+  { environmentSubjects: [opsEnvironmentSubject("azure-deploy")] },
+);
+
+// The role name step 3's workflow assumes, and the name step 2's acceptance
+// check asks AWS for (`aws iam get-role --role-name github-actions-azure-deploy`).
+// A constant so the role resource and the test cannot drift from the string a
+// reviewer types, the same way DELEGATE_BEDROCK_EVAL_ROLE_NAME is kept beside
+// the grant that names it.
+export const AZURE_DEPLOY_ROLE_NAME = "github-actions-azure-deploy";
 
 // Main's replay results, cached per replay key. Production review records
 // under reviews/ are not writable. The condition requires If-None-Match, so S3
@@ -972,6 +1056,22 @@ export const githubActionsInfrastructureDeploy: PolicyDocument = {
     },
     ...pulumiBackendStatements("infrastructure"),
   ],
+};
+
+// The management-account half of the Azure deploy path, step 2 of
+// `docs/foundry-backup-provider.md`. Pulumi state lives in S3, so the apply
+// needs an AWS identity for the state and the passphrase only: exactly what
+// `pulumiBackendStatements("azure")` grants, and nothing beside it. No
+// `sts:AssumeRole`, unlike the workbench and infrastructure roles - this
+// workflow has no second account to reach - and no other project's state
+// paths, which are what make the workbench role unusable here.
+//
+// The stack must be `organization/azure/main`, with `azure` state paths. Two
+// stacks sharing one state path collide on the lock, so reusing `workbench`
+// paths is not an option.
+export const githubActionsAzureDeploy: PolicyDocument = {
+  Version: "2012-10-17",
+  Statement: pulumiBackendStatements("azure"),
 };
 
 /**

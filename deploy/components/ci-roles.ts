@@ -1,5 +1,8 @@
 import * as aws from "@pulumi/aws";
 import {
+  AZURE_DEPLOY_ROLE_NAME,
+  githubActionsAzureDeploy,
+  githubActionsAzureDeployTrust,
   githubActionsOrgDeploy,
   githubActionsOrgDeployTrust,
   githubActionsPulumiDeploy,
@@ -185,6 +188,35 @@ export const createCiRoles = () => {
     policy: JSON.stringify(githubActionsInfrastructureDeploy),
   });
 
+  // The Azure (Foundry) deploy role, step 2 of
+  // docs/foundry-backup-provider.md. Management-account half of a workflow
+  // that does not exist yet: `deploy-azure.yml` arrives in step 3, so on merge
+  // this is a role nothing can assume. Its policy is the `azure` Pulumi
+  // backend and nothing else - no cross-account assume, no workbench state
+  // paths - because the apply needs S3 state and the passphrase and nothing
+  // more.
+  //
+  // It also trusts `environment: azure-deploy` beside the main ref, which no
+  // other role here does. A job in that environment presents the environment
+  // subject rather than the ref, so the ref pin alone would refuse it. See the
+  // comment on `githubActionsAzureDeployTrust` for why that is the design and
+  // what it gives up.
+  //
+  // No protect, like the other scoped roles while their steps are in flight.
+  const azureDeployRole = new aws.iam.Role("githubActionsAzureDeploy", {
+    name: AZURE_DEPLOY_ROLE_NAME,
+    description:
+      "Azure (Foundry) Pulumi deploys. Assumed only by deploy-azure.yml, on thegoodparty/ops main or in the azure-deploy environment.",
+    assumeRolePolicy: JSON.stringify(githubActionsAzureDeployTrust),
+    maxSessionDuration: 3600,
+  });
+
+  new aws.iam.RolePolicy("githubActionsAzureDeployPolicy", {
+    name: "AzureDeploy",
+    role: azureDeployRole.id,
+    policy: JSON.stringify(githubActionsAzureDeploy),
+  });
+
   // The PR preview role. Created rather than imported, and trusted only by
   // `pull_request` runs in this repo. Its policy is read-only across ops, org
   // and workbench, which is what makes it safe to hand to an unreviewed
@@ -363,6 +395,7 @@ export const createCiRoles = () => {
     orgDeployRole,
     workbenchDeployRole,
     infrastructureDeployRole,
+    azureDeployRole,
     previewRole,
     planRole,
     delegateEvalRole,
