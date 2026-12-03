@@ -51,7 +51,7 @@ const DATA_ENGINEERS = {
   id: DATA_ENGINEERS_GROUP_ID,
   name: "Data Engineers",
   howToJoin:
-    "Ask an AWS admin to add you to the Data Engineers group in IAM Identity Center.",
+    "Ask to be added to data_engineers@goodparty.org; group sync copies it into Data Engineers.",
 };
 
 export const ROLES: readonly RoleConfig[] = [

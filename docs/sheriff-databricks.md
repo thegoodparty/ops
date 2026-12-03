@@ -32,10 +32,10 @@ part that lives in this repo: what changed, the setup, and how to check it.
 | `databricks:pii_viewer`, `databricks:transformer`, `databricks:admin` | `Engineers` | `Data Engineers` |
 
 All three are IAM Identity Center groups, checked live on every submit and
-every click. `Engineers` and `Approvers` are mirrored from Google Workspace
-(`engineering@` and `eng-admin@`) by the group-sync job. `Data Engineers` was
-created by hand in the Identity Center console and its members are managed
-there. The approver can never be the requester.
+every click. All three are mirrored from Google Workspace by the group-sync
+job: `engineering@`, `eng-admin@` and `data_engineers@`. To add or remove an
+approver for the Databricks roles, change `data_engineers@goodparty.org`. The
+approver can never be the requester.
 
 A Databricks request also needs a Databricks user whose user name is the
 requester's Slack email, because that is who the grant lands on.
