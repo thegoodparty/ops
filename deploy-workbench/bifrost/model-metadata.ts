@@ -27,11 +27,14 @@
  * and this deployment would not use that route even though it is one line
  * shorter. Two reasons, both in the task that specified this file:
  *
- * - `config.json` is an SSM `String` parameter against a 4 KiB ceiling with
- *   about 400 bytes of headroom (`ecs.ts`,
- *   `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES`). A metadata assertion per
- *   new model does not fit there, and the ceiling is not one to raise for a
- *   document that has nothing to do with the gateway's process configuration.
+ * - `config.json` is the gateway's own SSM parameter. A metadata assertion per
+ *   new model does not belong there: the two have different lifecycles, and
+ *   this document is one the reconciler retires an entry from while the gateway
+ *   file is the boot configuration. (The gateway file's ceiling used to be the
+ *   reason: a 4 KiB standard tier with about 400 bytes of headroom. Step 1 of
+ *   `docs/foundry-backup-provider.md` moved that parameter to the Advanced tier,
+ *   so the number is no longer the argument, and this parameter stays on
+ *   standard, `MODEL_METADATA_PARAMETER_STANDARD_TIER_BYTES`.)
  * - The boot path cannot express "retire this once upstream agrees". A file
  *   entry is applied and then stands until the file changes, which is the
  *   opposite of the lifecycle wanted here.

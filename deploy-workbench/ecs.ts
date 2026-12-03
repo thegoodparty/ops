@@ -733,22 +733,39 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * is in git. Nothing secret is lost, and `describe-parameter` stays a way to
  * see what the gateway is actually running with.
  *
- * Standard tier, which holds 4 KiB. The file is 3,689 bytes today, so there are
- * **407 bytes** of headroom, not the couple of kilobytes an earlier version of
- * this comment claimed. Most of that room was recovered rather than always
- * there: the file was 4,085 bytes, 11 bytes under the ceiling, until the three
- * Fireworks alias descriptions moved into
- * `docs/bifrost-fireworks-model-metadata.md` on 2026-11-10. Every addition is
- * still a deliberate byte budget: the swap of `global.zai.glm-5.3` for the
- * slightly longer `global.amazon.ergo-1.0` took four of the remaining bytes on
- * 2026-12-01, and the `framework.pricing` block that shortens the pricing sync
- * interval to an hour took 81 more, which is the size of change this ceiling
- * notices. Past 4 KiB this needs `tier: "Advanced"`
- * explicitly (8 KiB, and AWS charges for it), because the provider would
- * otherwise fail the apply rather than truncate.
- * `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES` below pins the ceiling and
- * `ecs.test.ts` fails the suite before the file crosses it, so the next person
- * to add a provider finds out here rather than in a failed apply.
+ * **Advanced tier, so the ceiling is 8 KiB.** Step 1 of
+ * `docs/foundry-backup-provider.md` moved this parameter off the standard
+ * tier's 4 KiB because the plan's Azure provider block does not fit under it at
+ * the model set it proposes: the plan measured 4,114 bytes for the file with
+ * the block at three deployments and 4,178 at five (§8.1's table), both over
+ * 4,096. Those were measured against the 3,604-byte file of the plan's base
+ * commit; the file has since grown to 3,689, so the real figures are higher and
+ * the conclusion is unchanged. Only a single deployment fit, at 4,061 with 35
+ * bytes to spare, and §5.4 says a one-model fallback is not a fallback. The
+ * file is 3,689 bytes today, so there are **4,503 bytes** of headroom under the
+ * new ceiling rather than the 407 the standard tier left. The tier changes none
+ * of the name, the type or the value, and no boot-only leaf moves with it, so
+ * the change does not replace the task definition.
+ *
+ * The headroom is a budget, not an absence of one. The 4 KiB room was recovered
+ * rather than always there: the file was 4,085 bytes, 11 bytes under that
+ * ceiling, until the three Fireworks alias descriptions moved into
+ * `docs/bifrost-fireworks-model-metadata.md` on 2026-11-10; the swap of
+ * `global.zai.glm-5.3` for the slightly longer `global.amazon.ergo-1.0` took
+ * four of the remaining bytes on 2026-12-01, and the `framework.pricing` block
+ * that shortens the pricing sync interval to an hour took 81 more. Every
+ * addition is still counted. `BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES`
+ * below pins the ceiling and `ecs.test.ts` fails the suite before the file
+ * crosses it. Past 8 KiB the answer is not another tier but a different store
+ * (option B in §8.2 of the plan), because `PutParameter` rejects an over-limit
+ * value rather than truncating it.
+ *
+ * The move is a **one-way door**. SSM does not downgrade an Advanced parameter
+ * to Standard in place, so a revert plans a replacement of this fixed-name
+ * parameter, and both the task's `secrets[].valueFrom` and the reconciler's read
+ * grant name it. Reverting is safe only while the stored value is still under
+ * 4 KiB; once the Azure block lands, recreating the parameter as Standard is
+ * rejected outright and the way back is forward.
  *
  * The leading slash is not decoration: SSM rejects a hierarchical name that is
  * not fully qualified, so `PutParameter` fails with "Parameter name must be a
@@ -763,14 +780,28 @@ export const BIFROST_CONFIG_PARAMETER_NAME = "/bifrost/config";
 /**
  * The standard tier's content limit for an SSM `String` parameter, in bytes.
  *
- * Named rather than written into a comment because `bifrost/config.json` is
- * 3,689 bytes today, which leaves 407 bytes of headroom: the margin is
- * measured, so the suite fails when it is crossed rather than a reviewer. An
- * over-limit value is rejected by `PutParameter` rather than truncated, so the
- * apply fails loudly, but only after a merge. Past this the parameter needs
- * `tier: "Advanced"` (8 KiB, charged).
+ * The two governance documents (`governance-parameters.ts`) and the model
+ * metadata parameter (`model-metadata-parameters.ts`) are still held to this,
+ * and their tests pin it. The gateway's own `/bifrost/config` is no longer one
+ * of them: step 1 of `docs/foundry-backup-provider.md` put it on the Advanced
+ * tier, and `BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES` below is its
+ * ceiling. The two numbers stay apart rather than one name being reused, so a
+ * reader can tell which document is under which limit.
  */
 export const BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES = 4096;
+
+/**
+ * The Advanced tier's content limit for `/bifrost/config`, in bytes.
+ *
+ * Named rather than written into a comment because `bifrost/config.json` is
+ * 3,689 bytes today, which leaves 4,503 bytes of headroom: the margin is
+ * measured, so the suite fails when it is crossed rather than a reviewer. An
+ * over-limit value is rejected by `PutParameter` rather than truncated, so the
+ * apply fails loudly, but only after a merge. 8 KiB is the tier's own fixed
+ * size, not a number this deployment chose, and the next crossing is a
+ * different store rather than another tier.
+ */
+export const BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES = 8192;
 
 /**
  * One committed classification of a `config.json` path: either a boot-only path
@@ -1619,6 +1650,10 @@ export const createBifrostEcs = (args: {
     {
       name: BIFROST_CONFIG_PARAMETER_NAME,
       type: "String",
+      // Step 1 of `docs/foundry-backup-provider.md`: the standard tier's 4 KiB
+      // does not hold the Azure provider block the plan adds. Charged, and a
+      // one-way door -- see the constant and the comment above it.
+      tier: "Advanced",
       value: bifrostConfig,
       description:
         "Bifrost gateway config.json (docs/bifrost-gateway.md phase 2 item 10); injected as BIFROST_CONFIG.",

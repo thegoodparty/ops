@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import {
+  BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES,
   BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES,
   BIFROST_CONFIG_PARAMETER_NAME,
 } from "./ecs";
@@ -684,11 +685,19 @@ describe("the committed documents and their parameters", () => {
 
   it("keeps each document under the standard tier's 4 KiB, measured as published", () => {
     assert.equal(GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES, 4096);
-    // The same ceiling `ecs.ts` records for `config.json`, and the reason the
-    // two governance documents are two parameters and not one.
-    assert.equal(
-      GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES,
-      BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES,
+    // This used to assert that the governance documents and `config.json` share
+    // one ceiling, `ecs.ts`'s `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES`.
+    // They no longer do: step 1 of `docs/foundry-backup-provider.md` put
+    // `/bifrost/config` on the Advanced tier. What is left is the standard-tier
+    // number these two documents are actually held to, pinned as that and not
+    // as "whatever the gateway file's ceiling happens to be".
+    assert.equal(BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES, 4096);
+    // And the two limits are demonstrably different now, so nobody reads the
+    // standard constant above as the gateway file's ceiling.
+    assert.ok(
+      GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES <
+        BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES,
+      "the governance documents must not have followed /bifrost/config onto the Advanced tier",
     );
 
     for (const [name, text] of [

@@ -31,11 +31,14 @@ import {
  *
  * ## Why two parameters and not one
  *
- * The `String` standard tier holds 4 KiB. `bifrost/config.json` is already
- * 3,689 bytes against that ceiling (`ecs.ts`'s
- * `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES`), so a combined governance
- * document would grow into the same wall from the far side. Split, the
- * template (839 bytes on disk, and 628 as published) has room and the overrides
+ * The `String` standard tier holds 4 KiB, and that is the limit both documents
+ * here are held to. The gateway's own `bifrost/config.json` used to be the third
+ * document under it; step 1 of `docs/foundry-backup-provider.md` moved that
+ * parameter to the Advanced tier, so the two limits are no longer the same
+ * number and this module keeps the standard one (`ecs.ts`'s
+ * `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES`). A combined governance
+ * document would still grow into 4 KiB from the far side. Split, the
+ * template (843 bytes on disk, and 632 as published) has room and the overrides
  * document gets the rest; the sizes are asserted by
  * `governance-parameters.test.ts`, which fails the build rather than the apply
  * when either crosses the line.

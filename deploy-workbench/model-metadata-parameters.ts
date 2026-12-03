@@ -21,13 +21,15 @@ import {
  *
  * ## Why its own parameter
  *
- * Three reasons, all of them the 4 KiB `String` tier:
+ * Three reasons, and only the first is about a byte limit — this parameter is
+ * on the standard tier, at 4 KiB, and stays there:
  *
- * - `bifrost/config.json` is already at 3,689 bytes of 4,096 (`ecs.ts`,
- *   `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES`), and Bifrost *can* read
- *   datasheet overrides from `config.json`. That route cannot fit a per-model
- *   assertion, and the metadata document has nothing to do with the gateway's
- *   process configuration.
+ * - Bifrost *can* read datasheet overrides from `config.json`, and that route
+ *   cannot express a per-model assertion with a lifecycle: the gateway file's
+ *   budget belongs to the process configuration, and a metadata assertion per
+ *   new model is a different document. `config.json` is on the Advanced tier
+ *   since step 1 of `docs/foundry-backup-provider.md`, so the number is no
+ *   longer what separates the two; what separates them is the lifecycle.
  * - The governance documents are about keys and this is about model rows; a
  *   combined parameter would mean a reviewer of a per-person budget change also
  *   reviews the model catalog, and the reconciliation loops are separate.

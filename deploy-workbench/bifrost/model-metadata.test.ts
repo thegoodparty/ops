@@ -122,7 +122,9 @@ describe("the committed document", () => {
     assert.deepEqual(checkModelMetadataOverrides(text), []);
     assert.deepEqual(modelMetadataDocument(text), { entries: [], retired: [] });
     // And the published parameter value is tiny, which is why a metadata
-    // assertion per model fits without touching the gateway's own 4 KiB file.
+    // assertion per model fits without sharing the gateway's own config file:
+    // that parameter is a boot document with its own budget, and this one is
+    // reconciled entry by entry.
     assert.equal(modelMetadataParameterValue(text), '{"entries":[],"retired":[]}');
   });
 
