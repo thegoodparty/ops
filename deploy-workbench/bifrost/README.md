@@ -328,15 +328,27 @@ The parameter is a plain `String`, not the plan's `SecureString`. The file holds
 no secret by construction (the test above enforces it), so encryption would buy
 nothing, while a `SecureString` would make the ECS agent need `kms:Decrypt` on
 the account's `aws/ssm` key — either a wildcard key resource or a deploy-time
-`kms` lookup that a `preview` would then need permission to run. Standard tier
-holds 4 KiB and the file is **3,689 bytes**, so there are 407 bytes left rather
-than the room one earlier version of this paragraph claimed. Most of that was
-recovered rather than always there: the file sat at 4,085 bytes, 11 under the
-ceiling, until the three Fireworks alias descriptions moved into
+`kms` lookup that a `preview` would then need permission to run. It is on the
+**Advanced** tier, which holds 8 KiB, since step 1 of
+[`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md) moved
+it there: the standard tier's 4 KiB did not hold the Azure provider block that
+plan adds. The file is **3,689 bytes**, so there are 4,503 bytes left rather
+than the 407 the standard tier gave — and rather than the room one earlier
+version of this paragraph claimed. The 4 KiB room was recovered rather than
+always there: the file sat at 4,085 bytes, 11 under that ceiling, until the
+three Fireworks alias descriptions moved into
 [`docs/bifrost-fireworks-model-metadata.md`](../../docs/bifrost-fireworks-model-metadata.md)
 on 2026-11-10. Every addition is still a deliberate byte budget, and
 `deploy-workbench/ecs.test.ts` fails the suite before the file crosses the
-ceiling. Past 4 KiB it needs `tier: "Advanced"` rather than a silent truncation.
+ceiling. Past 8 KiB the answer is a different store, not another tier
+(`ecs.ts` records why).
+
+The tier change is a **one-way door**: SSM does not downgrade an Advanced
+parameter to Standard in place, so a revert plans a replacement of this
+fixed-name parameter, which the task's `valueFrom` and the reconciler's read
+grant both name. It merges safely only because the stored value is still under
+4 KiB and unchanged; once the Azure block lands, recreating it as Standard is
+rejected outright.
 
 **A change to this file reaches the gateway by rolling the task — but only a
 boot-only one.** The container's `secrets` entry names the parameter's ARN, and
@@ -459,11 +471,15 @@ the template's" would invite a reader to think the two differ. Naming
 `provider_configs` replaces the whole list: it is a replacement set on Bifrost's
 wire, so an override that narrows one provider states the whole list it means.
 
-The reason it is a second parameter and not more of the first is the tier
-ceiling: `config.json` is **3,689 bytes** against the standard tier's 4 KiB,
-and the two governance documents have separate lifetimes anyway. Both are
-checked against the ceiling by `governance-parameters.test.ts`, which fails the
-build rather than the apply.
+The reason it is a second parameter and not more of the first is that the two
+governance documents have separate lifetimes: a per-person budget change and a
+gateway process-config change are not the same review. The tier ceiling used to
+be the other reason — `config.json` was 3,689 bytes against the standard tier's
+4 KiB — but step 1 of
+[`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md) put
+the gateway file on the Advanced tier. The governance pair stayed on standard,
+and both are checked against that ceiling by `governance-parameters.test.ts`,
+which fails the build rather than the apply.
 
 Validation has two halves, and the split is the point:
 

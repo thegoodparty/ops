@@ -100,8 +100,11 @@ describe("the model metadata parameter", () => {
       Buffer.byteLength(value, "utf8") <
         MODEL_METADATA_PARAMETER_STANDARD_TIER_BYTES,
     );
-    // The same ceiling the gateway's own file and the governance documents are
-    // held to: three writers, one number.
+    // The same standard-tier ceiling the governance documents and `ecs.ts`'s
+    // constant record, and the one this parameter stays on. `/bifrost/config`
+    // used to share it and is on the Advanced tier since step 1 of
+    // `docs/foundry-backup-provider.md`, so "three writers, one number" is now
+    // two writers and two numbers, with the standard one exactly as it was.
     assert.equal(
       MODEL_METADATA_PARAMETER_STANDARD_TIER_BYTES,
       BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES,

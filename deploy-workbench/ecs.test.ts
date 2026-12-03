@@ -12,6 +12,7 @@ import {
   BIFROST_CONFIG_ENV_NAME,
   BIFROST_CONFIG_FILE_PATH,
   BIFROST_CONFIG_PARAMETER_NAME,
+  BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES,
   BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES,
   BIFROST_CONFIG_SOURCE_PATH,
   BIFROST_CONFIG_VERSION_ENV_NAME,
@@ -1428,6 +1429,15 @@ describe("bifrost ecs", () => {
     const parameterBlock = resourceBlock("bifrostConfigParameter");
     assert.ok(parameterBlock.includes("type: \"String\""), parameterBlock);
     assert.ok(parameterBlock.includes("value: bifrostConfig,"), parameterBlock);
+    // Step 1 of `docs/foundry-backup-provider.md`: the standard tier's 4 KiB
+    // does not hold the Azure provider block the plan adds, so this parameter
+    // is on the Advanced tier. It is charged, and it is a one-way door (SSM
+    // does not downgrade in place), which is why the tier is pinned here rather
+    // than left to the provider's default.
+    assert.ok(
+      parameterBlock.includes('tier: "Advanced"'),
+      `the config parameter is not on the Advanced tier\n${parameterBlock}`,
+    );
     assert.ok(
       !parameterBlock.includes("SecureString"),
       "a SecureString would need a KMS decrypt grant on a file that holds no secret",
@@ -1857,29 +1867,34 @@ describe("bifrost ecs", () => {
     );
   });
 
-  it("keeps config.json inside the SSM standard tier, with the headroom the comments now claim", () => {
-    // 3,689 bytes against the standard tier's 4 KiB, measured on 2026-11-10
-    // after the three Fireworks alias descriptions moved into
-    // `docs/bifrost-fireworks-model-metadata.md`, re-measured on 2026-12-01
-    // after the Amazon Ergo swap and again after the `framework.pricing` block
-    // that shortens the pricing sync interval: 407 bytes of headroom, not the
-    // 11 the file had while those descriptions were in it and not the couple of
-    // kilobytes a comment in `ecs.ts` and one in `bifrost/README.md` used to
-    // claim. The number is asserted rather than left to a comment, because the
-    // failure mode of getting it wrong is a rejected `PutParameter` in an apply
-    // that has already merged.
+  it("keeps config.json inside the Advanced tier, with the headroom the comments now claim", () => {
+    // 3,689 bytes against the Advanced tier's 8 KiB, after step 1 of
+    // `docs/foundry-backup-provider.md` moved the parameter off the standard
+    // tier's 4 KiB. Re-measured on 2026-12-01 after the Amazon Ergo swap and
+    // again after the `framework.pricing` block that shortens the pricing sync
+    // interval: 4,503 bytes of headroom under the new ceiling, where the
+    // standard tier gave 407. The number is asserted rather than left to a
+    // comment, because the failure mode of getting it wrong is a rejected
+    // `PutParameter` in an apply that has already merged.
     assert.equal(BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES, 4096);
+    assert.equal(BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES, 8192);
     const bytes = Buffer.byteLength(BIFROST_CONFIG_SOURCE, "utf8");
     assert.ok(
-      bytes < BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES,
-      `bifrost/config.json is ${bytes} bytes and the standard tier holds ${BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES}; past that the parameter needs tier: "Advanced"`,
+      bytes < BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES,
+      `bifrost/config.json is ${bytes} bytes and the Advanced tier holds ${BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES}; past that the parameter needs a different store rather than another tier`,
+    );
+    // The tier is what makes the larger ceiling real, so the constant and the
+    // resource cannot drift apart.
+    assert.ok(
+      resourceBlock("bifrostConfigParameter").includes('tier: "Advanced"'),
+      "the 8 KiB ceiling is asserted for a parameter the apply still creates as Standard",
     );
     // The headroom is worth naming exactly, which is what the comment block
     // does. If this fails the comment is the stale part.
     assert.equal(
-      BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES - bytes,
-      407,
-      "the 407-byte headroom in the ecs.ts comment block must be the measured one",
+      BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
+      4503,
+      "the 4,503-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

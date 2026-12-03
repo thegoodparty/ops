@@ -628,13 +628,17 @@ export const bifrostGovernanceOverridesParameterName =
 // every tick, and retires it when upstream carries the same values
 // (`bifrost/model-metadata.ts`).
 //
-// It is its own parameter rather than a section of `config.json` because the
-// gateway file is 3,689 bytes against a 4,096-byte tier, and because Bifrost's
-// own `datasheet_overrides` block is applied at boot and cannot express
-// "retire this once upstream agrees" (`model-metadata-parameters.ts` records
-// both reasons). The reconciler's read grant names it rather than declaring it,
-// which is why it is created here, beside the other three documents that loop
-// reads.
+// It is its own parameter rather than a section of `config.json` because the two
+// documents have different lifecycles — this one is reconciled against the
+// running gateway and retired entry by entry, the gateway file is boot
+// configuration — and because Bifrost's own `datasheet_overrides` block is
+// applied at boot and cannot express "retire this once upstream agrees"
+// (`model-metadata-parameters.ts` records both reasons). The gateway file's
+// 4 KiB ceiling used to be the third reason; step 1 of
+// `docs/foundry-backup-provider.md` moved that parameter to the Advanced tier,
+// and this one stays on standard, so it is the lifecycle that separates them
+// now. The reconciler's read grant names it rather than declaring it, which is
+// why it is created here, beside the other three documents that loop reads.
 const modelMetadataOverrides = createModelMetadataOverridesParameter({
   provider,
   tags: { Project: "bifrost-virtual-keys" },

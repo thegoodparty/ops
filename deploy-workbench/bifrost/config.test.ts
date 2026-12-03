@@ -888,10 +888,11 @@ describe("bifrost config.json", () => {
     //
     // Since v2.7.0 there *is* a way to assert a window or a cap from a file —
     // the root-level `datasheet_overrides` block — and this deployment
-    // deliberately does not use it: the gateway file has about 400 bytes of
-    // headroom under the standard tier, and a file entry is applied and then
-    // stands, which cannot express retiring an entry once upstream agrees. The
-    // committed metadata lives in `model-metadata-overrides.json` and is applied
+    // deliberately does not use it: a file entry is applied and then stands,
+    // which cannot express retiring an entry once upstream agrees, and the
+    // gateway file is a boot document with its own byte budget rather than the
+    // place for a per-model assertion. The committed metadata lives in
+    // `model-metadata-overrides.json` and is applied
     // by the reconciler instead (`model-metadata.test.ts`,
     // `docs/bifrost-reconciler.md` "Committed model metadata"). A `pricing` key
     // on a model or a key is still nothing at any tag, which is what the scan
