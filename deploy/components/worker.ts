@@ -36,18 +36,20 @@ export const DELEGATE_BEDROCK_REVIEWER_ROLE_ARN = `arn:aws:iam::${INFRASTRUCTURE
 /**
  * Logical model name to prod application inference profile ARN.
  *
- * Fill after the first apply of `organization/infrastructure/main`, from its
- * `delegateBedrockProdProfiles` output. Until then it is empty and the worker
- * task definition carries no Bedrock environment at all (see
- * `delegateBedrockEnvironment`), so the first `deploy/` apply after this
- * merges is safe to run before the infrastructure stack has one.
+ * From the `delegateBedrockProdProfiles` output of
+ * `organization/infrastructure/main`, first applied 2026-12-02
+ * (`delegate-prod-opus` and `delegate-prod-sonnet`). If those profiles are ever
+ * replaced, their ids change and these must be updated to match: the reviewer
+ * role's policy names the new ARNs, so a stale entry fails as AccessDenied.
  *
- * Expected shape, with the real ids in place of the placeholders:
- *
- *   "claude-opus-5-5":   arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/<id>
- *   "claude-sonnet-5-5": arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/<id>
+ * Setting these also sets `DELEGATE_BEDROCK_ROLE_ARN` on the worker (see
+ * `delegateBedrockEnvironment`), so every review mints a Bedrock token before
+ * it starts. Model keys with no `bedrock:` prefix still go to Anthropic direct.
  */
-export const DELEGATE_BEDROCK_PROD_PROFILES: Record<string, string> = {};
+export const DELEGATE_BEDROCK_PROD_PROFILES: Record<string, string> = {
+  "claude-opus-5-5": "arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/58g17sds0e9e",
+  "claude-sonnet-5-5": "arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/pvfn734ocgw3",
+};
 
 /**
  * The two plain (non-secret) environment entries for the worker container.
@@ -235,9 +237,7 @@ export const createWorker = (config: WorkerConfig) => {
           // agentVersion so evals can name the variant that produced a review.
           { name: "AGENT_VERSION", value: config.imageUri.split(":").pop() ?? "unknown" },
           // Not secrets: the reviewer role to assume for a Bedrock bearer
-          // token, and the prod profile map. Empty until the profile ARNs are
-          // filled in `DELEGATE_BEDROCK_PROD_PROFILES` above after the infrastructure
-          // stack applies.
+          // token, and the prod profile map from `DELEGATE_BEDROCK_PROD_PROFILES`.
           ...delegateBedrockEnvironment(),
         ],
         secrets: config.secretKeys.sort().map((key) => ({
