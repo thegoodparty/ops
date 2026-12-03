@@ -189,16 +189,22 @@ line in `governance-overrides.json` — `"provider_configs": [{ "provider":
 "azure", … }]` — would not merely *survive* a tick. The janitor would send it
 back in full on every tick, actively maintaining it.
 
-That is the one way the central constraint can be defeated by a reviewed file,
-and it is not covered by the template-level test §2 proposes: the template can
-omit Azure and the override can add it. The plan therefore adds a **real guard
-that is not an enforcement layer**, because the enforcement is still Bifrost's:
-**override validation refuses any provider in `UNMANAGED_PROVIDERS`**, with a
-test, beside the existing `checkProviderConfig` refusals. Without it the
-invariant is "no managed key has Azure, unless somebody writes an override",
-which is not the invariant this plan claims. It goes in step 5, not later,
-because until it exists a single override line defeats the thing the whole
-document is about.
+That is one of the two ways the central constraint can be defeated by a reviewed
+file; the other is the template itself. The template is the default
+`provider_configs` of every managed key, and the override validator never reads
+it — `governance-parameters.ts:151` validates the overrides text alone — so one
+`azure` entry in `vk-mint-template.json` would be minted into every new key and
+re-sent by the janitor on every tick, with no override anywhere. The template
+path is closed by the parity test §2 proposes, which now asserts that no
+provider the template names is in `UNMANAGED_PROVIDERS`; this override path is
+not covered by that test — the template can omit Azure and the override can add
+it. The plan therefore adds a **real guard that is not an enforcement layer**,
+because the enforcement is still Bifrost's: **override validation refuses any
+provider in `UNMANAGED_PROVIDERS`**, with a test, beside the existing
+`checkProviderConfig` refusals. Without it the invariant is "no managed key has
+Azure, unless somebody writes an override", which is not the invariant this plan
+claims. It goes in step 5, not later, because until it exists a single override
+line defeats the thing the whole document is about.
 
 ### The correction worth carrying
 
@@ -233,8 +239,9 @@ lives, not a new enforcement layer** — Bifrost already refuses the request (§
 The proposal:
 
 ```
-managed template ⊆ config.json, and every configured-but-unmanaged provider
-is declared as such in one place, with a comment saying why.
+managed template ⊆ config.json, managed template ∩ UNMANAGED_PROVIDERS = ∅,
+and every configured-but-unmanaged provider is declared as such in one place,
+with a comment saying why.
 ```
 
 Concretely, in step 5:
@@ -245,11 +252,21 @@ Concretely, in step 5:
   list. The model-class assertion (`:596-613`) keeps comparing the *managed*
   providers to their agreed classes, and gains a parallel assertion for Azure so
   its deployment names cannot drift either.
-- `vk-mint-template.test.ts:204-208` becomes: every provider the template names
-  is in `config.json` (the direction that catches a typo or a removed provider),
-  and every provider in `config.json` is either in the template or in
-  `UNMANAGED_PROVIDERS`. The failure message names the reason: "unmanaged by
-  decision — a managed key must not reach this provider
+- `vk-mint-template.test.ts:204-208` becomes three assertions: every provider
+  the template names is in `config.json` (the direction that catches a typo or
+  a removed provider); **no provider the template names is in
+  `UNMANAGED_PROVIDERS`**; and every provider in `config.json` is either in the
+  template or in `UNMANAGED_PROVIDERS`. The middle one is the one this plan
+  needs, and the other two do not imply it: once step 5 puts `azure` in
+  `config.json`, a template that added `azure` would pass both inclusion
+  checks, and the override refusal would never see it, because
+  `checkGovernanceOverrides` reads the overrides text alone
+  (`governance-parameters.ts:151`). The template is the other source of
+  `provider_configs` — both the mint path and the janitor's desired state
+  compose from it — so that one line would give every managed key Azure and the
+  janitor would re-send it on every tick, the same hole the override refusal
+  closes. The failure message names the reason: "unmanaged by decision — a
+  managed key must not reach this provider
   (docs/foundry-backup-provider.md)".
 - `UNMANAGED_PROVIDERS` is a constant with one entry, `"azure"`, and a comment
   citing this document. It is not a general escape hatch: adding a second name
@@ -1035,14 +1052,18 @@ have.
 **The second one is the finding that took two review rounds to surface, and it
 is the sharper of the two.** The plan's only *new* run-time guard for its central
 constraint — the override-validator refusal, plus `UNMANAGED_PROVIDERS`, the
-template, `governance-overrides.json` and the two parity tests — lives under
-`deploy-workbench/bifrost/`, and `/deploy-workbench/` is one of the four
-owner-less entries ([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)). So a PR
-deleting the refusal and the constant could merge on a bot approval alone, and
-the next PR adding `azure` to `governance-overrides.json` could too — after
-which the janitor writes Azure into every key on every tick (§2). The bot's
-approval record is the only thing standing between those two PRs and the hole,
-and one PR can be approved and the other can be, with no human in either.
+template, `governance-overrides.json` and the two parity tests, one of which
+now also asserts that the template names no provider in `UNMANAGED_PROVIDERS`
+(§2) — lives under `deploy-workbench/bifrost/`, and `/deploy-workbench/` is one
+of the four owner-less entries
+([`.github/CODEOWNERS:166`](../.github/CODEOWNERS)). So a PR deleting the
+refusal and the constant could merge on a bot approval alone, and the next PR
+adding `azure` to `governance-overrides.json` could too — after which the
+janitor writes Azure into every key on every tick (§2). The same two-PR route
+works through the template: delete the disjointness assertion, then add `azure`
+to `vk-mint-template.json`, which the override refusal cannot see. The bot's
+approval record is the only thing standing between those PRs and the hole, and
+one PR can be approved and the other can be, with no human in either.
 
 So step 5 carries a **CODEOWNERS re-own, scoped by directory** — and both halves
 of that are the correction of an earlier draft, which listed individual files.
@@ -1700,8 +1721,10 @@ trace and uncapped spend.
    deployment names from the module, the `azure_key_config` classification,
    `GATEWAY_SECRET_KEYS`/`HUMAN_KEYS`/`collect_human`/`REQUIRED_KEYS`/the pinned
    literal (§7.2's six places), `UNMANAGED_PROVIDERS` plus the **override
-   validator refusal** from §2 and its test, the two parity-test rewrites, the
-   new `collect_human` test, and the **CODEOWNERS re-own** from §7.1.
+   validator refusal** from §2 and its test, the two parity-test rewrites — the
+   template one carrying the new assertion that no provider it names is in
+   `UNMANAGED_PROVIDERS` (§2) — the new `collect_human` test, and the
+   **CODEOWNERS re-own** from §7.1.
 
    That last one is not housekeeping, and it covers the **whole call chain**
    (§7.1): the refusal, `UNMANAGED_PROVIDERS`, the template, the overrides
@@ -1763,7 +1786,11 @@ trace and uncapped spend.
    that cannot serve an Azure request even if permitted:
    - `npm test` green, including the classification drift test, both rewritten
      parity tests, and the new override refusal (an override naming `azure` is
-     rejected, with a test that a legitimate override still passes).
+     rejected, with a test that a legitimate override still passes). The
+     template parity test is also exercised against a template that adds
+     `azure` after `config.json` does: it must fail on the
+     `UNMANAGED_PROVIDERS` disjointness assertion, because the two inclusion
+     checks alone would pass it.
    - `docs/runbooks.md` carries the Foundry section, and a reader who has never
      seen this plan could follow the sentinel swap from it.
    - `pulumi preview` shows a **task-definition replacement** — the digest moved,
@@ -2091,7 +2118,13 @@ for an Azure budget; it is the part that does not wait for one.
 **The invariant has three ways to break, and a review round found the second.**
 Listed together because they are the same question asked of three documents:
 
-- *The template.* Azure must not be in `vk-mint-template.json`. Tested (§2).
+- *The template.* Azure must not be in `vk-mint-template.json`. Tested (§2):
+  the rewritten `vk-mint-template.test.ts` asserts that no provider the
+  template names is in `UNMANAGED_PROVIDERS`, so a template that added `azure`
+  fails even though `config.json` now contains it. The override refusal does
+  not cover this path — the validator reads the overrides document alone — and
+  the mint path and the janitor both compose from the template, so this is the
+  assertion that keeps one line in a reviewed file from reaching every key.
 - *A per-person override.* `provider_configs` in an override **replaces** the
   template's list, and the validator accepts any provider name
   (`governance-desired-state.ts:823-841`, `:409-433`). This was missing from the
