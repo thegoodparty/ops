@@ -36,14 +36,16 @@ than defaults:
    file. A static key is the fallback only if federation is refused by an
    organization policy, and §5.4 records what that costs.
 3. **The GitHub-side trust is pinned to the workflow file as well as the ref, if
-   Google will evaluate that condition — and step 0 proves it either way.** The
-   condition is worth attempting because `job_workflow_ref` is an ordinary
-   claim in the GitHub token; the uncertainty is whether Google evaluates a
-   custom `attribute.*` condition over it, and §5.2 makes that the thing phase 0
-   tests rather than something this document asserts. If it is refused, the
-   fallback is the main ref plus a GitHub environment subject, which is genuinely
-   weaker than the AWS side (any workflow on `main` can then assume a
-   write-capable identity). §5.2 and §12.2 record both, and say which is which.
+   Google will evaluate that condition — and step 2's first run settles it.** The
+   condition is worth attempting because `job_workflow_ref` is an ordinary claim
+   in the GitHub token; the uncertainty is whether Google evaluates a custom
+   `attribute.*` condition over it, and §5.2 makes that a thing to prove rather
+   than assert. Phase 0 can only prove Google *accepts* the condition; the
+   end-to-end proof needs a token from a workflow file that does not exist until
+   step 2. If it is refused, the fallback is the main ref plus a GitHub
+   environment subject, which is genuinely weaker than the AWS side (any workflow
+   on `main` can then assume a write-capable identity). §5.2 and §12.2 record
+   both, and say which is which.
 
 A fourth is a prerequisite rather than a decision about Google Cloud: **the
 project and its deploy identity are created out of band, before the stack**
@@ -353,13 +355,30 @@ settle**. Two facts in its favour, both checked rather than recalled:
 The plan therefore makes the condition the target rather than the fallback,
 because the alternative is knowingly weaker than the AWS side:
 
-> **Recommendation, and step 0's acceptance test:** map the claim
+> **Recommendation:** map the claim
 > `attribute.job_workflow_ref=assertion.job_workflow_ref`, and condition on
 > `assertion.repository_owner=='thegoodparty' && assertion.ref=='refs/heads/main' && assertion.job_workflow_ref=='thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main'`.
-> If Google refuses the mapping or the condition, that is the finding phase 0
-> exists to produce, and the fallback below is the answer. If it accepts them,
-> "Google has no `job_workflow_ref` equivalent" is false and should not be
-> repeated in a later plan.
+> If Google refuses the mapping or the condition, the fallback below is the
+> answer. If it accepts them, "Google has no `job_workflow_ref` equivalent" is
+> false and should not be repeated in a later plan.
+
+**What phase 0 can and cannot test, because the first draft got this wrong.**
+Phase 0 can test that Google *accepts* the mapping and the condition — the
+provider can be created with a condition naming a workflow file that does not
+exist yet, which is inert until something presents the claim. It **cannot** test
+that a real token satisfies it: the claim names
+`deploy-gcp.yml@refs/heads/main`, and that file does not exist until step 2. The
+end-to-end proof is therefore **step 2's first run**, and §9 step 2's acceptance
+now says so, along with how the negative case is exercised.
+
+**One consequence that changes step 1, and it is the second thing the first draft
+got wrong.** Because the AWS role's trust and the Google-side condition are
+independent artifacts, the AWS role can register **both** subjects — the main ref
+and `repo:thegoodparty/ops:environment:gcp-deploy` — in step 1, whichever form
+Google ends up accepting. It must: §8.1's workflow declares the environment
+unconditionally, and an environment job presents the environment subject
+*instead of* the ref. So step 1 is not gated on this question at all, and no step
+ever needs to widen the AWS trust afterwards.
 
 **If Google refuses that condition**, the fallback is the main-ref subject plus
 the environment subject — `repo:thegoodparty/ops:ref:refs/heads/main`,
@@ -560,10 +579,18 @@ the job needs an AWS identity for state and the passphrase only.
 exactly like `github-actions-azure-deploy`** (`deploy/components/ci-roles.ts:206-218`,
 `policies.ts:578-590`):
 
-- Trust: `opsWorkflowTrust("deploy-gcp.yml")`, and nothing else. No environment
-  subject in this plan's step 2; if §12.2 chooses the environment, it is the
-  same `environmentSubjects` option `githubActionsAzureDeployTrust` already uses,
-  and the widening is visible in the diff because it is an argument.
+- Trust: `opsWorkflowTrust("deploy-gcp.yml", { environmentSubjects:
+  [opsEnvironmentSubject("gcp-deploy")] })` — **both subjects, in step 1.**
+  Not conditionally, and not in a later PR. §8.1's workflow declares
+  `environment: gcp-deploy` unconditionally, and a job in an environment
+  presents `repo:thegoodparty/ops:environment:gcp-deploy` **instead of** the ref
+  (`policies.ts:451-465`), so a ref-only trust refuses the workflow's very
+  first `AssumeRoleWithWebIdentity` with an `AccessDenied` that reads like a
+  code bug. `githubActionsAzureDeployTrust` does exactly this for the same
+  reason (`policies.ts:578-581`), and `environmentSubjects` is the option for it
+  (`:474-501`). Registering both is also what removes the circularity §12.2 used
+  to have: whichever Google-side form step 2 proves, **the AWS role needs no
+  further change**.
 - Policy: `pulumiBackendStatements("gcp")` and nothing else. **Not**
   `github-actions-workbench-deploy` (wrong state paths, and it carries an assume
   into the workbench account) and **not** `github-actions-pulumi-deploy` (admin).
@@ -695,7 +722,7 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
   means the *AWS* role's trust can admit
   `repo:thegoodparty/ops:environment:gcp-deploy` alongside the main ref, exactly
   as `githubActionsAzureDeployTrust` does with `opsEnvironmentSubject`
-  (`policies.ts:578-581`). Whether the job declares an environment does not change
+  (`policies.ts:578-581`), and step 1 registers it for that reason. Whether the job declares an environment does not change
   the `job_workflow_ref` condition: that claim is issued to environment jobs too
   (`policies.ts:464-465`).
 - `permissions: { contents: read, id-token: write }`.
@@ -772,13 +799,17 @@ touching `docs/` cannot be bot-approved, which is correct for a plan.
 **Phase 1 — the identity, and an empty stack.**
 
 1. **The scoped AWS role, and nothing that uses it.**
-   `opsWorkflowTrust("deploy-gcp.yml")`, `pulumiBackendStatements("gcp")`,
+   `opsWorkflowTrust("deploy-gcp.yml", { environmentSubjects:
+   [opsEnvironmentSubject("gcp-deploy")] })` (§7.1), `pulumiBackendStatements("gcp")`,
    `githubActionsGcpDeploy` registration, `deploy/gcp-ci-roles.test.ts` pinning
-   the trust's exact subjects and the policy's exact statements — the shape of
-   `deploy/ci-roles-azure.test.ts`, which is the closest existing test.
+   **both** subjects and the policy's exact statements — the shape of
+   `deploy/ci-roles-azure.test.ts`, which is the closest existing test and
+   already asserts the environment subject.
    **Acceptance**: merged, `deploy.yml` applied,
-   `aws iam get-role --role-name github-actions-gcp-deploy` shows the trust and
-   the inline policy with exactly the `gcp` state paths. Note: the role is
+   `aws iam get-role --role-name github-actions-gcp-deploy` shows the trust with
+   `repo:thegoodparty/ops:ref:refs/heads/main` **and**
+   `repo:thegoodparty/ops:environment:gcp-deploy` plus the `job_workflow_ref` pin,
+   and the inline policy with exactly the `gcp` state paths. Note: the role is
    assumable only by `deploy-gcp.yml`, which does not exist yet, so nothing can
    use it.
    **Rollback**: delete the role. Nothing uses it.
@@ -793,15 +824,26 @@ touching `docs/` cannot be bot-approved, which is correct for a plan.
    contains one export (the resolved project id) and no resources.
    **Acceptance**: the workflow runs on `main`, exchanges the GitHub token,
    logs in to the S3 backend, and `pulumi up` succeeds having created nothing. A
-   second run is a no-op. Deliberately changing one character of the ref in the
-   pool's attribute condition produces a **token exchange failure**, which proves
-   the credential is real rather than tolerated. The three foldable checks, run
-   once and recorded in the PR body: a token exchange with the
-   `job_workflow_ref` condition in place (§5.2's preferred form) **succeeds**; the
-   same with one character changed **fails**; and a run of a *different* workflow
-   file on `main` **fails** — that last one is the whole point of the pin and the
-   only test that tells it apart from the ref-only form. `npm test` green,
-   including the new test.
+   second run is a no-op, which also proves the environment subject in the AWS
+   trust is right (a missing one is an `AccessDenied` at the first assume, not a
+   Pulumi error). The three checks, run once and recorded in the PR body:
+
+   1. a token exchange with the `job_workflow_ref` condition in place (§5.2's
+      preferred form) **succeeds**;
+   2. the same, with one character of the workflow path changed in the pool's
+      condition, **fails**;
+   3. a run from a **different** workflow file on `main` **fails** — the only
+      check that distinguishes the pin from the ref-only fallback.
+
+   Check 3 needs a second `main` workflow with `id-token: write`, and there is
+   none to borrow: `pulumi-preview.yml` is `pull_request`-only, and `deploy.yml`
+   would have to be edited to attempt an exchange it never tries. So it is a
+   **throwaway probe**: a minimal `gcp-trust-probe.yml` merged to `main`, run
+   once, and deleted in the next commit, with its output pasted into the PR body.
+   Saying that here rather than discovering it is the point — a probe file on
+   `main` is a `main`-ref credential path for as long as it exists, so it exists
+   for one run and its deletion is part of the step. `npm test` green, including
+   the new test.
    **Rollback**: delete the workflow and the pool/provider. No Google resource
    exists.
    **Human-owned**: yes — `package.json` and `tsconfig.json`.
@@ -840,8 +882,8 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 
 | # | Item | Blocks |
 | --- | --- | --- |
-| 1 | **The project decision** (§3.2): dedicated project or an existing one, and its id and number | Steps 2–3 entirely; the provider input and every binding's scope |
-| 2 | **The resource class** (§12.1): what the stack is for | Step 3; the role in §3.3; the whole shape of the diff |
+| 1 | **Which project** (§12.1, §3.2): dedicated or existing, its id and number | **Phase 0**, and therefore step 2; the provider input and every binding's scope |
+| 2 | **The resource class** (§12.1a): what the stack is for | Step 3; the role in §3.3; the whole shape of the diff |
 | 3 | **The organization-policy answers** (§3.4): key creation and allowed policy member domains | Step 0's exit path — if federation is refused, this plan stops |
 | 4 | **The deploy service account**, the workload identity pool and provider, the `workloadIdentityUser` binding | Step 2's first apply |
 | 5 | **`@pulumi/gcp` is human-owned**, so somebody on `@thegoodparty/gp-contrib` reviews the `package.json`/`tsconfig.json` change | Step 2 |
@@ -871,9 +913,13 @@ names and the two organization policies are all **console** until step 0 runs.
 That is the same honesty `foundry-backup-provider.md` §11 asks for, and it is
 sharper here because step 0 is not a PR and cannot be reviewed.
 
-**The missing `job_workflow_ref` pin is the plan's central residual.** §5.2 says
-what it means, and §12.2 puts the mitigation to the engineer. The plan does not
-claim the GitHub environment is equivalent, because it is not.
+**The `job_workflow_ref` pin is the plan's central uncertainty, not a known
+residual.** §5.2 targets it and says why the claim should be available; whether
+Google evaluates the condition is settled at the latest by step 2's first run,
+and §9 step 2 says how the negative case is exercised. If it is refused, the
+fallback is the ref-plus-environment form and the residual is real: any workflow
+on `main` can then assume a write-capable identity. The plan does not claim the
+environment subject is equivalent to the pin, because it is not.
 
 **`@pulumi/gcp`'s lockfile delta is unmeasured here, and the two numbers that
 exist say it is worth measuring.** The published package is 73.7 MB unpacked
@@ -901,21 +947,28 @@ point of an empty-stack step.
 Each is somebody else's decision. The plan does not proceed past the named step
 without an answer.
 
-1. **What resources, in which project, for what purpose?** The plan is a
-   framework and the resource class is the content. It decides the role in §3.3,
-   the API in step 3, and whether a dedicated project is worth its cost (§3.2).
-   **Blocks step 3**, and step 2 only waits on it for the `defaultLabels`
-   convention. If the answer is "nothing yet", the right move is to stop after
-   step 2 and record that the credential is inert on purpose.
-2. **Does Google evaluate an attribute condition over `job_workflow_ref`, and
-   should phase 0 fail closed if it does not?** §5.2 makes the custom-attribute
-   condition the target and the main-ref-plus-environment form the fallback. What
-   is genuinely the engineer's call is whether the fallback is acceptable at all:
-   it lets any workflow on `main` assume a write-capable identity, which is the
-   control the AWS side refused. The alternative is "no stack until the stronger
-   condition works". **Blocks step 1** — the AWS role's trust and the workflow's
-   environment are both named by the answer — and it is settled empirically at
-   phase 0, so the answer can be "run phase 0 and tell me".
+1. **Which project** — dedicated or an existing one, and its id and number
+   (§3.2). Needed for the provider's `gcpProject`, for the program-level
+   assertion (§6.2) and for every binding's scope, so it is needed by **phase 0**,
+   and therefore by step 2. It is separate from §12.1a because one is a
+   prerequisite of the console half and the other is a decision about what the
+   stack contains, and the first draft conflated them. **Blocks phase 0.**
+1a. **What resources, for what purpose?** The plan is a framework and the
+   resource class is the content. It decides the role in §3.3, the API in step 3,
+   and whether the dedicated project is worth its cost (§3.2). **Blocks step 3
+   only.** If the answer is "nothing yet", the right move is to stop after step 2
+   and record that the credential is inert on purpose.
+2. **If Google refuses the `job_workflow_ref` condition, is the fallback
+   acceptable?** §5.2 makes the custom-attribute condition the target and the
+   ref-plus-environment form the fallback. What is genuinely the engineer's call
+   is whether the fallback is good enough: it lets any workflow on `main` assume a
+   write-capable identity, which is the control the AWS side refused, and the
+   alternative is "no stack until the stronger condition works". **Does not block
+   step 1** — the AWS role's trust registers both subjects either way (§7.1), so
+   it needs no change whichever Google-side form wins — and **does not block step
+   2**, whose first run is what proves the condition. It blocks **step 3**, the
+   first step that spends the credential on a real resource. The answer can
+   legitimately be "run step 2 and tell me what the token exchange did".
 3. **The names**: `deploy-gcp/`, `deploy-gcp.yml`, `github-actions-gcp-deploy`,
    `gcp-deploy`, `organization/gcp/main`, `name: gcp` in `Pulumi.yaml`. They are
    credential values, so renaming after step 2 is a rotation. §2.1 argues for
