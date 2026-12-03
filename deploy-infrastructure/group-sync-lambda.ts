@@ -76,6 +76,15 @@ export const GROUP_SYNC_METRIC_NAMESPACE = "IdentityGroupSync";
 export const GROUP_SYNC_ALERT_EMAIL = "aws-infrastructure@goodparty.org";
 
 /**
+ * The alert topic's name and ARN, fixed here rather than read back off the
+ * topic resource: the Lambda's inline policy and the function's environment both
+ * name the topic, and a Pulumi `Output` cannot be a literal in the policy the
+ * test pins. One constant keeps the three in step.
+ */
+export const GROUP_SYNC_ALERT_TOPIC_NAME = `${NAME}-alerts`;
+export const GROUP_SYNC_ALERT_TOPIC_ARN = `arn:aws:sns:${REGION}:${INFRASTRUCTURE_ACCOUNT_ID}:${GROUP_SYNC_ALERT_TOPIC_NAME}`;
+
+/**
  * The function timeout, below the poll interval so a run cannot overlap the
  * next one. Five minutes is far more than a group read, a diff and a few
  * hundred membership calls need; the point is the ordering, not the number.
@@ -112,8 +121,8 @@ export const groupSyncLambdaTrust = {
 
 /**
  * The Lambda's whole grant: assume the one grant role, read its own secret,
- * read the one config parameter, publish the one metric namespace, write its
- * own log group.
+ * read the one config parameter, publish the one metric namespace, publish the
+ * removal summary to its own alert topic, write its own log group.
  *
  * Deliberately absent, and asserted by the test:
  *
@@ -154,6 +163,17 @@ export const groupSyncLambdaPolicy = {
       Effect: "Allow",
       Action: "ssm:GetParameter",
       Resource: `arn:aws:ssm:${REGION}:${INFRASTRUCTURE_ACCOUNT_ID}:parameter${GROUP_SYNC_PARAMETER_NAME}`,
+    },
+    {
+      Sid: "PublishRemovalSummary",
+      Effect: "Allow",
+      // The one write the run makes that is not a directory mutation: the
+      // summary email that names removed members. Scoped to the alert topic the
+      // alarms already publish to, and nothing else. The topic policy below is
+      // left as it is: it admits CloudWatch's alarm actions, and this identity
+      // policy is what lets the function publish in the same account.
+      Action: "sns:Publish",
+      Resource: GROUP_SYNC_ALERT_TOPIC_ARN,
     },
     {
       Sid: "PutSyncMetrics",
@@ -257,7 +277,7 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
     {
       name: GROUP_SYNC_ROLE_NAME,
       description:
-        "identity-group-sync Lambda execution role: SSM config, its own Google secret, CloudWatch metrics and logs, and sts:AssumeRole on identity-group-sync-grant. No identitystore action directly.",
+        "identity-group-sync Lambda execution role: SSM config, its own Google secret, CloudWatch metrics and logs, one removal summary on its alert topic, and sts:AssumeRole on identity-group-sync-grant. No identitystore action directly.",
       assumeRolePolicy: JSON.stringify(groupSyncLambdaTrust),
       tags: TAGS,
     },
@@ -302,6 +322,10 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
           // every pair with `source-read-failed` and write nothing.
           GOOGLE_IMPERSONATION_EMAIL:
             new pulumi.Config().get("googleImpersonationEmail") ?? "",
+          // The topic the removal summary is published to. The same topic the
+          // alarms use, so a reader gets one email stream, not two. The handler
+          // skips the summary with one log line when this is unset.
+          ALERT_TOPIC_ARN: GROUP_SYNC_ALERT_TOPIC_ARN,
         },
       },
       tags: TAGS,
@@ -355,7 +379,7 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
   const alertTopic = new aws.sns.Topic(
     "groupSyncAlerts",
     {
-      name: `${NAME}-alerts`,
+      name: GROUP_SYNC_ALERT_TOPIC_NAME,
       tags: TAGS,
     },
     { provider },
@@ -504,7 +528,7 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
       `groupSyncRemovals-${safeId}`,
       {
         name: `${NAME}-removals-${safeId}`,
-        alarmDescription: `The ${pair.id} pair removed more than ${pair.removalAlertThreshold} members in one run. A removal is not an error, which is why it has its own alarm.`,
+        alarmDescription: `The ${pair.id} pair removed more than ${pair.removalAlertThreshold} members in one run. This is expected when a member leaves the ${pair.sourceGroupEmail} Google Workspace group or an admin takes them out of it: the alarm fires so the change is visible, and the accompanying summary email names the members it removed. Check the Google Admin audit log if the removal is unexpected.`,
         namespace: GROUP_SYNC_METRIC_NAMESPACE,
         metricName: "Removed",
         dimensions: { PairId: pair.id },

@@ -9,6 +9,7 @@ import {
   CreateGroupMembershipCommand,
   CreateUserCommand,
   DeleteGroupMembershipCommand,
+  DescribeUserCommand,
   GetUserIdCommand,
   ListGroupMembershipsCommand,
   ResourceNotFoundException,
@@ -34,6 +35,13 @@ import {
 import { emailRef, memoryLogger } from "./group-sync/log";
 import { METRIC_NAMES, memoryMetrics, type Metrics } from "./group-sync/metrics";
 import {
+  formatRemovalSummary,
+  noopNotifier,
+  SUBJECT_LIMIT,
+  type Notification,
+  type Notifier,
+} from "./group-sync/notify";
+import {
   parseSyncConfig,
   runPair,
   runSync,
@@ -53,8 +61,15 @@ import {
   type DirectoryMemberPage,
   type DirectoryUserName,
 } from "./group-sync/source";
-import { handle, parseOverride } from "./group-sync/handler";
 import {
+  ALERT_TOPIC_ENV,
+  buildNotifier,
+  handle,
+  parseOverride,
+} from "./group-sync/handler";
+import {
+  GROUP_SYNC_ALERT_TOPIC_ARN,
+  GROUP_SYNC_ALERT_TOPIC_NAME,
   GROUP_SYNC_ROLE_NAME,
   GROUP_SYNC_PARAMETER_NAME,
   GROUP_SYNC_SECRET_NAME,
@@ -223,13 +238,14 @@ describe("the Lambda's execution role", () => {
     ]);
   });
 
-  it("assumes the one grant role, reads its own secret and config, writes its own metrics and logs", () => {
+  it("assumes the one grant role, reads its own secret and config, publishes one summary, writes its own metrics and logs", () => {
     const statements = [...groupSyncLambdaPolicy.Statement];
     const bySid = Object.fromEntries(statements.map((s) => [s.Sid, s]));
 
     assert.deepEqual(Object.keys(bySid).sort(), [
       "AssumeSyncGrant",
       "OwnLogs",
+      "PublishRemovalSummary",
       "PutSyncMetrics",
       "ReadConfig",
       "ReadGoogleSecret",
@@ -259,6 +275,22 @@ describe("the Lambda's execution role", () => {
       "logs:CreateLogStream",
       "logs:PutLogEvents",
     ]);
+  });
+
+  // The removal summary is the only `sns:Publish` the function holds, and it is
+  // the topic the alarms already publish to. Nothing else in SNS.
+  it("publishes the removal summary to its own alert topic and nothing else", () => {
+    const publish = groupSyncLambdaPolicy.Statement.find(
+      (statement) => statement.Sid === "PublishRemovalSummary",
+    );
+    assert.ok(publish);
+    assert.equal(publish.Action, "sns:Publish");
+    assert.equal(GROUP_SYNC_ALERT_TOPIC_NAME, "identity-group-sync-alerts");
+    assert.equal(
+      GROUP_SYNC_ALERT_TOPIC_ARN,
+      "arn:aws:sns:us-west-2:394495727159:identity-group-sync-alerts",
+    );
+    assert.equal(publish.Resource, GROUP_SYNC_ALERT_TOPIC_ARN);
   });
 
   it("holds no directory, secret-write, KMS or SSM-write permission of its own", () => {
@@ -354,6 +386,16 @@ const fakeIdentity = (options: {
   onCreateUser?: (email: string) => Promise<string>;
   onAddMembership?: (userId: string) => Promise<void>;
   onRemoveMembership?: (membershipId: string) => Promise<void>;
+  /** User id to address, for the removal summary. */
+  emails?: Record<string, string>;
+  /** Override the address read, for the failure path. */
+  onDescribeUserEmail?: (userId: string) => Promise<string | null>;
+  /**
+   * Removed user ids whose address was read, in order. Kept out of `calls` on
+   * purpose: `calls` is asserted whole by the ordering tests, and the name read
+   * happens after the writes that matter.
+   */
+  describes?: string[];
 }): IdentityDirectory => {
   const users = { ...(options.users ?? {}) };
   const memberships = [...(options.memberships ?? [])];
@@ -362,6 +404,13 @@ const fakeIdentity = (options: {
     async resolveUserId(email) {
       calls.push(`GetUserId:${email}`);
       return users[email] ?? null;
+    },
+    async describeUserEmail(userId) {
+      options.describes?.push(userId);
+      if (options.onDescribeUserEmail) {
+        return options.onDescribeUserEmail(userId);
+      }
+      return options.emails?.[userId] ?? null;
     },
     async createUser(email, name) {
       calls.push(`CreateUser:${email}`);
@@ -421,29 +470,56 @@ const metricValues = (
   return map;
 };
 
+/**
+ * A notifier that keeps what it was asked to send.
+ *
+ * The summary is the one place an address leaves the job, so the tests assert
+ * on the message content here and on the absence of addresses in every log
+ * line separately.
+ */
+const fakeNotifier = (options: { failWith?: Error } = {}): {
+  notifier: Notifier;
+  messages: Notification[];
+} => {
+  const messages: Notification[] = [];
+  return {
+    messages,
+    notifier: {
+      async publish(notification) {
+        if (options.failWith) throw options.failWith;
+        messages.push(notification);
+      },
+    },
+  };
+};
+
 const runWith = async (options: {
   syncPair: SyncPair;
   directory: DirectoryClient;
   identity: IdentityDirectory;
   overrideRemovalCap?: boolean;
+  notify?: Notifier;
 }): Promise<{
   outcome: PairOutcome;
   metrics: ReturnType<typeof memoryMetrics>;
   log: ReturnType<typeof memoryLogger>;
+  notifications: Notification[];
 }> => {
   const metrics = memoryMetrics();
   const log = memoryLogger();
+  const sink = fakeNotifier();
   const outcome = await runPair(options.syncPair, {
     directory: options.directory,
     identity: options.identity,
     metrics: metrics.metrics,
+    notify: options.notify ?? sink.notifier,
     log: log.log,
     now: () => 0,
     ...(options.overrideRemovalCap
       ? { overrideRemovalCap: options.overrideRemovalCap }
       : {}),
   });
-  return { outcome, metrics, log };
+  return { outcome, metrics, log, notifications: sink.messages };
 };
 
 // ---------------------------------------------------------------------------
@@ -526,6 +602,7 @@ describe("reserved target", () => {
       }),
       identityFor: () => fakeIdentity({ users: {}, memberships: [], calls }),
       metrics: metrics.metrics,
+      notify: noopNotifier,
       log: log.log,
       now: () => 0,
     });
@@ -634,6 +711,7 @@ describe("removal cap", () => {
       directory,
       identityFor: () => identity,
       metrics: metrics.metrics,
+      notify: noopNotifier,
       log: log.log,
       now: () => 0,
       override: { pairId: "test-pair", overrideRemovalCap: true },
@@ -871,6 +949,293 @@ describe("apply", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Step 9: the removal summary that names who left. The alarm says how many;
+// this is the only signal that says who, and the only place an address leaves
+// the job.
+// ---------------------------------------------------------------------------
+
+describe("the removal summary", () => {
+  const removedMemberships = [
+    { userId: "u-alice", membershipId: "m-alice" },
+    { userId: "u-bob", membershipId: "m-bob" },
+  ];
+  const addresses = {
+    "u-alice": "alice@goodparty.org",
+    "u-bob": "bob@goodparty.org",
+  };
+
+  /**
+   * The removal cap is a different guard from the alert threshold, and it is
+   * deliberately wide here: this block is about the threshold, so a two-member
+   * target must not trip the cap on its 10% fraction.
+   */
+  const summaryPair = (
+    overrides: Partial<SyncPair> = {},
+  ): SyncPair =>
+    pair({ removalCap: { maxCount: 100, maxFraction: 1 }, ...overrides });
+
+  /** No pair here reads Google, so one empty page is the whole source. */
+  const emptySource = (): DirectoryClient =>
+    fakeDirectory({ pages: [{ members: [] }] });
+
+  it("publishes nothing below the pair's threshold", async () => {
+    const calls: string[] = [];
+    const describes: string[] = [];
+    const { outcome, notifications } = await runWith({
+      // Two removals, threshold 2: the alarm stays quiet and so does the
+      // summary. `Removed > threshold` is strict, the same comparison the
+      // CloudWatch alarm uses.
+      syncPair: summaryPair({ removalAlertThreshold: 2 }),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: removedMemberships,
+        calls,
+        describes,
+        emails: addresses,
+      }),
+    });
+
+    assert.equal(outcome.aborted, null);
+    assert.equal(outcome.counts.removed, 2);
+    assert.deepEqual(notifications, []);
+    // Not even the lookup runs: the summary is not built to be thrown away.
+    assert.deepEqual(describes, []);
+  });
+
+  it("publishes one summary naming every removed address at the threshold", async () => {
+    const calls: string[] = [];
+    const describes: string[] = [];
+    const { outcome, notifications, log } = await runWith({
+      syncPair: summaryPair({ removalAlertThreshold: 1 }),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: removedMemberships,
+        calls,
+        describes,
+        emails: addresses,
+      }),
+    });
+
+    assert.equal(outcome.aborted, null);
+    assert.equal(notifications.length, 1);
+    const [notification] = notifications;
+    assert.equal(
+      notification.subject,
+      "[IdentityGroupSync] test-pair removed 2 members",
+    );
+    // One message, both addresses, one per line.
+    assert.match(notification.body, /^\s+alice@goodparty\.org$/m);
+    assert.match(notification.body, /^\s+bob@goodparty\.org$/m);
+    assert.match(notification.body, /Source group: engineering@goodparty\.org/);
+    assert.match(notification.body, new RegExp(ENGINEERS_GROUP_ID));
+    assert.match(notification.body, /Run \(UTC\): 1970-01-01T00:00:00\.000Z/);
+    assert.deepEqual(describes, ["u-alice", "u-bob"]);
+
+    // The rule the summary must not break: the addresses are in the email and
+    // nowhere in CloudWatch.
+    const logged = JSON.stringify(log.events);
+    assert.ok(!logged.includes("alice@goodparty.org"), logged);
+    assert.ok(!logged.includes("bob@goodparty.org"), logged);
+    const published = log.events.find(
+      (entry) => entry.event === "notify.published",
+    );
+    assert.equal(published?.fields.removedCount, 2);
+    assert.equal(published?.fields.unresolvedCount, 0);
+  });
+
+  it("falls back to the user id when the address lookup throws, and says so", async () => {
+    const calls: string[] = [];
+    const { notifications, log, outcome } = await runWith({
+      syncPair: summaryPair(),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: removedMemberships,
+        calls,
+        onDescribeUserEmail: async (userId) => {
+          if (userId === "u-bob") {
+            throw new SyncAbortError(
+              "identity-read-failed",
+              "DescribeUser failed: AccessDeniedException",
+            );
+          }
+          return addresses["u-alice"] ?? null;
+        },
+      }),
+    });
+
+    // A failed name read is not a failed run: the removal already happened.
+    assert.equal(outcome.aborted, null);
+    assert.equal(notifications.length, 1);
+    const body = notifications[0].body;
+    assert.match(body, /^\s+alice@goodparty\.org$/m);
+    assert.match(body, /^\s+u-bob$/m);
+    assert.match(body, /1 of these is an Identity Store user id, not an address/);
+
+    const skipped = log.events.find(
+      (entry) =>
+        entry.event === "member.skipped" &&
+        entry.fields.reason === "removal-name-lookup-failed",
+    );
+    assert.equal(skipped?.fields.userId, "u-bob");
+    assert.match(String(skipped?.fields.error), /AccessDeniedException/);
+    // Even the failure line carries no address.
+    assert.ok(!JSON.stringify(log.events).includes("alice@goodparty.org"));
+  });
+
+  it("treats a missing user as a fallback too, not as a failure", async () => {
+    // `ResourceNotFoundException` reads as `null`, which is what a member that
+    // was deleted between the removal and the summary looks like.
+    const calls: string[] = [];
+    const { notifications, outcome } = await runWith({
+      syncPair: summaryPair(),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: [{ userId: "u-gone", membershipId: "m-gone" }],
+        calls,
+        emails: {},
+      }),
+    });
+    assert.equal(outcome.aborted, null);
+    assert.equal(notifications.length, 1);
+    assert.match(notifications[0].body, /^\s+u-gone$/m);
+  });
+
+  it("publishes nothing on a dry-run, even with removals in the diff", async () => {
+    const calls: string[] = [];
+    const describes: string[] = [];
+    const { outcome, notifications } = await runWith({
+      syncPair: summaryPair({ mode: "dry-run" }),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: removedMemberships,
+        calls,
+        describes,
+        emails: addresses,
+      }),
+    });
+    assert.equal(outcome.counts.wouldRemove, 2);
+    assert.equal(outcome.counts.removed, 0);
+    assert.deepEqual(notifications, []);
+    assert.deepEqual(describes, []);
+  });
+
+  it("publishes nothing on an abort", async () => {
+    const calls: string[] = [];
+    const describes: string[] = [];
+    const memberships = Array.from({ length: 20 }, (_, index) => ({
+      userId: `u-${index}`,
+      membershipId: `m-${index}`,
+    }));
+    const { outcome, notifications } = await runWith({
+      // The narrow default cap, so 20 removals of 20 trip it. The abort is the
+      // point: no writes, no summary, only the `Aborted` and
+      // `RemovalCapTripped` alarms.
+      syncPair: pair(),
+      directory: emptySource(),
+      identity: fakeIdentity({ memberships, calls, describes }),
+    });
+
+    // The cap aborted the pair before a single removal, so there is nothing to
+    // report and the `Aborted` alarm is the signal.
+    assert.equal(outcome.aborted?.reason, "removal-cap");
+    assert.equal(outcome.counts.removed, 0);
+    assert.deepEqual(notifications, []);
+    assert.deepEqual(describes, []);
+  });
+
+  it("still reports the removals when a later write fails", async () => {
+    // The removals happen last, and a failure among them aborts the pair. The
+    // removals that did land are worth naming regardless.
+    const calls: string[] = [];
+    const { outcome, notifications } = await runWith({
+      syncPair: summaryPair(),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: [
+          { userId: "u-alice", membershipId: "m-alice" },
+          { userId: "u-bob", membershipId: "m-bob" },
+        ],
+        calls,
+        emails: addresses,
+        onRemoveMembership: async (membershipId) => {
+          if (membershipId === "m-bob") throw new Error("AccessDenied");
+        },
+      }),
+    });
+
+    assert.equal(outcome.aborted?.reason, "apply-failed");
+    assert.equal(outcome.counts.removed, 1);
+    assert.equal(notifications.length, 1);
+    assert.equal(
+      notifications[0].subject,
+      "[IdentityGroupSync] test-pair removed 1 member",
+    );
+    assert.match(notifications[0].body, /^\s+alice@goodparty\.org$/m);
+    assert.ok(!notifications[0].body.includes("bob@goodparty.org"));
+  });
+
+  it("does not fail the run when the publish itself fails", async () => {
+    const calls: string[] = [];
+    const sink = fakeNotifier({ failWith: new Error("SNS unavailable") });
+    const { outcome, log } = await runWith({
+      syncPair: summaryPair(),
+      directory: emptySource(),
+      identity: fakeIdentity({
+        memberships: [{ userId: "u-alice", membershipId: "m-alice" }],
+        calls,
+        emails: addresses,
+      }),
+      notify: sink.notifier,
+    });
+
+    assert.equal(outcome.aborted, null);
+    assert.equal(outcome.counts.removed, 1);
+    const failed = log.events.find((entry) => entry.event === "notify.failed");
+    assert.match(String(failed?.fields.error), /SNS unavailable/);
+    assert.equal(
+      log.events.find((entry) => entry.event === "notify.published"),
+      undefined,
+    );
+  });
+
+  it("reads as an expected event, with the counts and the audit-log pointer", () => {
+    const { subject, body } = formatRemovalSummary({
+      pairId: "engineers-google",
+      sourceGroupEmail: "engineering@goodparty.org",
+      targetGroupId: ENGINEERS_GROUP_ID,
+      removedAt: new Date("2026-12-02T22:28:00.000Z"),
+      removed: [{ value: "alice@goodparty.org", resolved: true }],
+      counts: { added: 1, skipped: 2, failed: 0 },
+    });
+
+    assert.equal(
+      subject,
+      "[IdentityGroupSync] engineers-google removed 1 member",
+    );
+    assert.match(body, /Run \(UTC\): 2026-12-02T22:28:00\.000Z/);
+    assert.match(body, /Added: 1 {2}Skipped: 2 {2}Failed: 0/);
+    assert.match(body, /This is expected when a member leaves/);
+    assert.match(body, /Google Admin console/);
+    assert.match(body, /engineering@goodparty\.org/);
+    // A real address needs no explanation, so the fallback note is absent.
+    assert.ok(!body.includes("not an address"));
+  });
+
+  it("keeps the subject inside SNS's 100-character limit", () => {
+    const { subject } = formatRemovalSummary({
+      pairId: "x".repeat(200),
+      sourceGroupEmail: "engineering@goodparty.org",
+      targetGroupId: ENGINEERS_GROUP_ID,
+      removedAt: new Date(0),
+      removed: [{ value: "alice@goodparty.org", resolved: true }],
+      counts: { added: 0, skipped: 0, failed: 0 },
+    });
+    // SNS rejects a longer subject, which would drop the whole message.
+    assert.equal(subject.length, SUBJECT_LIMIT);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Step 1: config validation, and one bad pair not taking down the others.
 // ---------------------------------------------------------------------------
 
@@ -936,6 +1301,7 @@ describe("config", () => {
       identityFor: () =>
         fakeIdentity({ users: {}, memberships: [], calls }),
       metrics: metrics.metrics,
+      notify: noopNotifier,
       log: log.log,
       now: () => 0,
     });
@@ -957,6 +1323,7 @@ const handlerDeps = (options: {
   calls?: string[];
   identity?: IdentityDirectory;
   metrics?: Metrics;
+  notify?: Notifier;
   pages?: DirectoryMemberPage[];
 }) => {
   const calls = options.calls ?? [];
@@ -980,6 +1347,7 @@ const handlerDeps = (options: {
       buildIdentity: async () =>
         options.identity ?? fakeIdentity({ users: {}, memberships: [], calls }),
       metrics,
+      notify: options.notify ?? noopNotifier,
       log: log.log,
       now: () => 0,
     },
@@ -987,6 +1355,20 @@ const handlerDeps = (options: {
 };
 
 describe("the invocation", () => {
+  it("skips the removal summary with one log line when no alert topic is set", async () => {
+    // A local invocation has no topic. The sync still runs; only the summary is
+    // lost, and it says so once rather than per pair.
+    assert.equal(ALERT_TOPIC_ENV, "ALERT_TOPIC_ARN");
+    const log = memoryLogger();
+    const notify = buildNotifier({ topicArn: "", log: log.log });
+    assert.equal(
+      log.events.filter((entry) => entry.event === "notify.disabled").length,
+      1,
+    );
+    // Publishing is a no-op rather than a throw, so `run.ts` needs no branch.
+    await notify.publish({ subject: "s", body: "b" });
+  });
+
   it("refuses an unrecognised action rather than treating it as a run", async () => {
     const calls: string[] = [];
     const { deps, log } = handlerDeps({ calls });
@@ -1072,6 +1454,7 @@ describe("the invocation", () => {
       directory: fakeDirectory({ pages: [{ members: [] }], calls }),
       identityFor: () => fakeIdentity({ users: {}, memberships: [], calls }),
       metrics: metrics.metrics,
+      notify: noopNotifier,
       log: log.log,
       now: () => 0,
       override: { pairId: "not-a-pair", overrideRemovalCap: true },
@@ -1236,6 +1619,70 @@ describe("identity adapter", () => {
     // Neither throws: both mean the desired state already holds.
     await directory.addMembership("u-alice");
     await directory.removeMembership("m-alice");
+  });
+
+  // The removal summary names a member by their `UserName`, which is the email for
+  // every user this job creates, and treats a missing user as an unnameable one.
+  it("reads UserName for a removed member and returns null when the user is gone", async () => {
+    const seen: string[] = [];
+    const directory = createIdentityDirectory({
+      groupId: ENGINEERS_GROUP_ID,
+      client: sdkClient(async (command) => {
+        assert.ok(command instanceof DescribeUserCommand);
+        seen.push(command.input.UserId ?? "");
+        if (command.input.UserId === "u-gone") {
+          throw new ResourceNotFoundException({ message: "", $metadata: {} });
+        }
+        return { UserName: "alice@goodparty.org" };
+      }),
+    });
+    assert.equal(
+      await directory.describeUserEmail("u-alice"),
+      "alice@goodparty.org",
+    );
+    // The summary renders the id rather than failing the notification.
+    assert.equal(await directory.describeUserEmail("u-gone"), null);
+    assert.deepEqual(seen, ["u-alice", "u-gone"]);
+  });
+
+  it("wraps any other DescribeUser failure as a read abort", async () => {
+    const directory = createIdentityDirectory({
+      groupId: ENGINEERS_GROUP_ID,
+      client: sdkClient(async () => {
+        throw new Error("AccessDeniedException: not authorized");
+      }),
+    });
+    await assert.rejects(
+      directory.describeUserEmail("u-alice"),
+      (err: unknown) =>
+        err instanceof SyncAbortError &&
+        err.reason === "identity-read-failed" &&
+        /DescribeUser failed/.test(err.message),
+    );
+  });
+
+  it("retries a throttled DescribeUser like every other call", async () => {
+    let attempts = 0;
+    const directory = createIdentityDirectory({
+      groupId: ENGINEERS_GROUP_ID,
+      client: sdkClient(async (command) => {
+        assert.ok(command instanceof DescribeUserCommand);
+        attempts += 1;
+        if (attempts === 1) {
+          throw Object.assign(new Error("slow down"), {
+            name: "ThrottlingException",
+          });
+        }
+        return { UserName: "alice@goodparty.org" };
+      }),
+      // No real waiting in a test.
+      sleep: async () => {},
+    });
+    assert.equal(
+      await directory.describeUserEmail("u-alice"),
+      "alice@goodparty.org",
+    );
+    assert.equal(attempts, 2);
   });
 
   it("lists every membership page before the diff sees the target", async () => {

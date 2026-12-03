@@ -109,6 +109,7 @@ import {
 } from "./group-sync/identity";
 import { memoryLogger } from "./group-sync/log";
 import { memoryMetrics } from "./group-sync/metrics";
+import { noopNotifier } from "./group-sync/notify";
 import { runSync } from "./group-sync/run";
 import {
   fetchSourceMembers,
@@ -385,6 +386,7 @@ describe(
         directory,
         identityFor: () => identity,
         metrics,
+        notify: noopNotifier,
         log,
         now: () => Date.now(),
       });
@@ -458,6 +460,7 @@ describe(
           throw new Error("the reserved-target guard must run before this");
         },
         metrics,
+        notify: noopNotifier,
         log,
         now: () => Date.now(),
       });

@@ -50,7 +50,11 @@ export type SyncPair = {
    * target. A member outside the list is logged and skipped.
    */
   allowlist: string[];
-  /** Page on more than this many removals in one run; 0 pages on any. */
+  /**
+   * Page on more than this many removals in one run; 0 pages on any. The same
+   * comparison decides whether the run publishes the removal summary that names
+   * the members, so the email and the alarm never disagree.
+   */
   removalAlertThreshold: number;
 };
 

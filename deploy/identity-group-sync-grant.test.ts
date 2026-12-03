@@ -67,6 +67,7 @@ describe("identityGroupSyncGrantPolicy", () => {
     "identitystore:CreateGroupMembership",
     "identitystore:CreateUser",
     "identitystore:DeleteGroupMembership",
+    "identitystore:DescribeUser",
     "identitystore:GetUserId",
     "identitystore:ListGroupMemberships",
   ];
@@ -74,7 +75,10 @@ describe("identityGroupSyncGrantPolicy", () => {
   const allActions = statements.flatMap((s) => asList(s.Action));
   const allResources = statements.flatMap((s) => asList(s.Resource));
 
-  it("allows exactly the five directory actions", () => {
+  // Six actions: the five the mirror needs on user ids, plus the one read that
+  // names a removed member in the summary email (`DescribeRemovedUser`). A
+  // seventh is a change to the job, not to this test.
+  it("allows exactly the six directory actions", () => {
     assert.deepEqual([...allActions].sort(), [...ALLOWED].sort());
   });
 
@@ -86,15 +90,17 @@ describe("identityGroupSyncGrantPolicy", () => {
     }
   });
 
-  // Every action and prefix the plan names as deliberately absent. The `sso`
-  // family matters most: `adminReservedActions` records that `sso-directory`
-  // carries its own `AddMemberToGroup`, a second path to the same directory
-  // mutation.
+  // Every action and prefix the plan names as deliberately absent. `DescribeUser`
+  // used to be in this list: it is now granted on its own statement, read-only,
+  // for the removal summary that names who left ("IAM" in the doc records the
+  // amendment). Everything below is still a widening of this job's authority.
+  // The `sso` family matters most: `adminReservedActions` records that
+  // `sso-directory` carries its own `AddMemberToGroup`, a second path to the
+  // same directory mutation.
   it("grants none of the deliberately absent actions", () => {
     for (const forbidden of [
       "identitystore:DeleteUser",
       "identitystore:UpdateUser",
-      "identitystore:DescribeUser",
       "identitystore:ListUsers",
       "identitystore:CreateGroup",
       "identitystore:DeleteGroup",
@@ -161,6 +167,23 @@ describe("identityGroupSyncGrantPolicy", () => {
       IDENTITY_STORE_ARN,
       MEMBERSHIP_ARN,
     ].sort());
+    // The removal summary reads `UserName` for a user id it has just removed,
+    // so it names the same two resources `GetUserId` does and no group.
+    assert.deepEqual(bySid.DescribeRemovedUser, [
+      IDENTITY_STORE_ARN,
+      USER_ARN,
+    ].sort());
+  });
+
+  // The amendment is narrow on purpose: a read, on the user resources, on the
+  // alert path. Naming a group here would be inert at best and a wide read at
+  // worst, and `Resource: ["*"]` would make the one exception the whole
+  // directory's metadata.
+  it("scopes the removal-name read to the identity store and user wildcard", () => {
+    const describe = statements.find((s) => s.Sid === "DescribeRemovedUser");
+    assert.ok(describe, "DescribeRemovedUser is missing");
+    assert.equal(describe.Effect, "Allow");
+    assert.deepEqual(asList(describe.Action), ["identitystore:DescribeUser"]);
   });
 
   // The group resource is the point of "Adding a pair": only the three

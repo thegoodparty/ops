@@ -2,8 +2,9 @@
  * The group-sync Lambda's entrypoint, step 3 of `docs/google-group-sync.md`.
  *
  * The thin shell around `run.ts`: it reads the SSM config and the Google
- * service-account secret, assumes `identity-group-sync-grant`, and hands the
- * injected pieces to the algorithm. Everything with a decision in it lives in
+ * service-account secret, assumes `identity-group-sync-grant`, builds the
+ * notifier for the removal summary, and hands the injected pieces to the
+ * algorithm. Everything with a decision in it lives in
  * `run.ts`, `./guards` and `./identity` so the tests never need AWS.
  *
  * The invocation shapes:
@@ -23,6 +24,11 @@
  *   PARAMETER_NAME             `/identity-group-sync/pairs`
  *   SECRET_ARN                 the service-account secret
  *   GOOGLE_IMPERSONATION_EMAIL the dedicated impersonation admin (`sub`)
+ *   ALERT_TOPIC_ARN            the SNS topic the removal summary is published to
+ *
+ * `ALERT_TOPIC_ARN` is optional on purpose: with it unset (a local invocation)
+ * the run still syncs and only the summary is lost, which is one log line
+ * rather than an abort.
  *
  * Until the engineer finishes the manual Google setup, the secret has no value
  * and every run aborts here with `source-read-failed`, applying nothing. That
@@ -34,6 +40,7 @@ import {
   GetSecretValueCommand,
   SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
+import { SNSClient } from "@aws-sdk/client-sns";
 
 import type { SyncPair } from "./config";
 import { isSyncAbortError, SyncAbortError } from "./errors";
@@ -45,6 +52,11 @@ import {
 } from "./identity";
 import { audit, type Logger } from "./log";
 import { CloudWatchMetrics, METRIC_NAMES, type Metrics } from "./metrics";
+import {
+  createSnsNotifier,
+  noopNotifier,
+  type Notifier,
+} from "./notify";
 import {
   parseSyncConfig,
   runSync,
@@ -63,6 +75,13 @@ export const DEFAULT_PARAMETER_NAME = "/identity-group-sync/pairs";
  */
 export const SESSION_NAME_ENV = "GRANT_SESSION_NAME";
 
+/**
+ * The SNS topic the alarms already publish to. Set by `group-sync-lambda.ts`
+ * from the topic it creates; unset in a local run, where the removal summary is
+ * skipped with one log line.
+ */
+export const ALERT_TOPIC_ENV = "ALERT_TOPIC_ARN";
+
 export type HandlerDeps = {
   /** The raw SSM value. Throws when SSM cannot be read: that aborts the run. */
   readParameter: () => Promise<string>;
@@ -70,6 +89,7 @@ export type HandlerDeps = {
   buildDirectory: () => Promise<DirectoryClient>;
   buildIdentity: (pair: SyncPair) => Promise<IdentityDirectory>;
   metrics: Metrics;
+  notify: Notifier;
   log: Logger;
   now: () => number;
 };
@@ -117,6 +137,29 @@ export const parseOverride = (event: unknown): Override | undefined => {
 const once = <T>(fn: () => Promise<T>): (() => Promise<T>) => {
   let promise: Promise<T> | undefined;
   return () => (promise ??= fn());
+};
+
+/**
+ * The notifier for this invocation, from the environment Pulumi sets.
+ *
+ * An unset `ALERT_TOPIC_ARN` is not an error: a local invocation has no topic,
+ * and the sync is worth running without the summary. It says so once, here,
+ * rather than in every pair.
+ */
+export const buildNotifier = (options: {
+  topicArn: string;
+  log: Logger;
+}): Notifier => {
+  if (!options.topicArn) {
+    options.log("notify.disabled", {
+      reason: `${ALERT_TOPIC_ENV} is not set`,
+    });
+    return noopNotifier;
+  }
+  return createSnsNotifier({
+    client: new SNSClient({}),
+    topicArn: options.topicArn,
+  });
 };
 
 const errorDetail = (err: unknown): string =>
@@ -187,6 +230,8 @@ export const handle = async (
       removeMembership: async (membershipId) =>
         (await get()).removeMembership(membershipId),
       listMemberships: async () => (await get()).listMemberships(),
+      describeUserEmail: async (userId) =>
+        (await get()).describeUserEmail(userId),
     };
   };
 
@@ -196,6 +241,7 @@ export const handle = async (
       directory,
       identityFor,
       metrics: deps.metrics,
+      notify: deps.notify,
       log: deps.log,
       now: deps.now,
       ...(override ? { override } : {}),
@@ -216,6 +262,15 @@ export const handler = async (event: unknown): Promise<PairOutcome[]> => {
   const secretArn = process.env.SECRET_ARN ?? "";
   const impersonationEmail = process.env.GOOGLE_IMPERSONATION_EMAIL ?? "";
   const sessionName = process.env[SESSION_NAME_ENV] ?? "identity-group-sync";
+  const auditLog = audit as Logger;
+
+  // One line, not an abort: a run without the topic still syncs, and only the
+  // removal summary is lost. The alarms are unaffected, because they publish
+  // through CloudWatch's own topic permission rather than this function's.
+  const notify = buildNotifier({
+    topicArn: process.env[ALERT_TOPIC_ENV] ?? "",
+    log: auditLog,
+  });
 
   const ssm = new SSMClient({});
   const secrets = new SecretsManagerClient({});
@@ -277,7 +332,8 @@ export const handler = async (event: unknown): Promise<PairOutcome[]> => {
       });
     },
     metrics: new CloudWatchMetrics(),
-    log: audit as Logger,
+    notify,
+    log: auditLog,
     now: () => Date.now(),
   });
 };

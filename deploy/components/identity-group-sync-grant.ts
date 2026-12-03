@@ -77,22 +77,31 @@ export const identityGroupSyncGrantTrust = {
   ],
 };
 
-// Five actions, one per statement so each statement's `Resource` list names
+// Six actions, one per statement so each statement's `Resource` list names
 // only the resource types that action supports. `ResolveUser` and
 // `CreateMissingUser` cannot name the group; `AddMembership` cannot name the
 // membership wildcard.
 //
+// `DescribeRemovedUser` was added later than the rest, and it is the one action
+// here that the mirror itself does not need. The diff is computed on user ids,
+// so nothing in the sync path reads user metadata; but the removal summary that
+// tells a human *who* left (`deploy-infrastructure/group-sync/notify.ts`) can
+// only name them by reading `UserName` for the user id it just removed. That is
+// a read, on the alert path, after the apply. It is the documented exception to
+// the non-goal in "IAM" of `docs/google-group-sync.md`, and the test asserts
+// both the grant and the absence of the actions that are still not granted.
+//
 // Deliberately absent, per "IAM" in `docs/google-group-sync.md`, and asserted
 // by `deploy/identity-group-sync-grant.test.ts`: `DeleteUser` (the executable
-// form of non-goal 1), `UpdateUser`, `DescribeUser` and `ListUsers` (no
-// described operation reads user metadata, and `ListUsers` would enumerate the
-// whole store); `CreateGroup`, `DeleteGroup`, `UpdateGroup` and `DescribeGroup`
-// (group existence is not this job's business, non-goal 7); every `sso:*`,
-// `sso-directory:*` and `sso-oauth:*` action (`sso-directory` carries its own
-// `AddMemberToGroup`, a second path to the same directory mutation, per
-// `adminReservedActions` in `deploy/components/identity-center/policies.ts`);
-// and `IsMemberInGroups` and `ListGroupMembershipsForMember` (sheriff's
-// requester gate and a per-member lookup this job does not make).
+// form of non-goal 1), `UpdateUser` and `ListUsers` (`ListUsers` would
+// enumerate the whole store); `CreateGroup`, `DeleteGroup`, `UpdateGroup` and
+// `DescribeGroup` (group existence is not this job's business, non-goal 7);
+// every `sso:*`, `sso-directory:*` and `sso-oauth:*` action (`sso-directory`
+// carries its own `AddMemberToGroup`, a second path to the same directory
+// mutation, per `adminReservedActions` in
+// `deploy/components/identity-center/policies.ts`); and `IsMemberInGroups` and
+// `ListGroupMembershipsForMember` (sheriff's requester gate and a per-member
+// lookup this job does not make).
 export const identityGroupSyncGrantPolicy: PolicyDocument = {
   Version: "2012-10-17",
   Statement: [
@@ -144,6 +153,15 @@ export const identityGroupSyncGrantPolicy: PolicyDocument = {
       // type, which is why the group ARN alone is not enough.
       Action: ["identitystore:ListGroupMemberships"],
       Resource: [...TARGET_GROUP_ARNS, IDENTITY_STORE_ARN, MEMBERSHIP_ARN],
+    },
+    {
+      Sid: "DescribeRemovedUser",
+      Effect: "Allow",
+      // DescribeUser supports the Identitystore and User resource types. Read
+      // only, and only on the alert path: the removal summary names the members
+      // the run removed (see the comment above the policy).
+      Action: ["identitystore:DescribeUser"],
+      Resource: [IDENTITY_STORE_ARN, USER_ARN],
     },
   ],
 };
