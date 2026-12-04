@@ -561,11 +561,12 @@ else. Four reasons:
 - The credential never becomes a provider input, so it cannot appear in the
   state's diff surface or in a preview.
 - A **local** preview reaches the same identity a different way:
-  `gcloud auth application-default login --impersonate-service-account=<sa>`
-  (or `gcloud config set auth/impersonate_service_account`), which needs the
-  operator to hold `serviceAccountTokenCreator` on the deploy account. Same
-  provider configuration, different credential path — and the operator's grant
-  is recorded in phase 0 rather than assumed (§6.3, §9 phase 0b).
+  `gcloud auth application-default login --impersonate-service-account=<sa>`,
+  which needs the operator to hold `serviceAccountTokenCreator` on the deploy
+  account. Same provider configuration, different credential path — and the
+  operator's grant is recorded in phase 0 rather than assumed (§6.3, §9 phase
+  0b). `gcloud config set auth/impersonate_service_account` is **not** an
+  alternative: it changes gcloud's own calls, not the ADC file Pulumi reads.
 
 `externalCredentials` is recorded above because it is the fallback if the
 action's environment is not visible to `pulumi` for any reason, and because it is
@@ -769,7 +770,31 @@ The compensating controls, whichever form 2a proves, are:
   executes PR-authored code and the workflow file comes from the PR, which is
   why `github-actions-pulumi-preview` is read-only and `docs/pr-previews.md`
   exists. A Google identity with write rights must not be reachable from a PR
-  ref. Preview, if wanted, is a second, read-only identity (§9 step 4).
+  ref.
+
+  **Preview, if it is ever built, needs its own workload identity pool**, not a
+  second provider in the deploy pool. The reason is a property of how the two
+  controls interact, and it is worth stating because the cheap version is
+  unsafe in a way that looks fine:
+
+  - every Google trust control on this pool lives in **two** places — the
+    provider's condition, and the `principalSet` on each service account's
+    `workloadIdentityUser` binding;
+  - the deploy binding is a pool-wide `principalSet` on
+    `attribute.repository/thegoodparty/ops` with **no condition of its own**, so
+    it admits *any* identity the pool issues;
+  - therefore a second provider in the same pool, admitting
+    `refs/pull/*/merge`, would let PR-authored code reach the write-capable
+    deploy account — because the deploy binding never looks at `ref` or
+    `job_workflow_ref`, only at the pool identity.
+
+  A separate pool makes the deploy binding unreachable from a PR by
+  construction, rather than by a condition someone could edit. Whatever
+  preview's shape, **the deploy provider's condition and the deploy binding are
+  never edited to admit a PR ref** — that is the rule this bullet exists to
+  record, and §9 step 4 says the same. It is also why preview is deferrable:
+  getting it wrong is a write-capable identity reachable from unreviewed code,
+  which is the one failure this plan must not have.
 - **No `*` and no `:*` wildcard** on the ref, for the same reason
   `deploy/ci-roles-trust.test.ts` pins exact subjects rather than inclusion.
 - **No long-lived key**, per decision 2.
@@ -919,11 +944,15 @@ block. Each change is load-bearing:
   **`gcpDeployServiceAccount` is not set by the script at all**: §6.2 explains
   why the provider must not impersonate, and the identity in CI comes from ADC.
   A local preview reaches the same identity with
-  `gcloud auth application-default login --impersonate-service-account`
-  (or `gcloud config set auth/impersonate_service_account`), which needs the
-  operator to hold `roles/iam.serviceAccountTokenCreator` on the deploy service
-  account. That grant is **the human's, not the stack's** and is recorded in
-  phase 0's runbook (§9 phase 0b).
+  `gcloud auth application-default login --impersonate-service-account=<sa>`,
+  which needs the operator to hold `roles/iam.serviceAccountTokenCreator` on the
+  deploy service account. **That is the only command that produces
+  impersonated ADC**: `gcloud config set auth/impersonate_service_account`
+  affects gcloud's own calls, not the credentials file Pulumi reads, so an
+  operator who uses it runs `pulumi preview` as themselves while believing they
+  are the deploy account.
+  That grant is **the human's, not the stack's**, and it is recorded in phase
+  0's runbook (§9 phase 0b).
 - **Preview mode**: `PULUMI_MODE=preview` → `stack select` without `--create`,
   two-pass `preview --json` + `preview --diff`, never `up`, exactly
   `docs/pr-previews.md` step 5.
@@ -1226,7 +1255,12 @@ earlier single block had.
     --location=global \
     --workload-identity-pool=<pool> \
     --issuer-uri=https://token.actions.githubusercontent.com \
-    --allowed-audiences=<audience> \
+    # No --allowed-audiences. Omitting it makes the provider accept the
+    # default audience, which is what `google-github-actions/auth` requests
+    # when its `audience:` input is unset. Setting a custom value here means
+    # setting the matching `audience:` in BOTH the deploy workflow and the
+    # probe, and a mismatch is a token-exchange failure the triage below would
+    # misread as the job_workflow_ref claim being absent.
     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.job_workflow_ref=assertion.job_workflow_ref" \
     --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.job_workflow_ref=='thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main'"
   ```
@@ -1247,7 +1281,8 @@ earlier single block had.
     `attribute.repository_owner`, which would admit every repository in the
     organization — and it is on the service account's own policy, not the
     project's. **This is the check that actually tests the binding**;
-  - `gcloud iam workload-identity-pools providers describe-oidc` shows, on the
+  - `gcloud iam workload-identity-pools providers describe github \
+    --location=global --workload-identity-pool=<pool>` shows, on the
     **provider**: `google.subject=assertion.sub` in the mapping (absent it,
     nothing would have been created), the other two mappings, and a condition
     carrying **both** `assertion.repository=='thegoodparty/ops'` and the
@@ -1276,7 +1311,7 @@ on it is **0b**, which writes the condition it selects, and then step 2.
     --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.environment=='gcp-deploy'"
   ```
 
-  Then re-read it with `describe-oidc` and confirm the string byte for byte
+  Then re-read it with `describe` and confirm the string byte for byte
   before going on. If 2a proved the `job_workflow_ref` form, this bullet is a
   no-op **only in the sense that 2a row 4 has already restored that condition**
   — read it back rather than assuming, because the provider has been rewritten
@@ -1304,9 +1339,10 @@ on it is **0b**, which writes the condition it selects, and then step 2.
     is the same repository-scoped `principalSet` as 0a's. There is no condition
     to read here; the previous draft's "the condition is the one 2a selected"
     was wrong, and this is the correction;
-  - **the condition**: `gcloud iam workload-identity-pools providers
-    describe-oidc` shows whichever condition 0a wrote or 0b updated, and it
-    carries `assertion.repository=='thegoodparty/ops'` in every form.
+  - **the condition**: `gcloud iam workload-identity-pools providers describe
+    github --location=global --workload-identity-pool=<pool>` shows whichever
+    condition 0a wrote or 0b updated, and it carries
+    `assertion.repository=='thegoodparty/ops'` in every form.
   Then `gcloud auth print-access-token --impersonate-service-account=<deploy-sa>`
   succeeds **as the operator** (it proves the operator's grant, not the
   binding — the binding is the check above), and the probe account is gone from
@@ -1466,8 +1502,8 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    | 1 | 0a | provider | create with the `job_workflow_ref` condition and all three mappings | succeeds |
    | 2 | 2a run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml` | probe **succeeds** |
    | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed | probe **fails** |
-   | 4 | 2a end | provider | `update-oidc` to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value — **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe-oidc` |
-   | 5 | 0b | provider | re-read with `describe-oidc`; only if row 4 chose the fallback, `update-oidc` to the `environment` form | verify byte for byte |
+   | 4 | 2a end | provider | `update-oidc` to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value — **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe` |
+   | 5 | 0b | provider | re-read with `describe`; only if row 4 chose the fallback, `update-oidc` to the `environment` form | verify byte for byte |
    | 6 | 0b | deploy SA | grant `roles/iam.workloadIdentityUser` to the repository-scoped `principalSet`; **no condition on this object** | read back the policy |
 
    **Row 4 restores the deploy value, not run 1's probe value**, and the earlier
@@ -1477,7 +1513,7 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    0a originally wrote — because that is the file step 2 runs. Leaving the
    probe's value live means step 2 fails with an error that reads as "the pin
    does not work", which is the opposite of what happened. Record the restored
-   value with `describe-oidc` in the step 2a PR body alongside the two dispatch
+   value with `describe` in the step 2a PR body alongside the two dispatch
    logs.
 
    **Rollback**: revert the probe's PR and delete 0a's probe account (0b does
@@ -1507,10 +1543,28 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    `pulumiBackendReadStatements([...])`** at `ci-roles/policies.ts:1093`. That
    grant must be merged **and applied** before the matrix entry lands, or every
    preview dies at `pulumi login` with S3 `AccessDenied` — `foundry-backup-provider.md`
-   §7.1 item 9 records the same trap for Azure. The read-only identity is
-   `roles/viewer` on the project plus a preview service account; the
-   `pull_request` subject is only acceptable for it because it holds no write
-   role (`docs/pr-previews.md`, "The threat model that shapes the role").
+   §7.1 item 9 records the same trap for Azure.
+
+   **The Google half is a separate pool, not a second provider in the deploy
+   pool** (§5.3 explains why the cheap version is unsafe). Concretely:
+
+   - a second workload identity pool and OIDC provider, whose condition admits
+     `assertion.event_name=='pull_request'` (the deploy provider refuses PR refs
+     by construction, and must keep doing so);
+   - a preview service account holding `roles/viewer` on the project and nothing
+     else, with its `workloadIdentityUser` binding on the **preview** pool's
+     principalSet only. The deploy account's binding is untouched — it names the
+     deploy pool, so a PR token cannot reach it even if someone edits the
+     preview condition;
+   - a second `google-github-actions/auth` step in `pulumi-preview.yml`, named
+     for that pool, and `pulumi-preview.yml` gains `pull_request` OIDC
+     permission (`id-token: write`, which it already has).
+
+   The `pull_request` subject is only acceptable for this identity because it
+   holds no write role (`docs/pr-previews.md`, "The threat model that shapes the
+   role"). **No step in this plan ever widens the deploy provider's condition or
+   the deploy binding to admit a PR ref** — if a later change looks like it
+   needs to, the answer is a third pool, not a wider condition.
 
 ## 10. What the engineer must supply
 
