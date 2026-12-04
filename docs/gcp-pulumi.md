@@ -1338,7 +1338,7 @@ applies the role. Nothing sequences two workflows that fire on the same merge,
 so:
 
 1. **PR 1, `deploy/` only**: the role, its policy, `opsWorkflowTrust`
-   registration, and `deploy/gcp-ci-roles.test.ts`. Merged and applied by
+   registration, and `deploy/ci-roles-gcp.test.ts`. Merged and applied by
    `deploy.yml` while nothing can assume it — the convention
    `githubActionsWorkbenchDeployTrust`'s comment records (`policies.ts:509-515`:
    "Pinned ahead of the workflow existing, deliberately … the correct state for a
@@ -1519,7 +1519,7 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
 1. **The scoped AWS role, and nothing that uses it.**
    `opsWorkflowTrust("deploy-gcp.yml", { environmentSubjects:
    [opsEnvironmentSubject("gcp-deploy")] })` (§7.1), `pulumiBackendStatements("gcp")`,
-   `githubActionsGcpDeploy` registration, `deploy/gcp-ci-roles.test.ts` pinning
+   `githubActionsGcpDeploy` registration, `deploy/ci-roles-gcp.test.ts` pinning
    **both** subjects and the policy's exact statements — the shape of
    `deploy/ci-roles-azure.test.ts`, which is the closest existing test and
    already asserts the environment subject.
