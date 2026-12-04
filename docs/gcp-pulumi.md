@@ -619,11 +619,12 @@ settle**. Two facts in its favour, both checked rather than recalled:
 The plan therefore makes the condition the target rather than the fallback,
 because the alternative is knowingly weaker than the AWS side:
 
-> **Recommendation:** set the provider's attribute **mapping** to exactly
+> **Recommendation:** set the provider's attribute **mapping** to
 >
 > ```
 > google.subject=assertion.sub,
 > attribute.repository=assertion.repository,
+> attribute.ref=assertion.ref,
 > attribute.job_workflow_ref=assertion.job_workflow_ref
 > ```
 >
@@ -638,6 +639,18 @@ because the alternative is knowingly weaker than the AWS side:
 > If Google refuses the mapping or the condition, the fallback below is the
 > answer. If it accepts them, "Google has no `job_workflow_ref` equivalent" is
 > false and should not be repeated in a later plan.
+
+**Every claim the condition names is also mapped, and that is belt and
+braces rather than a guess.** Google's page on attribute conditions says
+"You must have an attribute mapping for all attribute condition fields", and
+its own GitHub example conditions on `assertion.repository_owner` and
+`assertion.ref` while recommending only `google.subject=assertion.sub` — so
+whether that requirement covers raw `assertion.*` references or only the
+`attribute.*` targets is genuinely ambiguous in the documentation. Mapping
+each claim the condition uses costs one line and cannot fail, while guessing
+that the narrower reading is right costs an `INVALID_ARGUMENT` at 0a and every
+step after it. Mappings are additive: an extra one is a derived attribute
+nobody reads, not a widening.
 
 **`google.subject=assertion.sub` is not optional.** Google requires
 `google.subject` whenever an attribute mapping is supplied at all — it is the
@@ -697,6 +710,14 @@ assertion.repository=='thegoodparty/ops'
   && assertion.ref=='refs/heads/main'
   && assertion.environment=='gcp-deploy'
 ```
+
+**The `attribute.environment` mapping goes in with it**, because the condition
+names `assertion.environment` and the mapping rule above applies to every
+claim a condition references. `update-oidc` replaces both fields wholesale, so
+the fallback command carries the full mapping as well as the new condition —
+an `update-oidc` that sets only `--attribute-condition` leaves the previous
+mapping intact, which is fine, but the command below passes both so the
+result is what the reader can see in one place.
 
 **Not** an OR of two subject strings, and the difference is not pedantry.
 `opsWorkflowTrust` ORs two `sub` values because AWS `StringEquals` compares
@@ -1268,7 +1289,7 @@ earlier single block had.
     # setting the matching `audience:` in BOTH the deploy workflow and the
     # probe, and a mismatch is a token-exchange failure the triage below would
     # misread as the job_workflow_ref claim being absent.
-    --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.job_workflow_ref=assertion.job_workflow_ref" \
+    --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
     --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.job_workflow_ref=='thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main'"
   ```
 
@@ -1291,7 +1312,9 @@ earlier single block had.
   - `gcloud iam workload-identity-pools providers describe github \
     --location=global --workload-identity-pool=<pool>` shows, on the
     **provider**: `google.subject=assertion.sub` in the mapping (absent it,
-    nothing would have been created), the other two mappings, and a condition
+    nothing would have been created), and a mapping for **every** claim the
+    condition names — `attribute.repository`, `attribute.ref`,
+    `attribute.job_workflow_ref` — and a condition
     carrying **both** `assertion.repository=='thegoodparty/ops'` and the
     `job_workflow_ref` clause. A condition without the repository clause is a
     failed 0a even if probe run 1 would pass, because probe run 2 and the
@@ -1305,8 +1328,6 @@ earlier single block had.
 optional. Its PR order is free — it does not depend on step 1 — and what waits
 on it is **0b**, which writes the condition it selects, and then step 2.
 
-
-
 **0b — the authority, after 2a has told us which condition to write.**
 
 - **First, if 2a selected the fallback, update the provider's condition** — a
@@ -1315,6 +1336,7 @@ on it is **0b**, which writes the condition it selects, and then step 2.
   ```sh
   gcloud iam workload-identity-pools providers update-oidc github \
     --location=global --workload-identity-pool=<pool> \
+    --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.environment=assertion.environment" \
     --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.environment=='gcp-deploy'"
   ```
 
