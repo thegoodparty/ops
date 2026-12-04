@@ -1463,8 +1463,12 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    `gcp.Provider` — and one export, the provider itself. It creates nothing in
    Google Cloud, which is the point; the provider resource is unavoidable and is
    what makes the second run, not the first, the no-op.
-   **Prerequisite**: step 2a has run, 0b has written the condition it selected,
-   and both repository variables above exist.
+   **Prerequisite**, all four, because the merge starts the run with nothing to
+   hold it back: **step 1 has merged and `deploy.yml` has applied
+   `github-actions-gcp-deploy`** (§8.2 gives the ordering and says why a missing
+   role is an S3 `AccessDenied` at `pulumi login` that reads like a code bug);
+   step 2a has run; 0b has written the condition it selected; and both
+   repository variables above exist.
    **Run 1 is the merge, not a dispatch**: step 2's PR changes `deploy-gcp/**`
    and `.github/workflows/deploy-gcp.yml`, both of which §8.1's `push` filter
    matches, so merging starts the workflow by itself. That run is the real first
@@ -1575,10 +1579,28 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
 
    Success-then-failure with exactly one variable changed is what proves the
    clause binds. If run 1 fails, the condition is not being evaluated as
-   intended and nothing downstream should proceed; if run 2 **succeeds**, the
+   intended and nothing downstream should proceed. If run 2 **succeeds**, the
    clause is inert, §5.2's preferred form is false, and the ref-plus-environment
    fallback (with its `assertion.repository` clause intact) is what 0b writes
    instead. Either way the two dispatch logs go in step 2's PR body.
+
+   **After every `update-oidc`, read the condition back before dispatching, and
+   do not trust a single run-2 success.** These are the two ways the probe can
+   produce false evidence, and both are cheap to close:
+
+   - **A stale condition.** `update-oidc` returns before the change is
+     necessarily serving, so run 2 dispatched immediately after row 3 may still
+     be evaluated against run 1's condition — and then it *succeeds* for a
+     reason that says nothing about the clause. Confirm with `describe` that the
+     string matches the edit **before** each dispatch, and give the change a
+     minute; a provider is unresponsive or serving the old document is exactly
+     what a surprising result should be blamed on first.
+   - **A single success.** If run 2 succeeds after that read-back, re-dispatch
+     once more. Only two successes against a condition that `describe` says is
+     the edited one mean the clause is inert. §5.2's conclusion and 0b's
+     condition both rest on this verdict, and it is the one result in this plan
+     that could silently downgrade the trust, so it gets two observations
+     rather than one.
 
    **The condition edits, in order, because every one of them is a live
    console mutation and 0b reads what they leave behind.** This is the sequence
@@ -1587,9 +1609,9 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
 
    | # | Step | Object | Edit | Expected |
    | --- | --- | --- | --- | --- |
-   | 1 | 0a | provider | create with the `job_workflow_ref` condition and all three mappings | succeeds |
-   | 2 | 2a run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml` | probe **succeeds** |
-   | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed (`gcp-trust-probX.yml`) | probe **fails** |
+   | 1 | 0a | provider | create with the `job_workflow_ref` condition and a mapping for every claim it names | succeeds |
+   | 2 | 2a run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml`, **then `describe`** | probe **succeeds** |
+   | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed (`gcp-trust-probX.yml`), **then `describe`** | probe **fails**; a success is re-dispatched once |
    | 4 | 2a end | provider | `update-oidc` to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value — **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe` |
    | 5 | 0b | provider | re-read with `describe`; only if row 4 chose the fallback, `update-oidc` to the `environment` form | verify byte for byte |
    | 6 | 0b | deploy SA | grant `roles/iam.workloadIdentityUser` to the repository-scoped `principalSet`; **no condition on this object** | read back the policy |
@@ -1785,9 +1807,9 @@ without an answer.
    **Does not block step 1** — the AWS role's trust registers both subjects
    either way (§7.1) — and **does not block step 2a**, which is what answers it.
    It blocks **0b** (which condition to write, and whether the environment policy
-   is needed at all) and therefore **steps 2 and 3**, since step 2's first
-   dispatch runs against whatever 0b wrote. The answer can legitimately be "run
-   2a and tell me what the probe did".
+   is needed at all) and therefore **steps 2 and 3**, since step 2's
+   merge-triggered first run exercises whatever 0b wrote. The answer can
+   legitimately be "run 2a and tell me what the probe did".
 3. **The names**: `deploy-gcp/`, `deploy-gcp.yml`, `github-actions-gcp-deploy`,
    `gcp-deploy`, `organization/gcp/main`, `name: gcp` in `Pulumi.yaml`. They are
    credential values, so renaming after step 2 is a rotation. §2.1 argues for
