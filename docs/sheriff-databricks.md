@@ -26,20 +26,28 @@ part that lives in this repo: what changed, the setup, and how to check it.
 
 ## Who can request and approve
 
-Every role uses the same two Identity Center groups for now:
+| Role | Request | Approve |
+|---|---|---|
+| `aws:admin` | `Engineers` | `Approvers` |
+| `databricks:pii_viewer`, `databricks:transformer`, `databricks:admin` | `Engineers` | `Data Engineers` |
 
-- **Request:** `Engineers`, mirrored from `engineering@goodparty.org`.
-- **Approve:** `Approvers`, mirrored from `eng-admin@goodparty.org`. The
-  approver cannot be the requester.
+All three are IAM Identity Center groups, checked live on every submit and
+every click. All three are mirrored from Google Workspace by the group-sync
+job: `engineering@`, `eng-admin@` and `data_engineers@`. To add or remove an
+approver for the Databricks roles, change `data_engineers@goodparty.org`. The
+approver can never be the requester.
 
 A Databricks request also needs a Databricks user whose user name is the
 requester's Slack email, because that is who the grant lands on.
 
 The Databricks groups (`data-engineers`, `dbt-users`) cannot be the gate:
 Databricks only shows group members to workspace or account admins, and
-`sheriff-databricks` is neither. Narrower gates per role, such as a data
-engineers group, would be new Identity Center groups named in `roles.ts` and
-in the `sheriff-grant` role's `IsMemberInGroups` policy.
+`sheriff-databricks` is neither.
+
+To change who approves a role, set its `approvers` in `roles.ts` to an
+Identity Center group, and name that group's ARN in the `MembershipGates`
+statement of `deploy/components/sheriff-grant.ts`. Without the second, the
+check is denied and every approval of that role is refused.
 
 ## What changed
 

@@ -31,6 +31,17 @@ import { IDENTITY_STORE_ID } from "../../utils/accounts";
 export const APPROVERS_GROUP_ID = "e841e310-0051-7062-2ea4-9905d12f345e";
 
 /**
+ * The `Data Engineers` Identity Store group id: the approvers for every
+ * Databricks role (`roles.ts`). Created by hand in the Identity Center console,
+ * like `Approvers`, and fed from `data_engineers@goodparty.org` by the
+ * `data-engineers-google` group-sync pair. Recorded here as a literal for the
+ * same reason as `Approvers`.
+ * `deploy/sheriff-grant.test.ts` reads this literal so the `sheriff-grant`
+ * role's `IsMemberInGroups` statement cannot drift from it.
+ */
+export const DATA_ENGINEERS_GROUP_ID = "88914300-a061-70e5-aa91-132b0baa47f5";
+
+/**
  * The `Admins` Identity Store group id, mirrored from
  * `deploy/components/identity-center.ts`. It is the group a grant adds the
  * requester to. A literal rather than an import because that file does not

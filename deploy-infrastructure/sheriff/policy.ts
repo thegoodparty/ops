@@ -185,16 +185,20 @@ export type ApproverFailure =
 export const approverErrorMessage = (
   failure: ApproverFailure,
   email?: string,
+  group: { name: string; howToJoin: string } = {
+    name: "Approvers",
+    howToJoin: "Ask an engineer to add you to eng-admin@goodparty.org.",
+  },
 ): string => {
   switch (failure) {
     case "identity-store-error":
-      return "AWS Identity Center could not confirm your Approvers group membership, so this decision was refused and no access was granted. Try again once Identity Store is reachable.";
+      return `AWS Identity Center could not confirm your ${group.name} group membership, so this decision was refused and no access was granted. Try again once Identity Store is reachable.`;
     case "no-slack-email":
-      return "Slack did not return an email address for your account, so your Approvers group membership could not be checked. This decision was refused and no access was granted.";
+      return `Slack did not return an email address for your account, so your ${group.name} group membership could not be checked. This decision was refused and no access was granted.`;
     case "no-identity-user":
-      return `No AWS Identity Center user matches ${email ?? "your Slack email"}. Your Approvers group membership could not be checked, so this decision was refused and no access was granted.`;
+      return `No AWS Identity Center user matches ${email ?? "your Slack email"}. Your ${group.name} group membership could not be checked, so this decision was refused and no access was granted.`;
     case "not-approver":
-      return `Your Identity Center account (${email ?? "your email"}) is not a member of the Approvers group, which is required to approve break-glass requests. Ask an engineer to add you to eng-admin@goodparty.org.`;
+      return `Your Identity Center account (${email ?? "your email"}) is not a member of the ${group.name} group, which is required to approve this request. ${group.howToJoin}`;
   }
 };
 

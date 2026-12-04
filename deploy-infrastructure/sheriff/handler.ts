@@ -896,9 +896,10 @@ export const handleBlockActions = async (
   let lookup: ApproverLookup | null = null;
   if (slackEmail) {
     try {
-      // Every role, Databricks included, is approved by `Approvers`.
+      // Each role names its approver group: `Approvers` for AWS admin,
+      // `Data Engineers` for the Databricks roles.
       const client = await d.assumeGrantRole();
-      lookup = await d.lookupApprover(client, slackEmail);
+      lookup = await d.lookupApprover(client, slackEmail, role.approvers.id);
     } catch (err) {
       // AssumeRole failed, so Identity Store was never consulted. `lookup`
       // stays null and the gate below refuses the decision.
@@ -909,7 +910,7 @@ export const handleBlockActions = async (
   const approver = evaluateApproverLookup({ slackEmail, lookup });
   if (!approver.ok) {
     await ephemeral(
-      approverErrorMessage(approver.failure, approver.email),
+      approverErrorMessage(approver.failure, approver.email, role.approvers),
     );
     return OK;
   }

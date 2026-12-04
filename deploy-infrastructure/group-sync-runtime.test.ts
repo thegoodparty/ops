@@ -147,14 +147,14 @@ describe("the configured sync pair", () => {
     });
   });
 
-  it("dry-runs the data_engineers@ Workspace group into Data Engineers first", () => {
-    // "Adding a pair" step 4: a new pair starts `dry-run`, and flipping it to
-    // `apply` is a separate reviewed change once its dry-run diff is checked.
+  it("applies the data_engineers@ Workspace group into Data Engineers after its reviewed dry run", () => {
+    // "Adding a pair" step 4: the pair shipped `dry-run`, its diff was
+    // checked, and this is the reviewed change that flips it to `apply`.
     assert.deepEqual(pairById("data-engineers-google"), {
       id: "data-engineers-google",
       sourceGroupEmail: "data_engineers@goodparty.org",
       targetGroupId: DATA_ENGINEERS_GROUP_ID,
-      mode: "dry-run",
+      mode: "apply",
       removalCap: { maxCount: 5, maxFraction: 0.1 },
       allowlist: ["@goodparty.org"],
       removalAlertThreshold: 0,
@@ -1497,10 +1497,9 @@ describe("the invocation", () => {
     });
     const outcomes = await handle({ action: "sync" }, deps);
 
-    // Every configured pair runs, in config order. The two `apply` pairs reach
-    // the write path; the `dry-run` pair computes the same diff and writes
-    // nothing. This test is what would fail if a mode in the config stopped
-    // matching the mode the handler acts on.
+    // Every configured pair runs, in config order, and all three are `apply`,
+    // so each one's diff reaches the write path. This test is what would fail
+    // if a mode in the config stopped matching the mode the handler acts on.
     assert.deepEqual(
       outcomes.map((outcome) => outcome.pairId),
       ["engineers-google", "approvers-google", "data-engineers-google"],
@@ -1508,14 +1507,13 @@ describe("the invocation", () => {
     for (const outcome of outcomes) {
       assert.equal(outcome.aborted, null);
       assert.equal(outcome.counts.wouldAdd, 1);
-      assert.equal(
-        outcome.counts.added,
-        outcome.pairId === "data-engineers-google" ? 0 : 1,
-      );
+      assert.equal(outcome.counts.added, 1);
     }
-    // One create and one membership per `apply` pair, the same fixture member
-    // in each pair's own target group, and nothing for the dry-run pair.
+    // One create and one membership per pair, the same fixture member in each
+    // pair's own target group.
     assert.deepEqual(writes(calls), [
+      "CreateUser:alice@goodparty.org",
+      "CreateGroupMembership:u-alice",
       "CreateUser:alice@goodparty.org",
       "CreateGroupMembership:u-alice",
       "CreateUser:alice@goodparty.org",
