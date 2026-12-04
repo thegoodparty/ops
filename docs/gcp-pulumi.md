@@ -458,7 +458,7 @@ Two structural facts worth knowing before that list is written:
 ### 3.4 Organization policy: the wall that decides the credential story
 
 Two constraints can take this plan's preferred credential path away, and both are
-checked **before** step 4 rather than after:
+checked in **phase 0a**, before any credential exists:
 
 - `constraints/iam.disableServiceAccountKeyCreation` (and the managed variant
   `constraints/iam.managed.disableServiceAccountKeyCreation`) — the wall
@@ -473,7 +473,7 @@ checked **before** step 4 rather than after:
   policy in force admits a `principalSet` from a pool, and a failure reads as a
   missing role rather than a policy refusal.
 
-Check both before step 4:
+Check all three in 0a:
 
 ```bash
 # --effective is load-bearing. Without it this reads only a policy set directly
@@ -981,9 +981,9 @@ Two guards, mirroring the AWS projects:
   is a **stack transform** on the provider that throws for any resource whose
   `project` input differs from `PROJECTS[stack]`. That is a real guard, it runs
   on every preview and apply, and it is a few lines in `index.ts`; it is
-  **not** in this plan's step 3 because step 3 has one resource and no
-  resources with their own `project`. Step 3 adds it, and its acceptance
-  checks it.
+  **not** in this plan's step 3 because step 3 has one resource and no resource
+  with its own `project` to refuse. **Step 4 adds it**, and its acceptance checks
+  it.
 
 `region` and `zone` are provider-level defaults for resources that take them.
 `defaultLabels` are the tag analogue (§4's table). Keys and values may contain
@@ -1060,7 +1060,7 @@ the same review.
 `deploy/` resolves a container image and `deploy-workbench/` runs preflight
 checks that need AWS reads because its task definition has secrets. `deploy-gcp/`
 has neither, and adding either "for symmetry" would be a gate that proves
-nothing. Its `deploy.sh` should be the shortest in the repository, and step 4's
+nothing. Its `deploy.sh` should be the shortest in the repository, and step 3's
 diff should look short.
 
 ## 7. The AWS side, and the two repository edits
@@ -1768,17 +1768,17 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 | # | Item | Blocks |
 | --- | --- | --- |
 | 1 | **Which project** (§12.1, §3.2): dedicated or existing, its id and number | **Phase 0**, and therefore step 3; the provider input and every binding's scope |
-| 2 | **The resource class** (§12.1a): what the stack is for | Step 3; the role in §3.3; the whole shape of the diff |
+| 2 | **The resource class** (§12.1a): what the stack is for | Step 4; the role in §3.3; the whole shape of the diff |
 | 3 | **The organization-policy answers** (§3.4), read with `--effective` against the project: both key-creation constraints and allowed policy member domains | Phase 0a's exit path — if federation is refused, this plan stops |
 | 4 | **The deploy service account**, the workload identity pool and provider, the `workloadIdentityUser` binding, the `gcp-deploy` environment with a `main`-only branch policy, and the operator's `serviceAccountTokenCreator` grant for local previews | **Phase 0** (§9 0a and 0b); step 3 only consumes it |
-| 5 | **`@pulumi/gcp` is human-owned**, so somebody on `@thegoodparty/gp-contrib` reviews the `package.json`/`tsconfig.json` change | Step 2 |
+| 5 | **`@pulumi/gcp` is human-owned**, so somebody on `@thegoodparty/gp-contrib` reviews the `package.json`/`tsconfig.json` change | Step 3 |
 | 6 | **The one-new-role ruling** (§12.6) | Step 1 |
 
 ### Tier 2 — needed before it is useful
 
 | # | Item | Blocks |
 | --- | --- | --- |
-| 7 | Labels convention confirmed (key names; lowercase, digits, `_` and `-` only) | Step 3 |
+| 7 | Labels convention confirmed (key names; lowercase, digits, `_` and `-` only) | Step 4 |
 | 8 | Billing budget and alerting for the project | Nothing in the plan; the `foundry-backup-provider.md` §11 cost argument without a subscription boundary |
 | 9 | The runbook for the console half (§9 phase 0, in its 0a/0b split) written and reviewed | Phase 0a, so that the setup is reproducible |
 
@@ -1876,9 +1876,9 @@ without an answer.
    **Does not block step 1** — the AWS role's trust registers both subjects
    either way (§7.1) — and **does not block step 2**, since the probe answers it.
    It blocks **0b** (which condition to write, and whether the environment policy
-   is needed at all) and therefore **steps 2 and 3**, since step 3's
-   merge-triggered first run exercises whatever 0b wrote. The answer can
-   legitimately be "run 2 and tell me what the probe did".
+   is needed at all) and therefore **step 3**, whose merge-triggered first run
+   exercises whatever 0b wrote. The answer can legitimately be "run step 2 and
+   tell me what the probe did".
 3. **The names**: `deploy-gcp/`, `deploy-gcp.yml`, `github-actions-gcp-deploy`,
    `gcp-deploy`, `organization/gcp/main`, `name: gcp` in `Pulumi.yaml`. They are
    credential values, so renaming after step 3 is a rotation. §2.1 argues for
