@@ -1377,6 +1377,10 @@ on it is **0b**, which writes the condition it selects, and then step 2.
 - The operator's `roles/iam.serviceAccountTokenCreator` on the **deploy**
   account, for local previews (§6.3). It is a human grant and it is the one
   thing here that is not the pipeline's.
+- **The two repository variables**, which nothing else creates and which step 2
+  needs on its very first run: `GCP_WIF_PROVIDER` (the provider's full resource
+  name) and `GCP_DEPLOY_SA_MAIN` (the deploy account's address). §9 step 2 gives
+  the commands and why they are variables rather than secrets.
 - The probe-only service account from 0a, and its binding, deleted.
 - §3.3's role for the deploy account, once §12.1a names it. A stack with no
   resource in it needs no role, so nothing is blocked on this before step 3.
@@ -1393,7 +1397,8 @@ on it is **0b**, which writes the condition it selects, and then step 2.
     `assertion.repository=='thegoodparty/ops'` in every form.
   Then `gcloud auth print-access-token --impersonate-service-account=<deploy-sa>`
   succeeds **as the operator** (it proves the operator's grant, not the
-  binding — the binding is the check above), and the probe account is gone from
+  binding — the binding is the check above); `gh variable list` shows both
+  variables with non-empty values; and the probe account is gone from
   `gcloud iam service-accounts list`.
 
 **If step 2 has to be abandoned**, the console work is undone by hand and in this
@@ -1434,29 +1439,37 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    its stack from `GCP_STACK` (default `main`) and the workflow passes it from the
    matrix (§2.2), so the first release ships the shape that grows rather than a
    hardcoded `stack select`.
+   **Two repository variables must exist before the merge-triggered run, and
+   no earlier step creates them.** They are 0b's output and belong to it:
+
+   ```sh
+   gh variable set GCP_WIF_PROVIDER   --body "projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/github"
+   gh variable set GCP_DEPLOY_SA_MAIN --body "<deploy-sa>@<project>.iam.gserviceaccount.com"
+   gh variable list        # read both back; an unset one is an empty string
+   ```
+
+   Variables rather than secrets, deliberately: neither value is sensitive (a
+   pool path and a service-account address are both enumerable from the
+   project), and a secret would hide them from review. **The failure mode is
+   worth naming**: an unset variable is not a condition rejection, so step 2's
+   triage below does not cover it, and the natural misreading is "the claim is
+   missing" — which would send 0b to the weaker fallback for the wrong reason.
+   Phase 0b's acceptance therefore reads both back with `gh variable list`.
+
    The tree also has `deploy-gcp/projects.ts` — the stack-to-project table §2.2
    and §6.2 both read — which exists from step 2 precisely so the second stack is
-   two lines of YAML plus one table entry rather than a refactor. The stack contains **one resource** — the explicit
+   two lines of YAML plus one table entry rather than a refactor. The stack
+   contains **one resource** — the explicit
    `gcp.Provider` — and one export, the provider itself. It creates nothing in
    Google Cloud, which is the point; the provider resource is unavoidable and is
-   what makes the second dispatch, not the first, the no-op.
-   **Prerequisite**: step 2a has run and 0b has written the condition it
-   selected. **Acceptance**: the workflow runs on `main`, exchanges the GitHub
-   token, logs in to the S3 backend, and the first `pulumi up` creates **only
-   the stack and the explicit `gcp.Provider`** — nothing in Google Cloud, which
-   is what "an empty stack" means; a provider is a state resource and an
-   operator checking for a completely empty diff will see one and be unsure.
-   The **second** dispatch is the no-op, and that is also what proves the
-   environment subject in the AWS trust is right (a missing one is an
-   `AccessDenied` at the first assume, not a Pulumi error). Both runs are `workflow_dispatch` (`gh workflow run
-   deploy-gcp.yml`), not empty commits: the workflow has a `paths` filter, so an
-   empty commit triggers nothing and would be a test of the operator's patience.
-   **Run 1 is the merge, not a dispatch**, and the earlier draft missed it:
-   step 2's PR changes `deploy-gcp/**` and `.github/workflows/deploy-gcp.yml`,
-   both of which §8.1's `push` filter matches, so merging the PR starts the
-   workflow by itself. That run is the real first token exchange and the first
-   `pulumi up`, and it is the one an operator must read. The run counts,
-   recorded in the PR body:
+   what makes the second run, not the first, the no-op.
+   **Prerequisite**: step 2a has run, 0b has written the condition it selected,
+   and both repository variables above exist.
+   **Run 1 is the merge, not a dispatch**: step 2's PR changes `deploy-gcp/**`
+   and `.github/workflows/deploy-gcp.yml`, both of which §8.1's `push` filter
+   matches, so merging starts the workflow by itself. That run is the real first
+   token exchange and the first `pulumi up`, and it is the one an operator must
+   read. The run counts, recorded in the PR body:
 
    1. **the merge-triggered `push` run** — the first real exchange and first
       apply: the token exchange succeeds against the condition 0b wrote (the
@@ -1514,6 +1527,11 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    - `permissions: { contents: read, id-token: write }`, **no** `environment` —
      the point is to present the *ref* subject and this file's own
      `job_workflow_ref`.
+   - The pool path and the **probe** account's address come from 0a, and are
+     written into the probe workflow as literals rather than variables: the
+     probe exists for two dispatches and is deleted, so a repository variable
+     for it would outlive its subject. `GCP_WIF_PROVIDER` is 0b's, for the
+     deploy workflow, and is not the probe's source.
    - One step that runs `google-github-actions/auth` against the same pool,
      targeting **0a's probe-only service account** (no roles), **with
      `token_format: access_token`** so the exchange actually happens, then one
@@ -1618,9 +1636,12 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    **The Google half is a separate pool, not a second provider in the deploy
    pool** (§5.3 explains why the cheap version is unsafe). Concretely:
 
-   - a second workload identity pool and OIDC provider with **the same attribute
-     mappings as the deploy provider** (`google.subject`, `attribute.repository`,
-     and `attribute.job_workflow_ref` for symmetry), and a condition of
+   - a second workload identity pool and OIDC provider whose mapping is **the
+     deploy mapping plus every claim *its own* condition names** — the rule
+     §5.2 states, applied to this provider rather than copied
+     (`google.subject`, `attribute.repository`, `attribute.ref`,
+     `attribute.job_workflow_ref`, and `attribute.event_name`), and a condition
+     of
 
      ```
      assertion.repository=='thegoodparty/ops' && assertion.event_name=='pull_request'
@@ -1634,8 +1655,7 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
      The deploy provider refuses PR refs by construction and keeps doing so;
    - a preview service account holding `roles/viewer` on the project and nothing
      else, with its `workloadIdentityUser` binding on the **preview** pool's
-     repository-scoped principalSet
-
+     repository-scoped principalSet,
      (`.../workloadIdentityPools/<preview-pool>/attribute.repository/thegoodparty/ops`).
      The deploy account's binding names the *deploy* pool, so a PR token cannot
      reach it even if someone widens the preview condition;
