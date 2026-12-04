@@ -27,9 +27,11 @@
 Three decisions of record, and the reasoning that makes them decisions rather
 than defaults:
 
-1. **A fifth Pulumi project, `deploy-gcp/`, one stack
-   `organization/gcp/main`.** Not resources added to an existing stack, and not
-   a shared stack with another `deploy-*` tree. §2.
+1. **A fifth Pulumi project, `deploy-gcp/`, one stack per Google Cloud
+   project (`organization/gcp/<name>`), starting with `main`.** Not resources
+   added to an existing stack, and not a shared stack with another `deploy-*`
+   tree. The first stack is one project; the shape is the one that grows, and
+   §2.2 is the rule for adding the second.
 2. **No service-account key in CI, and no provider-side impersonation.** The
    deploy identity is reached through Workload Identity Federation from the
    GitHub OIDC token; `google-github-actions/auth` performs the exchange and the
@@ -124,6 +126,132 @@ the answer to §12.3 is a different name, every occurrence in this document
 changes together; that is a textual edit now and a credential rotation once
 step 2 merges.
 
+### 2.2 Growth: a second Google Cloud project is a second stack
+
+The first stack manages one Google Cloud project. The shape is chosen so that
+the second costs almost nothing, because the expensive resource here is not the
+Google Cloud project — it is the **credential and its grants**, and those are
+deliberately cut along a different seam.
+
+**The rule, stated once:** a new Google Cloud project is a new **stack** in the
+`gcp` Pulumi project (`organization/gcp/<name>`). A new **Pulumi project**
+(`deploy-gcp-<something>/`) is reserved for a genuine blast-radius boundary —
+different operators, different review requirements, different lifetime — and is
+the same two human-owned PRs as steps 1 and 2 all over again.
+
+**Why the seam is there.** Every AWS-side grant this plan creates is scoped by
+Pulumi *project name*, not by stack:
+`pulumiBackendStatements("gcp")` grants the four state prefixes
+(`.pulumi/stacks/gcp/*`, `.pulumi/locks/organization/gcp/*`, and the `backups` and
+`history` equivalents — `ci-roles/policies.ts:726-729`), none of them naming a
+stack, and the preview role's read statements are the same shape (`:1093`). So:
+
+| Adding | Touches | New AWS role? | New workflow? | Backend grant? |
+|---|---|---|---|---|
+| **a stack** (`organization/gcp/sandbox`) | `deploy.sh`'s stack loop, one config value, one GCP project and service account by hand | No | No | No |
+| **a Pulumi project** (`deploy-gcp-data/`) | step 1 and step 2, again | Yes | Yes | Yes |
+
+Three "Yes" in the second row, one in the first, is the whole reason for the
+rule.
+
+**What a second stack looks like, concretely.** Three edits and one console step:
+
+
+1. **`deploy-gcp/deploy.sh` loops instead of selecting one stack.** The stack
+   list is a committed constant beside the script:
+
+   ```sh
+   # Every Google Cloud project this repository manages. One stack each, and the
+   # stack name is the project's short name, never its numeric id.
+   GCP_STACKS=${GCP_STACKS:-main sandbox}
+
+   for stack in $GCP_STACKS; do
+     if [ "$CI" = "true" ] && [ "$PREVIEW" != "true" ]; then
+       pulumi stack select "organization/gcp/$stack" --create
+     else
+       pulumi stack select "organization/gcp/$stack"
+     fi
+     pulumi config set gcpProject "$(gcp_project_id "$stack")"
+     ...
+   done
+   ```
+
+   `gcp_project_id` is a case statement over the same list, which keeps the
+   project ids in one reviewed place rather than in per-stack `Pulumi.*.yaml`
+   files that are local and gitignored:
+
+   ```sh
+   gcp_project_id() {
+     case "$1" in
+       main)    echo "goodparty-ops" ;;
+       sandbox) echo "goodparty-sandbox" ;;
+       *) echo "unknown GCP stack: $1" >&2; exit 1 ;;
+     esac
+   }
+   ```
+
+   The `--create` guard keeps its single-stack meaning: a local preview still
+   never writes a stack into the shared bucket.
+
+2. **The project id per stack.** `gcpProject` is **stack config**, so it is set
+   per stack and the program needs no change at all — `config.require("gcpProject")`
+   (§6.2) resolves to the right project because the stack it is running in says
+   which one. The `gcp_project_id` helper above is a case statement over the
+   same committed list, so §6.2's program-level assertion now guards N stacks
+   instead of one, which is exactly what it is for. **Do not** replace this with
+   one provider and a per-resource `project:` argument: that silently disables
+   the assertion and the disabled-default-provider guard together, and it is the
+   Google Cloud analogue of dropping `allowedAccountIds`.
+
+3. **`.github/workflows/deploy-gcp.yml` does not change.** One job, one
+   `environment: gcp-deploy`, one `google-github-actions/auth` step, and the
+   loop inside `deploy.sh` after it. Keep the single `concurrency` group per
+   ref: two runs must not interleave stacks, and the lock is per stack, so two
+   runs touching different stacks would not conflict on state but would still be
+   two applies against one account's IAM.
+
+4. **The console step, by hand.** The new Google Cloud project, its own
+   **deploy service account**, its `workloadIdentityUser` binding, and §3.3's
+   role on it. Phase 0's 0b is the template; the cheap version is to copy the
+   runbook block and change the project id and the account name.
+
+**One service account per Google Cloud project, and never one shared.** The seam
+that makes a new stack cheap is not the seam that makes the credential cheap: a
+single deploy account with roles in three projects re-creates the blast radius
+§3.2 exists to prevent, and it makes the project boundary decorative. Each stack
+gets its own account, and its `workloadIdentityUser` binding is the same
+`principalSet` with the same attribute condition — the condition is about the
+token, not the target, so it is written once and copied.
+
+**What does not scale, and what to do instead.**
+
+- **Shared VPC.** A service project's resources use the host project's network,
+  so the stack needs the host's network id. The repository's position is
+  constants for immutable ids rather than `StackReference`
+  (`utils/accounts.ts:10-17`, repeated in `deploy-org/index.ts:86-90`), and a
+  network id is immutable enough that a constant is defensible. If it genuinely
+  flows between applies, `StackReference` is the tool and the plan should say
+  why the earlier decision does not cover it — not quietly hardcode a value that
+  will change.
+- **Billing and quota attribution.** If resources land in one project while
+  billing or quota is meant to follow another, the provider has the two inputs
+  for it: `billingProject` and `userProjectOverride` (both in the provider
+  schema at `@pulumi/gcp@10.6.0`). Neither is in this plan because the first
+  project is self-contained; a requester-pays bucket is what usually makes them
+  necessary.
+- **Apply time.** N stacks is N `pulumi up` runs in one job. That is acceptable
+  at three projects and will not be at twenty. The escape hatch is a per-stack
+  path filter in the workflow (mapping changed paths to a stack, the way the
+  preview workflow's matrix builder does), and it is a change to `deploy.sh`'s
+  loop and the workflow's paths — not to the credential story, which is why it
+  can wait until the N is real.
+
+**A preview per stack is free up to the role's read grant.** `pulumi-preview.yml`
+needs one matrix entry per stack (`${{ matrix.project }}` stays the same, the
+stack name becomes part of the matrix tuple), and `"gcp"` must be in
+`pulumiBackendReadStatements` before any of them runs (§9 step 4). Again: stack,
+not Pulumi project.
+
 ## 3. The Google Cloud side: project, folder, organization
 
 ### 3.1 The three levels, and which one this stack touches
@@ -160,7 +288,8 @@ project later is a separate plan and a separate credential.
 
 ### 3.2 Which project, and is a dedicated one required?
 
-**Recommendation: a dedicated project for what this stack manages.** Not for
+**Recommendation: a dedicated project for what this stack manages, and one
+per stack if there is more than one (§2.2).** Not for
 quota — Google Cloud quota is per project *and* per API, which is close enough
 to Azure's per-subscription quota that the same argument holds — but for three
 more concrete reasons:
@@ -500,8 +629,16 @@ description: Contents of the GoodParty Google Cloud project managed by Pulumi
 ```
 
 Named for the cloud, so a second Google service is a component module under the
-same tree and stack rather than a rename (§2.1). `name: gcp` also sets the state
-path (`.pulumi/stacks/gcp/…`) which is what the backend role grants (§7.2).
+same tree rather than a rename (§2.1). `name: gcp` also sets the state path
+(`.pulumi/stacks/gcp/…`) which is what the backend role grants (§7.2) — and
+**that path is a directory, so every stack in this project is already covered by
+the same grant**. That is the reason §2.2 uses stacks rather than new Pulumi
+projects to add Google Cloud projects.
+
+A stack per Google Cloud project, and never the reverse. `name: gcp` is the
+*Pulumi* project; `main`, `sandbox`, `data` are Google Cloud projects. They are
+different nouns and naming a Pulumi project after a Google Cloud one is how the
+two become confused in a diff.
 
 ### 6.2 `index.ts`: an explicit provider, and the two guards
 
@@ -570,10 +707,14 @@ message naming the label rather than the resource.
 Copy `deploy-infrastructure/deploy.sh` and change four lines and one comment
 block. Each change is load-bearing:
 
-- **Stack**: `organization/gcp/main`, `--create` only when `CI=true` **and**
-  not preview. The guard is not ceremony: `deploy-infrastructure/deploy.sh:40-52`
-  records a local "just preview" that wrote a new stack into the shared bucket,
-  and `deploy-workbench/deploy.sh` records the same near-miss.
+- **Stack**: a loop over the committed stack list, each
+  `organization/gcp/<name>`, `--create` only when `CI=true` **and** not preview.
+  §2.2 gives the loop and the `gcp_project_id` helper; the first release ships one
+  stack (`main`) so the loop is a one-element list from day one rather than a
+  refactor later. The `--create` guard is not ceremony:
+  `deploy-infrastructure/deploy.sh:40-52` records a local "just preview" that
+  wrote a new stack into the shared bucket, and `deploy-workbench/deploy.sh`
+  records the same near-miss.
 - **Passphrase**: the same SSM parameter
   (`pulumi-state-config-passphrase`), read in the same way, exported as
   `PULUMI_CONFIG_PASSPHRASE`. It is shared by every stack in the bucket; §7.2
@@ -588,7 +729,9 @@ block. Each change is load-bearing:
   is declared in the script — and a literal is the only form for which "where it
   is also in the reviewed diff" is true. A GitHub repository variable would work
   and would **not** appear in a PR diff, which is why it is not used here.
-  `gcpRegion` is the same kind of literal, with a default.
+  `gcpRegion` is the same kind of literal, with a default. Per stack, the value
+  comes from §2.2's `gcp_project_id` case statement, so the ids stay in one
+  reviewed place and the loop sets each stack's config from it.
   **`gcpDeployServiceAccount` is not set by the script at all**: §6.2 explains
   why the provider must not impersonate, and the identity in CI comes from ADC.
   A local preview reaches the same identity with
@@ -954,8 +1097,10 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    `Pulumi.yaml`, `index.ts` with the provider and the program-level project
    assertion (§6.2), `deploy.sh` (§6.3), `deploy-gcp/provider.test.ts`,
    `deploy-gcp.yml`, `@pulumi/gcp` in `package.json`, `deploy-gcp/**/*.ts` in
-   `tsconfig.json`, `'deploy-gcp/*.test.ts'` in the test script. The stack
-   contains one export (the resolved project id) and no resources.
+   `tsconfig.json`, `'deploy-gcp/*.test.ts'` in the test script. `deploy.sh`
+   already has §2.2's stack loop, with one entry: the first release must not
+   hardcode a single `stack select` and leave the second project a refactor.
+   The stack contains one export (the resolved project id) and no resources.
    **Prerequisite**: step 2a has run and 0b has written the condition it
    selected. **Acceptance**: the workflow runs on `main`, exchanges the GitHub token,
    logs in to the S3 backend, and `pulumi up` succeeds having created nothing. A
@@ -981,6 +1126,12 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    creates none. Undoing the pool, provider, service account and binding is a
    phase 0 runbook action (§9 phase 0's "undo"), not a revert.
    **Human-owned**: yes — `package.json` and `tsconfig.json`.
+
+   One assertion in `deploy-gcp/provider.test.ts` is not about this project at
+   all but about §2.2: that `pulumiBackendStatements("gcp")` still grants the
+   `gcp/*` prefix rather than a single stack. It is the test that keeps "a second
+   project is a second stack" true, and §11 records why a later tightening would
+   otherwise break it silently.
 
 2a. **The trust probe: a PR that must land after 0a and run before 0b.** Its
    position in the numbering is about dependency, not PR order — it can merge
@@ -1107,6 +1258,14 @@ backend role for it is narrow, but the passphrase is shared. If the repository
 ever moves to per-project passphrases, this stack is one of the five to migrate,
 not the reason to.
 
+**§2.2's promise is only as good as the grant's shape.** "A second Google Cloud
+project is a second stack, free" rests on `pulumiBackendStatements` and
+`pulumiBackendReadStatements` being scoped by Pulumi project name. A future edit
+that narrows either to a single stack name — a reasonable-looking tightening —
+would silently make the second stack an `AccessDenied` at `pulumi login`. The
+test step 1 adds should assert the wildcard is there, in the same style as the
+"exactly these state paths" assertion `deploy/ci-roles-azure.test.ts` makes.
+
 **The plan does not decide what the stack is for.** A stack whose only resource
 is a credential probe is a credential with no subject, and it will drift out of
 use silently. §12.1a gates step 3 for that reason, and if the answer arrives after
@@ -1216,6 +1375,9 @@ For a reviewer checking the plan against the repository:
   thing to avoid.
 - `docs/deploy-role-trust.md` — "One deploy role, one pull-request role", the
   rule §12.6 asks the engineer to extend.
+- `deploy/components/ci-roles/policies.ts:726-729` and `:1093` — the grants §2.2
+  relies on being project-scoped rather than stack-scoped; if either ever gains
+  a stack name, adding a stack stops being free.
 - `deploy-infrastructure/group-sync/google.ts:20-27` — the no-`googleapis`
   argument, which is the precedent a reviewer will apply to `@pulumi/gcp`.
 - `docs/pr-previews.md` — "The threat model that shapes the role", which is why
