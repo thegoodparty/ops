@@ -820,13 +820,18 @@ Four consumers, and that is the point of a module rather than a JSON file:
    list is a deployment that exists.
 2. `config.json`'s Azure key carries exactly `foundryDeploymentNames()` —
    enforced by a test beside the existing class assertions.
-3. `config.test.ts`'s coverage assertion requires every *managed* class to
-   appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers`,
-   `FOUNDRY_GAPS[].covers` and `FOUNDRY_PENDING[].covers`. Exactly one, in both
-   directions: a class in two is a contradiction, a class in none is an
-   unrecorded loss, and a class moving between lists must leave the old entry
-   deleted in the same diff. That is what makes the §5.2 table unable to go stale
-   without a red suite.
+3. `deploy-azure/foundry.test.ts`'s coverage assertion requires every *served*
+   class to appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers`,
+   `FOUNDRY_GAPS[].covers` and `FOUNDRY_PENDING[].covers`, and the union of the
+   three to equal what `utils/bedrock-models.ts` and the gateway's
+   `config.json` actually serve. Exactly one, in both directions: a class in two
+   is a contradiction, a class in none is an unrecorded loss, and a class moving
+   between lists must leave the old entry deleted in the same diff. That is what
+   makes the §5.2 table unable to go stale without a red suite.
+   **Corrected 2026-12-04**, twice: the file is not `config.test.ts`, and the
+   coverage half compares against the served set rather than only checking for
+   duplicates — which is how `amazon.ergo-1.0` was found missing.
+   The `config.json` half (item 2 above) lands with step 5, not step 4.
 4. The gap list is also the **fallback runbook's** source (§9 phase 4): it is
    the machine-readable answer to "which classes do not fail over", which is the
    question somebody asks at 3am.
@@ -1336,13 +1341,12 @@ on the same merge, so a single PR would race the two with nothing ordering them.
 
 Every item names what it blocks. "Phase N" refers to §9.
 
-1. **Subscription** (§3.2). *Where*: the existing billing account, a new
-   subscription named `goodparty-foundry`. *Who*: the engineer, with whoever owns
-   billing, under a billing role — **before any PR**, because the subscription id
-   is a variable item 2 supplies and there is no stack yet to create it (§3.2).
-   *Blocks*: everything. *Decision needed*: dedicated subscription vs a resource
-   group in an existing one — and, if the subscription is kept, which billing
-   scope it lands in (**portal**).
+1. **Subscription** (§3.2). **Settled 2026-12-04: the existing `WorkBench`
+   subscription, `5a6b3a19-c607-4789-86ea-3c07d751956d`, under a dedicated
+   `rg-foundry`.** No new subscription was created, so the billing-scope
+   question is moot and §3.2a records what that choice costs — including the
+   Foundry quota tier it arrived with (§3.2b).
+   *Blocks*: everything, and it is no longer outstanding.
 2. **Resource providers registered** on that subscription:
    `Microsoft.CognitiveServices`, `Microsoft.Authorization`, `Microsoft.Resources`,
    and `Microsoft.ManagedIdentity` only if item 6's identity becomes a UAMI.
@@ -2263,7 +2267,7 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 1 | **The subscription decision**: new dedicated subscription or a resource group in an existing one (§3.2) | **Blocking** | Steps 2–8 entirely, and the RBAC scope in every one. This is also the pre-step act §3.2 describes: the subscription exists before the stack, and its id is the variable item 2 supplies |
 | 2 | **Tenant id, deploy app's client id, subscription id**, and the federated credential on `repo:thegoodparty/ops:environment:azure-deploy` | **Blocking** | Step 3's first apply |
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
-| 4 | **Policy assignments in place** before the first account: allowed locations (Deny, US list) and the permitted deployment SKU | **Blocking** | Step 4 — afterwards is too late to be a control |
+| 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
 | 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account | **Blocking** | Step 6 (and step 4 cannot assert the positive path without it) |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
 | 7 | **Quota** for those deployments on Global Standard | Blocking for *serving*, not for merging | Step 4's deployment, step 6's smoke call |
