@@ -1443,7 +1443,7 @@ on it is **0b**, which writes the condition it selects, and then step 3.
   - **the binding**: `gcloud iam service-accounts get-iam-policy <deploy-sa>`
     shows exactly one `roles/iam.workloadIdentityUser` binding whose `members`
     is the same repository-scoped `principalSet` as 0a's. There is no condition
-    to read here; the previous draft's "the condition is the one 2 selected"
+    to read here; the previous draft's "the condition is the one step 2 selected"
     was wrong, and this is the correction;
   - **the condition**: `gcloud iam workload-identity-pools providers describe
     github --location=global --workload-identity-pool=<pool>` shows whichever
