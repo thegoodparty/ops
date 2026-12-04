@@ -117,4 +117,17 @@ jobs:
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          # The workbench NAT's elastic IP, from the `workbench` stack's
+          # `natEgressIp` output. A repository variable rather than a literal in
+          # the program: this workflow applies on every push to main, so a
+          # placeholder committed in `foundry.ts` would be a red deploy on every
+          # merge until somebody replaced it. `deploy.sh` refuses to run without
+          # it, and the program refuses to create an account with no allowlist.
+          AZURE_NAT_EGRESS_IP: ${{ vars.AZURE_NAT_EGRESS_IP }}
+          # Whether the model deployments are created. Not a variable on purpose:
+          # the subscription is on Foundry's Free Tier, where 0 TPM means the
+          # deployment cannot be created at all (§3.2b), and this workflow applies
+          # automatically. Turning it on is a deliberate commit once the tier
+          # moves, not a repository setting somebody can flip.
+          AZURE_CREATE_DEPLOYMENTS: "0"
         run: ./deploy.sh

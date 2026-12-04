@@ -3,10 +3,16 @@
 > This is the plan for adding Microsoft Azure AI Foundry to the Bifrost gateway
 > as a **backup provider**, with no managed virtual key able to reach it. It
 > records the decisions, the reasoning, what it costs and what it does not buy.
-> It changes no infrastructure: no `config.json`, no Pulumi, no test.
+> Itself, it changes no infrastructure; the PRs that name a step do. Steps 1–4
+> have shipped: the SSM tier, the scoped CI role, the project, and the account
+> with its first deployment gated on quota.
 
 > Written 2026-11-30, revised 2026-12-02 (three further review points: the
-> subscription boundary, the project name, and budgeting). Repository facts were
+> subscription boundary, the project name, and budgeting), and again 2026-12-04
+> against what steps 1–4 actually did: the portal's immutable-subject trap, the
+> `azure/login` ordering correction, the lockfile sizing, the deferral of the
+> Policy assignments, the shared subscription the engineer chose, and the
+> Foundry quota tier a shared subscription arrived with. Repository facts were
 > read at `main` (`67a85d4`) and upstream facts at the pinned tag,
 > `maximhq/bifrost@transports/v2.4.0`
 > ([`deploy-workbench/bifrost/gateway.Dockerfile:39`](../deploy-workbench/bifrost/gateway.Dockerfile)).
@@ -25,7 +31,11 @@ Four decisions of record, and they are not open for relitigation in review:
    entry. This is the plan's central constraint.
 2. **The Azure resources are defined as Pulumi infrastructure in `ops`**, in the
    `goodparty-workbench` spirit: encapsulated in one project, least privilege,
-   policy-enforced, applied only by CI. The engineer has approved the full IaC
+   applied only by CI. **Amended 2026-12-04: "policy-enforced" no longer holds
+   as written.** The Policy assignments are deferred (§7.1 item 4, §3.2a), so the
+   enforcement at step 4 is RBAC scope, `disableLocalAuth` and the network ACL —
+   all of them resource properties — rather than a Policy layer. The engineer has
+   approved the full IaC
    path ("let's do it the right way") and will arrange the identities and
    credentials; §7 says exactly what to create and where it lands.
 3. **Global Standard, not Data Zone.** Prompts and responses may be processed in
@@ -290,11 +300,13 @@ That is the whole contract change. It is smaller than the comment it needs.
 
 ### 3.1 What is being encapsulated
 
-One `Microsoft.CognitiveServices/accounts` resource (a Foundry resource), the
-model deployments under it, a resource group, and the policy that constrains
-both. Nothing else. No networking, no storage, no Key Vault in step 4 — a key
-vault is a real option for the client secret (§7.2) and is deliberately not part
-of the first apply.
+One `Microsoft.CognitiveServices/accounts` resource (a Foundry resource) and the
+model deployments under it. Nothing else *in the stack*: the resource group is
+the human bootstrap identity's (§7.1 item 3) and the Policy assignments are
+deferred (§7.1 item 4, §3.2a), so neither is created by this project —
+**corrected 2026-12-04**, when both of those changed. No networking, no storage,
+no Key Vault in step 4 — a key vault is a real option for the client secret
+(§7.2) and is deliberately not part of the first apply.
 
 ### 3.2 Dedicated subscription or a resource group in an existing one
 
@@ -382,6 +394,67 @@ The cost is real and is not hidden: a subscription is an ownership and billing
 decision (who is the account owner, which billing account it rolls up to, which
 support plan), and it is not something this repository's stack can create. It is
 item 1 of the checklist in §7.1 and the first thing the engineer must settle.
+
+### 3.2a What was actually chosen: `WorkBench`, a shared subscription
+
+**Decision, 2026-12-04: the Foundry resources live in the existing `WorkBench`
+subscription (`5a6b3a19-c607-4789-86ea-3c07d751956d`), under a dedicated
+`rg-foundry` resource group.** That is §3.2's second option, taken knowingly
+rather than by drift, and this section records what it costs so the trade is a
+fact in the document rather than an argument in a review thread.
+
+The three things a dedicated subscription buys (§3.2) are all traded away:
+
+- **Quota isolation.** TPM now competes with whatever else is in that
+  subscription. More sharply: the subscription arrived on Foundry's **Free Tier
+  (Tier 0)**, which holds **0 TPM for current models and cannot request an
+  increase** — a Free Tier subscription is not eligible. That is not a property
+  of `rg-foundry` and no resource-group edge moves it. It is the strongest
+  argument for the dedicated subscription in this document, and it was
+  discovered at step 4 rather than at step 1.
+- **Blast radius.** The deploy identity's RBAC is still scoped to one resource
+  group, so "the deploy identity can delete everything in this subscription" is
+  false — but "everything this subscription holds is somebody else's too" is now
+  true, and it is why §7.1 item 4's Policy assignments are deferred rather than
+  applied at subscription scope (below).
+- **Cost separability.** Cost views still filter by resource group, and §7.1
+  item 3's tags carry the rest. This is the cheapest of the three to give up.
+
+The compensating control that remains is the narrowest one: `Cognitive Services
+Contributor` on `rg-foundry`, and nothing else. The deploy SP cannot create a
+resource group, cannot write a role assignment, and cannot reach another
+resource family. Against a *pipeline* mistake that is a real boundary; against a
+*human* with `Owner` on the subscription it is not, and §3.3 already says the
+answer there is audit rather than architecture.
+
+### 3.2b The quota tier is a prerequisite, not a parameter
+
+**Added 2026-12-04.** §7.1 item 13 used to say quota is "the longest lead time".
+That understates it. Foundry assigns every subscription to one of seven **quota
+tiers**, and the assignment follows the subscription's offer, usage history and
+commercial relationship (EA/MCA-E included) — not anything this repository
+controls. **Free Tier (Tier 0) holds 0 TPM for current models and is not
+eligible to request an increase**, so a Tier 0 subscription cannot deploy a
+current model at all, in any region, on any SKU.
+
+Global Standard deployments of the same model also share **one quota pool
+across all regions in the subscription**, so "try another region" does not route
+around a 0-TPM allocation for this deployment type.
+
+Two consequences for the step sequence:
+
+- **Step 4 can create the account and cannot create the deployment** on a Tier 0
+  subscription. The failure is `InsufficientQuota ... available capacity '0'`,
+  and `capacity: 0` is rejected rather than accepted as a placeholder.
+- **The remedy is a tier assignment, not a quota request.** A support case has to
+  ask for the *tier* to be reviewed, naming the agreement (`Azure Plan`/MCA),
+  because the quota blade refuses a Tier 0 subscription before a request can be
+  made.
+
+Step 4's `DEPLOYMENT_CAPACITY_TPM_THOUSANDS` is therefore deliberately small: it
+is an assumption about a pool nobody can read from the repository, and a small
+number makes the apply fail with the quota error rather than with a second,
+confusing capacity error.
 
 **The alternative, and why it is second.** A resource group in an existing
 subscription is one afternoon instead of one procurement cycle, and RBAC scopes
@@ -607,7 +680,8 @@ Bedrock allowlist and the same list the IAM policy is built from):
 | `global.openai.gpt-6.1-terra` | Bedrock | The Terra sibling the Sol entry replaced; still served |
 | `global.xai.grok-4.7` | Bedrock | Specialist/alternate frontier; "not sold through Marketplace, IAM only" ([`bedrock-models.ts:137-142`](../utils/bedrock-models.ts)) |
 | `global.moonshotai.kimi-k3.1` | Bedrock | Open-weight long-context reasoning, 1M context (`:101-113`) |
-| `global.zai.glm-5.3` | Bedrock | Long-tail class; the entry itself says access "is unverified when granted" (`:143-148`) |
+| `global.zai.glm-5.3` | Bedrock | **Retired 2026-12-01**, replaced by `amazon.ergo-1.0`. The list is §5.1's snapshot; the served set today is `utils/bedrock-models.ts` |
+| `global.amazon.ergo-1.0` | Bedrock | Amazon's own open-weight coding model, swapped in for GLM 5.3 on 2026-12-01. No Azure-sold destination (§5.2) |
 | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-us` | Fireworks | **The fleet default.** `worker-default` and `coordinator-default` are aliases of it ([`config.json`](../deploy-workbench/bifrost/config.json), `config.test.ts:1005-1018`) |
 
 ### 5.2 The mapping
@@ -626,11 +700,15 @@ version column is the catalogue's, not an inference.
 | grok-4.7 | `grok-4.7` (version `1`) | **covered** | Listed under "SpaceXAI models sold by Azure" with tool calling and a 500K combined context. Note the contrast with Bedrock's note that Grok is not a Marketplace model: on Azure it is sold by Azure, so no partner terms apply |
 | kimi-k3.1 | `Kimi-K3.1-Pro` | **narrowed** | A named *Pro* SKU is a different release from the base `k3.1` the Bedrock profile names, so behaviour and cadence differ even where capability is comparable (1M input, 262K output, tool calling). It does not appear in the region-availability tables read, so its deployment type and regions are **portal** |
 | deepseek-v4p1-flash | `DeepSeek-V4.1-Flash` | **unverified** | Listed on the sold-by-Azure page as **Preview**, and *absent* from the region-availability tables, which carry V3.2 / V4-Flash / V4-Flash-0731 / V4-Pro instead. Preview status is itself a narrowing: no SLA, and a retirement date we do not control. **Portal** to confirm it can be deployed at all, in which region, and on which SKU |
-| glm-5.3 | — | **gap** | There is no Z.ai/GLM collection on the sold-by-Azure catalogue. It may exist as a partner model; that is §6's decision to make, not this one |
+| amazon.ergo-1.0 | — | **gap** | A first-party Amazon model; the Foundry catalogue sells no Amazon models. Added 2026-12-04: Ergo replaced GLM 5.3 on the Bedrock allowlist on 2026-12-01, and the first review of step 4 found the list still naming the retired class |
+| glm-5.3 | — | **gap** | Retired on the Bedrock side, so no longer a served class at all. There is no Z.ai/GLM collection on the sold-by-Azure catalogue either; that remains §6's decision for a partner model nobody serves |
 
 **Headline: 3 covered, 1 narrowed, 1 unverified, 4 gaps, of nine served
 classes — five mapped deployments in total, which is the figure §8's byte
-arithmetic uses.** The gaps are not evenly distributed: they are all three Anthropic
+arithmetic uses.** (Still nine after 2026-12-01: `amazon.ergo-1.0` replaced
+`glm-5.3` on the Bedrock allowlist and is a gap for the same reason, so the
+tables carry ten rows — one of them retired — and the served set is nine.)
+ The gaps are not evenly distributed: they are all three Anthropic
 classes, and Anthropic is what the delegate reviewer runs. The
 unverified one is the fleet's default model. So the honest one-line summary is
 that **an Azure fallback built to this decision can substitute the OpenAI, xAI
@@ -670,8 +748,9 @@ degrades rather than substitutes:
   incident that made somebody reach for Azure would not have carried reviewer
   traffic in the first place. This is a correction to an earlier draft, which
   claimed the reviewer would stop reviewing.
-- **glm-5.3**: nothing selects it as a default; the loss is one long-tail
-  option.
+- **amazon.ergo-1.0**: a first-party Amazon model, so there is no Azure-sold
+  destination for it. Nothing selects it as a default on the gateway side; it
+  replaced GLM 5.3 as a Bedrock option.
 - **DeepSeek V4.1 Flash**: this is the one that matters, because it *is* the
   fleet's default and it *does* run through the gateway
   (`worker-default`/`coordinator-default`). If Azure cannot serve it, the
@@ -741,13 +820,18 @@ Four consumers, and that is the point of a module rather than a JSON file:
    list is a deployment that exists.
 2. `config.json`'s Azure key carries exactly `foundryDeploymentNames()` —
    enforced by a test beside the existing class assertions.
-3. `config.test.ts`'s coverage assertion requires every *managed* class to
-   appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers`,
-   `FOUNDRY_GAPS[].covers` and `FOUNDRY_PENDING[].covers`. Exactly one, in both
-   directions: a class in two is a contradiction, a class in none is an
-   unrecorded loss, and a class moving between lists must leave the old entry
-   deleted in the same diff. That is what makes the §5.2 table unable to go stale
-   without a red suite.
+3. `deploy-azure/foundry.test.ts`'s coverage assertion requires every *served*
+   class to appear in **exactly one** of `FOUNDRY_DEPLOYMENTS[].covers`,
+   `FOUNDRY_GAPS[].covers` and `FOUNDRY_PENDING[].covers`, and the union of the
+   three to equal what `utils/bedrock-models.ts` and the gateway's
+   `config.json` actually serve. Exactly one, in both directions: a class in two
+   is a contradiction, a class in none is an unrecorded loss, and a class moving
+   between lists must leave the old entry deleted in the same diff. That is what
+   makes the §5.2 table unable to go stale without a red suite.
+   **Corrected 2026-12-04**, twice: the file is not `config.test.ts`, and the
+   coverage half compares against the served set rather than only checking for
+   duplicates — which is how `amazon.ergo-1.0` was found missing.
+   The `config.json` half (item 2 above) lands with step 5, not step 4.
 4. The gap list is also the **fallback runbook's** source (§9 phase 4): it is
    the machine-readable answer to "which classes do not fail over", which is the
    question somebody asks at 3am.
@@ -928,8 +1012,9 @@ account and its deployments need.
 identity that applies a Policy assignment can also exclude or remove it, so a
 Policy is only a control against an identity that does not hold that authority.
 Keeping the assignments a human act (§7.1 item 4) is what makes them a boundary
-against the deploy identity rather than a promise it makes about itself, and it
-is why step 4 verifies them instead of owning them.
+against the deploy identity rather than a promise it makes about itself. Step 4
+does not create them (they are deferred, §3.2a); when they are created, a human
+creates them and the stack only verifies them.
 
 That decision has a cost worth naming: it is a manual step per environment, so a
 rebuild does not reproduce the guardrails without somebody following the
@@ -951,10 +1036,24 @@ holds.
   subject above is a `main` subject, so a pull_request run would fail the token
   exchange with an error that reads like a config mistake.
 - `environment: azure-deploy`, `permissions: { contents: read, id-token: write }`.
-- Steps: `azure/login` with `client-id`/`tenant-id`/`subscription-id` (a
-  repository variable, not a secret — none of the three is sensitive), then
-  `npm ci`, then `./deploy-azure/deploy.sh`. The Azure login and the AWS role
-  are both needed: Pulumi state lives in S3 (§ below).
+- Steps: `azure/login` with `client-id`/`tenant-id` **and
+  `allow-no-subscriptions: true` instead of `subscription-id`**, then `npm ci`,
+  then `./deploy-azure/deploy.sh`. The Azure login and the AWS role are both
+  needed: Pulumi state lives in S3 (§ below).
+
+  **Corrected 2026-12-04, and this bullet contradicted the plan's own ordering.**
+  Step 3 runs before §7.1 item 8 grants the deploy SP any RBAC, and `az login`
+  with a `subscription-id` and no role in that subscription fails with
+  "No subscriptions found" — not because the credential is wrong, but because
+  the token has no subscription to select. The tenant-level login is what lets
+  step 3's token exchange pass, and the subscription reaches the provider by
+  stack config (`azure-native:subscriptionId`) instead. Verified on the first
+  successful run: the login succeeded and `pulumi up` created the stack with the
+  subscription recorded as an output.
+
+  The three ids stay repository variables rather than secrets — the client and
+  tenant ids identify the app, and the subscription id identifies the
+  subscription.
 - **Its relationship to `deploy-workbench.yml`**: none structurally, and that is
   the point of a separate file. Different stack, different lock, different cloud,
   and a Foundry change should not queue behind the delegate image build — the
@@ -1034,10 +1133,14 @@ plainly rather than discover:
   worker image's import graph is unchanged — but it is a real widening of what is
   installed beside a credential, and CODEOWNERS exists to make somebody say that
   out loud rather than accept it in a diff.
-- The lockfile grows by tens of megabytes. Check that the worker image build
-  time and layer size do not move enough to matter; if they do, the fallback is
-  a separate `deploy-azure/package.json`, which is a different project shape
-  and a bigger decision than this plan should make by default.
+- The lockfile grows by one package. **Corrected 2026-12-04:** the first draft
+  said "tens of megabytes", which was wrong. `@pulumi/azure-native` adds **one**
+  lock entry with a single dependency, 11 lines in `package-lock.json`; the 136 MB
+  is its generated API surface on disk, not in the lock. It is also a
+  **devDependency**, so the worker image's `npm ci --omit=dev` does not install
+  it at all — which answers the technical-owner question rather than deferring
+  it to a build-time measurement. The fallback (a separate
+  `deploy-azure/package.json`) is therefore not needed.
 
 **CODEOWNERS: one new tree needs no line, and one existing tree does.** The new
 one first. `*` already owns everything
@@ -1238,13 +1341,12 @@ on the same merge, so a single PR would race the two with nothing ordering them.
 
 Every item names what it blocks. "Phase N" refers to §9.
 
-1. **Subscription** (§3.2). *Where*: the existing billing account, a new
-   subscription named `goodparty-foundry`. *Who*: the engineer, with whoever owns
-   billing, under a billing role — **before any PR**, because the subscription id
-   is a variable item 2 supplies and there is no stack yet to create it (§3.2).
-   *Blocks*: everything. *Decision needed*: dedicated subscription vs a resource
-   group in an existing one — and, if the subscription is kept, which billing
-   scope it lands in (**portal**).
+1. **Subscription** (§3.2). **Settled 2026-12-04: the existing `WorkBench`
+   subscription, `5a6b3a19-c607-4789-86ea-3c07d751956d`, under a dedicated
+   `rg-foundry`.** No new subscription was created, so the billing-scope
+   question is moot and §3.2a records what that choice costs — including the
+   Foundry quota tier it arrived with (§3.2b).
+   *Blocks*: everything, and it is no longer outstanding.
 2. **Resource providers registered** on that subscription:
    `Microsoft.CognitiveServices`, `Microsoft.Authorization`, `Microsoft.Resources`,
    and `Microsoft.ManagedIdentity` only if item 6's identity becomes a UAMI.
@@ -1258,14 +1360,29 @@ Every item names what it blocks. "Phase N" refers to §9.
    so a stack that tried would fail authorization, and the only way to make it
    work would be to widen the SP to `Contributor` at subscription scope, which
    §3.3 rejects. *Blocks*: step 4.
-4. **Policy assignments**, in this order, before any account exists:
-   (a) allowed locations, Deny, explicit US list; (b) permitted deployment SKUs,
-   pinned to `GlobalStandard`; (c) optionally, the preview "approved Registry
-   Models" definition with its API version pinned. *Where*: subscription scope.
-   *Who*: the human bootstrap identity (§7.1), and the stack only verifies them
-   (step 4). Moving them into the pipeline is §12.4's open question and is not
-   part of this plan. *Blocks*: step 4 — assigning them afterwards means the
-   first account was created without them, which is what they exist to prevent.
+4. **Policy assignments**, deferred on 2026-12-04 and **not blocking**. In this
+   order, when they are wanted: (a) allowed locations, Deny, explicit US list;
+   (b) permitted deployment SKUs, pinned to `GlobalStandard`; (c) optionally, the
+   preview "approved Registry Models" definition with its API version pinned.
+   *Where*: **`rg-foundry`, not the subscription.** *Who*: the human bootstrap
+   identity (§7.1). Moving them into the pipeline is §12.4's open question.
+
+   **Why deferred, and why the scope changed.** The original item put them at
+   subscription scope, which was written for the dedicated Foundry subscription
+   §3.2 recommended. The subscription in use is `WorkBench`, shared (§3.2a), so a
+   subscription-scope location Deny would bind workloads that have nothing to do
+   with Foundry — a live risk to somebody else's resources, not a theoretical
+   one. At `rg-foundry` scope the assignments still cover the account and its
+   deployments, which is the whole intent, and the only identity that can write
+   there is the deploy SP, already bounded by RBAC to one resource family. The
+   policy would therefore constrain an identity that is already constrained.
+
+   **The residual, stated rather than implied:** nothing stops a human with
+   `Owner` on the subscription from creating a Foundry resource elsewhere, or a
+   deployment on a SKU other than `GlobalStandard`. Azure's own audit trail is
+   the control against that, which is what §3.3 already says for
+   portal-created resources. Adding the assignments later is purely additive:
+   nothing in the stack depends on them.
 5. **Deploy app registration + service principal**, out of band. Record
    `client_id`, `tenant_id`, `subscription_id`. *Blocks*: step 3.
 6. **Federated identity credential** on that app: issuer
@@ -1274,6 +1391,18 @@ Every item names what it blocks. "Phase N" refers to §9.
    `repo:thegoodparty/ops:environment:azure-deploy`. *Blocks*: step 3.
    *Verify*: it is created successfully even when the subject is wrong, and the
    error only appears at token exchange — so the first `pulumi up` is the test.
+   **Trap, added 2026-12-04 after it cost a merged-and-failed run:** the portal's
+   *GitHub Actions deploying Azure resources* flow now defaults to the
+   **immutable, ID-based subject** —
+   `repo:thegoodparty@49046593/ops@1150112015:environment:azure-deploy`. GitHub
+   presents the name-based form unless the repository has opted into immutable
+   subject claims, and this one has not (`use_immutable_subject: false`), so the
+   generated credential can never match and the failure is
+   `AADSTS700213: No matching federated identity record found`. Read the
+   **Subject identifier** field before saving and make sure it has no `@` in it.
+   Do **not** fix this by enabling immutable subjects on the repository: that
+   changes the `sub` for every workflow, and the AWS roles' trusts pin the
+   name-based form.
 7. **The `azure-deploy` GitHub environment**: deployment branch policy `main`
    only; required reviewers optional but recommended. *Blocks*: step 3.
 8. **RBAC**: `Cognitive Services Contributor` for the deploy SP on `rg-foundry`;
@@ -1304,8 +1433,14 @@ Every item names what it blocks. "Phase N" refers to §9.
     its CODEOWNERS entry requires. *Blocks*: step 3.
 13. **Quota**: request TPM for each chosen deployment, on Global Standard.
     *Where*: the Azure portal, per subscription, per model, per deployment type.
-    *Blocks*: step 4's deployments actually serving. Expect this to be the
-    longest lead time in the whole plan (§11).
+    *Blocks*: step 4's deployments actually serving.
+
+    **Corrected 2026-12-04: the quota *tier* is the gate, not the request.**
+    A subscription on Foundry's Free Tier (Tier 0) holds 0 TPM for current models
+    and is **not eligible to submit any quota request**, so this item is not a
+    long lead time — it is a hard block with a different remedy. See §3.2b. Check
+    the tier before promising a step-4 deployment; the account will create and
+    the deployment will not.
 14. **Runtime app registration + service principal** for Bifrost, with
     `disableLocalAuth: true` on the account and `Cognitive Services OpenAI User`
     on it. *Blocks*: step 6.
@@ -1737,23 +1872,40 @@ workflows" — and the consumer lands once it is applied.
 4. **`utils/foundry-models.ts` + the encapsulation.** The model module with one
    entry (the `covered` class that is most certainly deployable — `gpt-6.2-sol`),
    the account component with `disableLocalAuth: true`, `customSubDomainName`,
-   `networkAcls` restricted to the NAT EIP with `defaultAction: Deny`. **The
-   Policy assignments are not in this stack** — they are §7.1 item 4, the
-   human bootstrap identity's, and this step *verifies* them rather than owning
-   them. Three reasons, and the first is the one that would have failed the
-   apply: the deploy SP holds `Cognitive Services Contributor` on the resource
-   group, which cannot create `Microsoft.Authorization/policyAssignments`;
-   item 4 requires the assignments to exist before any account does, which a
-   same-stack apply cannot guarantee without an explicit `dependsOn`; and §12.4
-   leaves the residual — that the identity applying a policy can remove it —
-   as an open decision. Owning them here would settle that by accident.
+   `networkAcls` restricted to the NAT EIP with `defaultAction: Deny`, SKU `S0`,
+   and the deployment at `GlobalStandard` with its capacity. **The Policy
+   assignments are not in this stack and are not part of this step** — they are
+   §7.1 item 4, deferred on 2026-12-04 (§3.2a). The reasons they are not the
+   stack's to own survive that deferral: the deploy SP holds `Cognitive Services
+   Contributor` on the resource group, which cannot create
+   `Microsoft.Authorization/policyAssignments`, and §12.4 leaves the residual —
+   that the identity applying a policy can remove it — as an open decision.
 
-   **Acceptance:** `pulumi up` green; `az cognitiveservices account keys list`
-   fails (local auth is off); `az cognitiveservices account create -l eastasia`
-   in the subscription is **denied by policy** with a message naming the
-   assignment; `az policy assignment list` shows both, at subscription scope,
-   with the SKU pinned to `GlobalStandard`; the deployment's SKU reads
-   `GlobalStandard`.
+   **Acceptance:** `pulumi up` green; the account exists with
+   `disableLocalAuth: true` and a `networkAcls` whose `defaultAction` is `Deny`
+   with one `ipRules` entry; and `pulumi preview` on a second run reports no
+   changes. The egress address arrives as stack config
+   (`azure-native:egressIp`, from the repository variable
+   `AZURE_NAT_EGRESS_IP`, which carries the workbench stack's `natEgressIp`
+   output) rather than as a literal, because this workflow applies on every push
+   to `main` and a placeholder would be a red deploy on every merge. The re-pin
+   step goes in the runbook step 5 writes.
+
+   **The deployments are gated, and that is a correction (2026-12-04).** They are
+   created only when `azure-native:createDeployments` is true, which the workflow
+   sets from a committed `AZURE_CREATE_DEPLOYMENTS`, not a repository variable.
+   The default is false. The reason is the same one that makes the egress address
+   config: this workflow applies automatically, and a deployment that a Tier 0
+   subscription refuses (§3.2b) would leave `main` red on every merge for a
+   reason no code change fixes. The account — its ACLs and `disableLocalAuth` —
+   is the security-relevant half and is created either way. Turning the
+   deployments on is a one-line commit once the tier moves.
+
+   **The deployment is the part that can fail on quota, and that is expected.**
+   On a Tier 0 subscription the account creates and the deployment is refused
+   (§3.2b). If that happens, the account half is still worth keeping and the
+   deployment becomes its own follow-up PR once the tier moves — the ACLs are the
+   security-relevant half and they do not depend on quota.
 
    **What is deliberately not asserted here: that a call succeeds.** After this
    step the only identity in the subscription is the deploy SP, holding a
@@ -1761,8 +1913,8 @@ workflows" — and the consumer lands once it is applied.
    its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 6.
    A positive-path check would need a data-plane identity that does not exist
    yet, so the **positive half moves to step 6**, where a real credential and a
-   hand-minted key exist. That leaves this step proving the two denials (no local
-   auth, no region outside the policy) and step 6 proving the allow, which is
+   hand-minted key exist. That leaves this step proving the denial (no local
+   auth, and a default-deny network ACL) and step 6 proving the allow, which is
    the honest split rather than a check that would silently pass by failing.
 
    **Rollback:** `pulumi destroy` in the new stack. It removes the account, its
@@ -2115,7 +2267,7 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 1 | **The subscription decision**: new dedicated subscription or a resource group in an existing one (§3.2) | **Blocking** | Steps 2–8 entirely, and the RBAC scope in every one. This is also the pre-step act §3.2 describes: the subscription exists before the stack, and its id is the variable item 2 supplies |
 | 2 | **Tenant id, deploy app's client id, subscription id**, and the federated credential on `repo:thegoodparty/ops:environment:azure-deploy` | **Blocking** | Step 3's first apply |
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
-| 4 | **Policy assignments in place** before the first account: allowed locations (Deny, US list) and the permitted deployment SKU | **Blocking** | Step 4 — afterwards is too late to be a control |
+| 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
 | 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account | **Blocking** | Step 6 (and step 4 cannot assert the positive path without it) |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
 | 7 | **Quota** for those deployments on Global Standard | Blocking for *serving*, not for merging | Step 4's deployment, step 6's smoke call |
@@ -2174,6 +2326,13 @@ reading is the proof.
 - *Reclaimed quota* — Azure can reclaim unused quota. A dormant provider is
   exactly the workload that loses it. This is the most likely denial in the whole
   plan, and the mitigation is a documented re-request, not a control.
+- *Quota tier, which is not a parameter we set* (added 2026-12-04). The
+  subscription is on Foundry's Free Tier (Tier 0): 0 TPM for current models, and
+  **not eligible to request an increase**. Unlike the reclaimed-quota case there
+  is no re-request to document — the remedy is a tier assignment from Microsoft,
+  and until it lands the deployment cannot be created at all (§3.2b). The plan
+  discovered this at step 4, which is the argument for checking the tier at step
+  1 rather than promising a deployment date.
 - *Portal drift generally* — Pulumi does not correct resources created outside
   it. The only defence is that the deploy SP is the only writer and humans hold
   no standing write, which §7.1's RBAC + PIM model provides.
@@ -2308,10 +2467,11 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
 3. **Which subscription, and who owns it?** §3.2 recommends a dedicated one; that
    is a billing and ownership decision, not an engineering one.
    **Blocks step 2.**
-4. **Do the Policy assignments stay a human act forever?** Step 4 decides the
-   *mechanics* — they are created by the human bootstrap identity and the stack
-   only verifies them — because the deploy SP cannot create them without a
-   subscription-scope role it should not hold. What is still open is whether that
+4. **Do the Policy assignments stay a human act forever?** The *mechanics* are
+   settled: they are created by the human bootstrap identity when they are
+   created at all, because the deploy SP cannot create them without a
+   subscription-scope role it should not hold. They are deferred as of
+   2026-12-04 (§3.2a), which moves this question later without answering it. What is still open is whether that
    is permanent: moving them into the pipeline later means granting
    `Resource Policy Contributor` and accepting the residual recorded in §7.1,
    that the identity applying a policy can remove it. Nothing blocks on the
