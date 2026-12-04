@@ -30,11 +30,15 @@ than defaults:
 1. **A fifth Pulumi project, `deploy-gcp/`, one stack
    `organization/gcp/main`.** Not resources added to an existing stack, and not
    a shared stack with another `deploy-*` tree. §2.
-2. **No service-account key in CI.** The deploy identity is reached through
-   Workload Identity Federation from the GitHub OIDC token, and the provider is
-   pointed at the impersonated service account rather than at a credentials
-   file. A static key is the fallback only if federation is refused by an
-   organization policy, and §5.4 records what that costs.
+2. **No service-account key in CI, and no provider-side impersonation.** The
+   deploy identity is reached through Workload Identity Federation from the
+   GitHub OIDC token; `google-github-actions/auth` performs the exchange and the
+   provider consumes the resulting Application Default Credentials. The provider
+   is deliberately **not** pointed at `impersonateServiceAccount` — in CI that
+   would ask the deploy account to impersonate itself, which needs
+   `roles/iam.serviceAccountTokenCreator` on itself and which §3.3 does not
+   grant (§5.1, §6.2). A static key is the fallback only if federation is refused
+   by an organization policy, and §5.4 records what that costs.
 3. **The GitHub-side trust is pinned to the workflow file as well as the ref, if
    Google will evaluate that condition — and step 2's first run settles it.** The
    condition is worth attempting because `job_workflow_ref` is an ordinary claim
@@ -113,7 +117,7 @@ attribute condition (§5.2) would name it too — and renaming later is two trus
 edits and a token exchange that fails in a way that reads like a trust bug. The
 same argument as `foundry-backup-provider.md` §3.5. The name is `deploy-gcp/`,
 the workflow is `deploy-gcp.yml`, and the GitHub environment is **`gcp-deploy`**
-whether or not the §5.2 fallback is the one step 0 ends up with: the environment
+whether or not the §5.2 fallback is the one 2a ends up selecting: the environment
 is worth declaring either way, because it is where an approval gate can sit and
 because adding one later is a subject change rather than a workflow change. If
 the answer to §12.3 is a different name, every occurrence in this document
@@ -298,16 +302,33 @@ both are in the shipped type definitions at `@pulumi/gcp@10.6.0`:
   what `google-github-actions/auth` leaves in the environment; it is the
   simpler configuration and the one a local preview can share.
 
-**Recommendation: `impersonateServiceAccount` in the provider, with the token
-exchange done by `google-github-actions/auth` in the workflow.** Three reasons:
-the workflow step is the documented path and its failure messages are its own;
-the credential never becomes a provider input in the Pulumi state's diff
-surface; and a local preview run by an engineer with
-`gcloud auth application-default login` and
-`gcloud config set auth/impersonate_service_account` exercises the same provider
-code path (§9 step 4). The `externalCredentials` form is recorded here because it is
-the fallback if the action's environment is not visible to `pulumi` for any
-reason, and because it is the only form that shows precisely what is exchanged.
+**Recommendation: the provider sets neither field.** `google-github-actions/auth`
+performs the exchange in the workflow and leaves the deploy service account's own
+token in Application Default Credentials; the provider reads ADC and nothing
+else. Four reasons:
+
+- **`impersonateServiceAccount` would be self-impersonation in CI.** The
+  account whose token is already in ADC is the one the field names, and Google
+  requires `roles/iam.serviceAccountTokenCreator` on the target account for that
+  call. §3.3 does not grant it, so the provider would fail on the first real API
+  call — step 3, not step 2 — with a 403 from `generateAccessToken`. §6.2
+  records this where the provider is declared.
+- `externalCredentials` is the more explicit form and it does work, but the
+  program would have to read the OIDC token and the STS audience from the
+  environment itself and hand them to the provider, which duplicates what the
+  action already did and puts a token into a Pulumi input.
+- The credential never becomes a provider input, so it cannot appear in the
+  state's diff surface or in a preview.
+- A **local** preview reaches the same identity a different way:
+  `gcloud auth application-default login --impersonate-service-account=<sa>`
+  (or `gcloud config set auth/impersonate_service_account`), which needs the
+  operator to hold `serviceAccountTokenCreator` on the deploy account. Same
+  provider configuration, different credential path — and the operator's grant
+  is recorded in phase 0 rather than assumed (§6.3, §9 phase 0b).
+
+`externalCredentials` is recorded above because it is the fallback if the
+action's environment is not visible to `pulumi` for any reason, and because it is
+the only form that shows precisely what is exchanged.
 
 ### 5.2 The GitHub-side trust: the pin this *can* have, with one untested link
 
@@ -384,11 +405,31 @@ ever needs to widen the AWS trust afterwards.
 the environment subject — `repo:thegoodparty/ops:ref:refs/heads/main`,
 `repo:thegoodparty/ops:environment:gcp-deploy` — which is what
 `foundry-backup-provider.md` §7.1 does for Entra, for the same class of reason.
-Say plainly what it costs: **any workflow file on `main`** can then assume a
-write-capable identity, which is the gap the AWS `job_workflow_ref` pin exists
-to close. §12.2 refuses to let that become the default without a test.
+Say plainly what it costs, because it is worse than "any workflow on `main`":
 
-Two mechanics worth writing down before step 0, because each is a silent
+- **The environment subject carries no ref.** A job on *any branch* that
+  declares `environment: gcp-deploy` and requests an OIDC token presents
+  `repo:thegoodparty/ops:environment:gcp-deploy`. The environment subject is
+  not narrowed by the main-ref subject beside it — they are ORed.
+- **The only thing that narrows it is a deployment branch policy on the GitHub
+  environment**, which GitHub does not create by default: the first workflow that
+  references an environment creates it with **no protection rules**
+  (`policies.ts:434-437` makes the same point for the Azure environment). A
+  branch that never merges is not covered by CODEOWNERS on
+  `.github/workflows/`, so that policy is the control, not the review.
+- Therefore the fallback is only acceptable with a `gcp-deploy` environment
+  whose deployment branch policy admits `main` **only**, created and verified as
+  a phase 0 action (`gh api repos/thegoodparty/ops/environments/gcp-deploy`
+  showing `deployment_branch_policy` restricted to `main`), before any write
+  role is bound. §9 phase 0b carries it and §12.2 makes it a precondition for
+  accepting the fallback.
+
+The AWS side does not have this problem because `opsWorkflowTrust` pins
+`job_workflow_ref` to `@refs/heads/main` independently of the subject
+(`:491-497`). §12.2 refuses to let the fallback become the default without a
+test and without that policy.
+
+Two mechanics worth writing down before phase 0, because each is a silent
 failure rather than an error:
 
 - **The environment claim is only issued to a job that declares one.**
@@ -403,12 +444,16 @@ failure rather than an error:
   Measured: the ref-form subject is **41**
   (`repo:thegoodparty/ops:ref:refs/heads/main`), the environment-form subject is
   **44** (`repo:thegoodparty/ops:environment:gcp-deploy`), and the two
-  subject-customization templates GitHub documents are **124** and **120**. The
-  `job_workflow_ref` value is 104 characters on its own, so a subject that
-  carried it would be over the limit — which is why it belongs in an
-  `attribute.*` and not in the subject.
+  subject-customization templates GitHub documents are **124** and **120**, and
+  the `job_workflow_ref` value this plan pins is **65**
+  (`thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main`). So
+  length is *not* the reason it belongs in an `attribute.*`: 41 and 65 composed
+  fit under 127. The reason is that customizing the subject is a
+  **repository- or organization-wide** OIDC setting which changes the `sub`
+  format for every workflow in scope, not a per-workflow choice. An attribute
+  condition avoids touching that setting at all.
 
-The compensating controls, whichever form step 0 proves, are:
+The compensating controls, whichever form 2a proves, are:
 
 - The deploy identity's IAM is project-scoped to a dedicated project (§3.2) and
   holds no `resourcemanager.projectIamAdmin` (§3.3), so a workflow that ran
@@ -551,7 +596,7 @@ block. Each change is load-bearing:
   (or `gcloud config set auth/impersonate_service_account`), which needs the
   operator to hold `roles/iam.serviceAccountTokenCreator` on the deploy service
   account. That grant is **the human's, not the stack's** and is recorded in
-  phase 0's runbook (§9 step 0).
+  phase 0's runbook (§9 phase 0b).
 - **Preview mode**: `PULUMI_MODE=preview` → `stack select` without `--create`,
   two-pass `preview --json` + `preview --diff`, never `up`, exactly
   `docs/pr-previews.md` step 5.
@@ -720,7 +765,17 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
         - "deploy-gcp/**"
         - ".github/workflows/deploy-gcp.yml"
         - "utils/accounts.ts"
+    workflow_dispatch:
   ```
+
+  **`workflow_dispatch` is load-bearing, not a convenience.** Step 2's checks
+  need the workflow to run when nothing under `deploy-gcp/` changed — the
+  second-run no-op proof, and check 2's attempt against a deliberately broken
+  condition. An empty commit matches no path, so the `push` filter skips the
+  workflow and the operator would be testing nothing. The same for 2a's probe:
+  **its trigger must be dispatch-only** (`on: workflow_dispatch` and no `push`),
+  because a `push` trigger with no `paths` filter fires on every push to
+  `main` until the probe is deleted.
 
   The last entry is there for the same reason `deploy-infrastructure.yml:23-27`
   lists it: the AWS role's `job_workflow_ref` pin names the workflow file, so a
@@ -797,39 +852,83 @@ Status is derived from those PRs and is never written back into this document
 touching `docs/` cannot be bot-approved, which is correct for a plan.
 
 **Phase 0 — the Google side, which is not a PR.**
-If step 2 has to be abandoned, the console work is undone by hand and in this
-order: remove the `workloadIdentityUser` binding, delete the provider and then
-the pool, delete the deploy service account, and finally the project if it
-existed only for this. Nothing in the repository can do it, which is the cost of
-keeping the credential setup out of a PR and is why the runbook step 9 in §10 is
-"written and reviewed" rather than "noted".
 
-0. Project, billing link, API enablement, deploy service account, workload
-   identity pool and provider, the `workloadIdentityUser` binding, and the
-   organization-policy checks in §3.4. Done by hand and recorded in a runbook in
-   the style of `docs/google-group-sync-credentials.md` — a credential setup that
-   lives in a console is a document, not a PR, and the group-sync page exists
-   because every step's output is the next step's input. **Acceptance**: a token
-   three things, and none of them is a workflow token exchange — phase 0 cannot
-   do one, because `deploy-gcp.yml` does not exist yet:
+Done by hand and recorded in a runbook in the style of
+`docs/google-group-sync-credentials.md` — a credential setup that lives in a
+console is a document, not a PR, and the group-sync page exists because every
+step's output is the next step's input.
 
-   - Google **accepts** the provider's attribute mapping and attribute condition
-     (§5.2), including the `job_workflow_ref` form. A pool conditioned on a
-     workflow file that does not exist yet is inert until something presents the
-     claim, so this is a create-and-inspect, not a call;
-   - an access token **for the deploy service account** can be produced, by the
-     same path a local preview uses:
-     `gcloud auth print-access-token --impersonate-service-account=<sa>`. This is
-     what proves the `workloadIdentityUser` binding and the operator's
-     `serviceAccountTokenCreator` grant, and it is a different path from the
-     workflow's, deliberately;
-   - `gcloud projects get-iam-policy <project>` shows exactly the bindings in
-     §3.3 and nothing else, and
-     `gcloud iam workload-identity-pools providers describe-oidc` shows the
-     condition verbatim.
+It is **two blocks, 0a and 0b, with step 2a between them**, and the split is not
+cosmetic: 2a has to present a token to a pool that exists, and it must do so
+*before* anything can be done with that token, which is the whole difficulty the
+earlier single block had.
 
-   The workflow's own token exchange is **step 2's** acceptance, and §9 step 2
-   says which checks distinguish the pin from the fallback.
+**0a — everything that carries no authority.**
+
+- The project, its billing link, and the APIs it needs enabled (§3.2, §3.4).
+- The organization-policy checks: `gcloud resource-manager org-policies describe
+  constraints/iam.disableServiceAccountKeyCreation` and
+  `constraints/iam.allowedPolicyMemberDomains` (§3.4). If the first is enforced,
+  federation is the only path and §5.4's fallback is gone; if the second refuses
+  a `principalSet`, the plan stops here.
+- The workload identity pool and the OIDC provider, with the attribute mapping
+  and the attribute condition of §5.2 — including the
+  `attribute.job_workflow_ref` mapping, which is the point of 2a.
+- **A probe-only service account with no role bindings at all**, and the
+  `roles/iam.workloadIdentityUser` binding that lets the pool impersonate *it*.
+  This is the identity step 2a presents a token to, so a successful probe
+  exchange can do nothing. It is deleted by 0b, after 2a.
+- **Acceptance**, all of it read-back rather than assumed:
+  - `gcloud iam service-accounts get-iam-policy <probe-sa>` shows exactly one
+    `roles/iam.workloadIdentityUser` binding, and its `members` is the
+    `principalSet` matching `attribute.repository_owner='thegoodparty'` — **this
+    is the check that actually tests the binding**, and it must be on the service
+    account's own policy, not the project's;
+  - `gcloud iam workload-identity-pools providers describe-oidc` shows the
+    attribute mapping and the condition verbatim, including the
+    `job_workflow_ref` clause;
+  - `gcloud projects get-iam-policy <project>` shows **no deploy or probe
+    service-account role at all** — §3.3's role cannot be bound until §12.1a
+    names the resource class, and a role on the wrong scope here is the mistake
+    this check exists to catch.
+
+**2a runs here, between 0a and 0b** (§9 step 2a). It is required by step 2, not
+optional. Its PR order is free — it does not depend on step 1 — and what waits
+on it is **0b**, which writes the condition it selects, and then step 2.
+
+
+
+**0b — the authority, after 2a has told us which condition to write.**
+
+- The **deploy** service account, and the `roles/iam.workloadIdentityUser`
+  binding for it, written with whichever condition 2a proved: the
+  `job_workflow_ref` form if the probe failed as it should, the ref-plus-
+  environment form if it did not (§5.2).
+- If the fallback is in use: the `gcp-deploy` **GitHub environment with a
+  deployment branch policy admitting `main` only**, verified with
+  `gh api repos/thegoodparty/ops/environments/gcp-deploy` (`deployment_branch_policy`
+  restricted to `main`). Without it the environment subject admits any branch,
+  which §5.2 records as the fallback's real cost.
+- The operator's `roles/iam.serviceAccountTokenCreator` on the **deploy**
+  account, for local previews (§6.3). It is a human grant and it is the one
+  thing here that is not the pipeline's.
+- The probe-only service account from 0a, and its binding, deleted.
+- §3.3's role for the deploy account, once §12.1a names it. A stack with no
+  resource in it needs no role, so nothing is blocked on this before step 3.
+- **Acceptance**: `gcloud iam service-accounts get-iam-policy <deploy-sa>` shows
+  the one `workloadIdentityUser` binding with the condition 2a selected;
+  `gcloud auth print-access-token --impersonate-service-account=<deploy-sa>`
+  succeeds **as the operator** (it proves the operator's grant, not the
+  binding — the binding is the previous check); and the probe account is gone
+  from `gcloud iam service-accounts list`.
+
+**If step 2 has to be abandoned**, the console work is undone by hand and in this
+order: remove both `workloadIdentityUser` bindings, delete the provider and then
+the pool, delete the deploy service account, delete the `gcp-deploy` environment
+if it was created, and finally the project if it existed only for this. Nothing
+in the repository can do it, which is the cost of keeping the credential setup
+out of a PR and is why §10's runbook item is "written and reviewed" rather than
+"noted".
 
 **Phase 1 — the identity, and an empty stack.**
 
@@ -857,52 +956,67 @@ keeping the credential setup out of a PR and is why the runbook step 9 in §10 i
    `deploy-gcp.yml`, `@pulumi/gcp` in `package.json`, `deploy-gcp/**/*.ts` in
    `tsconfig.json`, `'deploy-gcp/*.test.ts'` in the test script. The stack
    contains one export (the resolved project id) and no resources.
-   **Acceptance**: the workflow runs on `main`, exchanges the GitHub token,
+   **Prerequisite**: step 2a has run and 0b has written the condition it
+   selected. **Acceptance**: the workflow runs on `main`, exchanges the GitHub token,
    logs in to the S3 backend, and `pulumi up` succeeds having created nothing. A
    second run is a no-op, which also proves the environment subject in the AWS
    trust is right (a missing one is an `AccessDenied` at the first assume, not a
-   Pulumi error). The three checks, run once and recorded in the PR body:
+   Pulumi error). Both runs are `workflow_dispatch` (`gh workflow run
+   deploy-gcp.yml`), not empty commits: the workflow has a `paths` filter, so an
+   empty commit triggers nothing and would be a test of the operator's patience.
+   The run counts, recorded in the PR body:
 
-   1. a token exchange with the `job_workflow_ref` condition in place (§5.2's
-      preferred form) **succeeds**;
-   2. the same, with one character of the workflow path changed in the pool's
-      condition, **fails**;
-   3. a run from a **different** workflow file on `main` **fails** — the only
-      check that distinguishes the pin from the ref-only fallback.
+   1. **first dispatch**: the token exchange succeeds against the condition 0b
+      wrote (the `job_workflow_ref` form, unless step 2a proved otherwise), and
+      `pulumi up` creates nothing;
+   2. **second dispatch**: no changes, which is the provider-idempotence half.
 
-   Check 3 needs a second `main` workflow with `id-token: write`, and there is
-   none to borrow: `pulumi-preview.yml` is `pull_request`-only, and `deploy.yml`
-   would have to be edited to attempt an exchange it never tries. That probe is
-   **its own step, 2a**, not an improvisation inside this one.
-   **Checks 1 and 2** are run by the operator as console edits to the live
-   attribute condition: check 2 flips one character of the workflow path, the
-   exchange is attempted by pushing an empty commit to `main` (which re-runs
-   `deploy-gcp.yml`), and the original condition is restored afterwards and the
-   restoration is verified with `describe-oidc` before the step closes. If the
-   condition is left edited, the deploy path stays broken with a token-exchange
-   failure that reads like a trust bug.
+   **What the pin itself was proved by is step 2a, not this step.** The probe is
+   where a success and a failure are compared against a known-good control; by
+   the time step 2 runs, the condition has already been selected on evidence and
+   this step only has to show that the real workflow satisfies it. Repeating the
+   negative case here would be re-running 2a with more moving parts.
    **Rollback**: revert step 2's PR (the stack directory, the workflow and the
    two config edits); **no Google resource is removed by that**, because step 2
    creates none. Undoing the pool, provider, service account and binding is a
-   phase 0 runbook action (§9 step 0's "undo"), not a revert.
+   phase 0 runbook action (§9 phase 0's "undo"), not a revert.
    **Human-owned**: yes — `package.json` and `tsconfig.json`.
 
-2a. **The trust probe, and only when step 2 needs it.** A minimal
-   `.github/workflows/gcp-trust-probe.yml`: `on: push: branches: ["main"]`,
-   `permissions: { contents: read, id-token: write }`, **no** `environment`
-   (the point is to present the *ref* subject and a different
-   `job_workflow_ref`), one step that runs `google-github-actions/auth` against
-   the same pool and prints only whether it succeeded. It lands **before** phase
-   0 binds any write role to the deploy service account — or, if the binding is
-   already there, against a probe-only service account with no roles — so that
-   the worst case for check 3 is an identity that can do nothing.
-   **Acceptance, and the answer it must produce:** the exchange **fails** with
-   the `job_workflow_ref` condition in place. If it succeeds, the pin does not
-   bind, §5.2's preferred form is false, the fallback applies, and the probe's
-   output goes in step 2's PR body as the reason.
-   **Rollback**: revert the probe's PR. It exists for one run, and its deletion
-   is part of this step, not a follow-up: a probe on `main` is a `main`-ref
-   credential path for as long as it lives.
+2a. **The trust probe: a PR that must land after 0a and run before 0b.** Its
+   position in the numbering is about dependency, not PR order — it can merge
+   before or after step 1, and nothing but 0b waits on it. A
+   minimal `.github/workflows/gcp-trust-probe.yml`:
+
+   - `on: workflow_dispatch` **only**. No `push` trigger: without a `paths`
+     filter it would fire on every push to `main` for as long as it exists, and
+     with one it would be untriggerable without a dummy commit.
+   - `permissions: { contents: read, id-token: write }`, **no** `environment` —
+     the point is to present the *ref* subject and this file's own
+     `job_workflow_ref`.
+   - One step that runs `google-github-actions/auth` against the same pool,
+     targeting **0a's probe-only service account** (no roles), and prints only
+     succeed/fail.
+
+   **Two runs, positive control first.** A failure on its own proves nothing: a
+   wrong audience, a typo in the pool id, or a missing `workloadIdentityUser`
+   binding all fail the exchange too.
+
+   1. **Control:** with the `job_workflow_ref` clause removed from the provider's
+      condition, dispatch the probe. It must **succeed**. That proves the pool,
+      the provider, the mapping and the binding are all correct, and that the
+      token does reach the exchange.
+   2. **The test:** restore the `job_workflow_ref` clause exactly, dispatch
+      again. It must **fail**, and the log must show Google rejecting the
+      condition (not a 404 or a typo).
+
+   If run 2 **succeeds**, the pin does not bind: §5.2's preferred form is false,
+   the ref-plus-environment fallback applies, 0b writes that condition instead,
+   and this probe's output goes in step 2's PR body as the reason.
+
+   **Rollback**: revert the probe's PR and delete 0a's probe account (0b does
+   that anyway). A probe on `main` is a `main`-ref credential path for as long
+   as it lives, so it exists for two dispatches and the revert is part of the
+   step, not a follow-up.
    **Human-owned**: yes — `.github/workflows/` is owned by `*`.
 
 **Phase 2 — the resource class, which waits on a decision.**
@@ -942,7 +1056,7 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 | 1 | **Which project** (§12.1, §3.2): dedicated or existing, its id and number | **Phase 0**, and therefore step 2; the provider input and every binding's scope |
 | 2 | **The resource class** (§12.1a): what the stack is for | Step 3; the role in §3.3; the whole shape of the diff |
 | 3 | **The organization-policy answers** (§3.4): key creation and allowed policy member domains | Step 0's exit path — if federation is refused, this plan stops |
-| 4 | **The deploy service account**, the workload identity pool and provider, the `workloadIdentityUser` binding, and the operator's `serviceAccountTokenCreator` grant for local previews | **Phase 0** (§9 step 0); step 2 only consumes it |
+| 4 | **The deploy service account**, the workload identity pool and provider, the `workloadIdentityUser` binding, the `gcp-deploy` environment with a `main`-only branch policy, and the operator's `serviceAccountTokenCreator` grant for local previews | **Phase 0** (§9 0a and 0b); step 2 only consumes it |
 | 5 | **`@pulumi/gcp` is human-owned**, so somebody on `@thegoodparty/gp-contrib` reviews the `package.json`/`tsconfig.json` change | Step 2 |
 | 6 | **The one-new-role ruling** (§12.6) | Step 1 |
 
@@ -952,7 +1066,7 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 | --- | --- | --- |
 | 7 | Labels convention confirmed (key names; lowercase, digits, `_` and `-` only) | Step 3 |
 | 8 | Billing budget and alerting for the project | Nothing in the plan; the `foundry-backup-provider.md` §11 cost argument without a subscription boundary |
-| 9 | The runbook for the console half (§9 step 0) written and reviewed | Step 2's first apply, so that the setup is reproducible |
+| 9 | The runbook for the console half (§9 phase 0, in its 0a/0b split) written and reviewed | Phase 0a, so that the setup is reproducible |
 
 ### Tier 3 — genuinely deferrable
 
@@ -966,9 +1080,9 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 
 **Almost every Google-side fact here is read, not run.** The token exchange, the
 pool's attribute condition, the impersonation binding, the exact predefined role
-names and the two organization policies are all **console** until step 0 runs.
+names and the two organization policies are all **console** until phase 0 runs.
 That is the same honesty `foundry-backup-provider.md` §11 asks for, and it is
-sharper here because step 0 is not a PR and cannot be reviewed.
+sharper here because phase 0 is not a PR and cannot be reviewed.
 
 **The `job_workflow_ref` pin is the plan's central uncertainty, not a known
 residual.** §5.2 targets it and says why the claim should be available; whether
@@ -1018,14 +1132,26 @@ without an answer.
 2. **If Google refuses the `job_workflow_ref` condition, is the fallback
    acceptable?** §5.2 makes the custom-attribute condition the target and the
    ref-plus-environment form the fallback. What is genuinely the engineer's call
-   is whether the fallback is good enough: it lets any workflow on `main` assume a
-   write-capable identity, which is the control the AWS side refused, and the
-   alternative is "no stack until the stronger condition works". **Does not block
-   step 1** — the AWS role's trust registers both subjects either way (§7.1), so
-   it needs no change whichever Google-side form wins — and **does not block step
-   2**, whose first run is what proves the condition. It blocks **step 3**, the
-   first step that spends the credential on a real resource. The answer can
-   legitimately be "run step 2 and tell me what the token exchange did".
+   is whether the fallback is good enough — and the answer depends on a control
+   the plan does not otherwise need:
+
+   - The environment subject `repo:thegoodparty/ops:environment:gcp-deploy`
+     carries **no ref**, so without protection a job on *any branch* that
+     declares the environment can present it. Not "any workflow on `main`", as
+     the first draft said.
+   - What narrows it is the `gcp-deploy` environment's **deployment branch
+     policy** admitting `main` only, which GitHub does not create by default.
+     §9 phase 0b creates and verifies it, and that verification is a
+     **precondition** for accepting the fallback, not an optional extra.
+   - With the policy in place the fallback costs "any workflow on `main`" and
+     nothing more; without it, it costs far more than the AWS side would ever
+     accept.
+
+   **Does not block step 1** — the AWS role's trust registers both subjects
+   either way (§7.1) — and **does not block step 2a**, which is what answers it.
+   It blocks **0b** (which condition to write, and the environment policy) and
+   therefore step 3. The answer can legitimately be "run 2a and tell me what the
+   probe did".
 3. **The names**: `deploy-gcp/`, `deploy-gcp.yml`, `github-actions-gcp-deploy`,
    `gcp-deploy`, `organization/gcp/main`, `name: gcp` in `Pulumi.yaml`. They are
    credential values, so renaming after step 2 is a rotation. §2.1 argues for
@@ -1039,8 +1165,8 @@ without an answer.
    the project itself. **Blocks step 3.**
 5. **If an organization policy blocks federation, is the answer a static key or
    nothing?** §5.4 recommends "nothing" and says why: the key is the control the
-   AWS side removed deliberately. **Blocks step 0's exit**, and it is worth
-   asking before step 0 is attempted rather than after.
+   AWS side removed deliberately. **Blocks phase 0a's exit**, and it is worth
+   asking before 0a is attempted rather than after.
 6. **Is a third scoped AWS role acceptable, or is the rule due a clarification?**
    §7.1 recommends one and gives the three alternatives it rejects, all for
    mechanical reasons rather than taste. `docs/deploy-role-trust.md`'s rule says a
