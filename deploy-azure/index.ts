@@ -42,7 +42,8 @@ const tenantId = config.get("tenantId");
 import {
   createDeploymentsConfigKey,
   createFoundry,
-  egressIpConfigKey,
+  WORKBENCH_EGRESS_OUTPUT,
+  WORKBENCH_STACK,
 } from "./foundry";
 import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
 
@@ -57,15 +58,25 @@ import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
 const resourceGroupName = config.get("resourceGroupName") ?? "rg-foundry";
 const accountName = config.get("accountName") ?? "goodparty-foundry";
 
+/**
+ * The address the Foundry account's network ACL allows.
+ *
+ * Read from the workbench stack rather than from a repository variable, so a
+ * recreated NAT updates the ACL on the next apply instead of leaving a pin
+ * nobody re-reads. `requireOutput` is deliberate: an absent output is a stack
+ * that was never applied, which is a failure worth naming rather than an
+ * `undefined` that reaches `ipRules` and becomes an unhelpful API error.
+ */
+const workbench = new pulumi.StackReference(WORKBENCH_STACK);
+const egressIp = workbench.requireOutput(WORKBENCH_EGRESS_OUTPUT) as pulumi.Output<string>;
+
 const foundry = createFoundry({
   resourceGroupName,
   location,
   accountName,
-  // From config, because `deploy-azure.yml` applies on every push to main: a
-  // placeholder committed here would be a red deploy on every merge. `deploy.sh`
-  // publishes it from `AZURE_NAT_EGRESS_IP`, which comes from the workbench
-  // stack's `natEgressIp` output.
-  allowedIp: config.get(egressIpConfigKey) ?? undefined,
+  // From the workbench stack's output, so the value cannot go stale. Applied
+  // here rather than passed as config because config would be a copy.
+  allowedIp: egressIp,
   // Off unless somebody says otherwise. The account is safe to create on a
   // Tier 0 subscription and the deployment is not (§3.2b), and this workflow
   // applies automatically, so the default has to be the one that cannot turn

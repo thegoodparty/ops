@@ -12,6 +12,16 @@
 # deploy-org.yml and deploy-workbench.yml are: path filters are per workflow,
 # so a Foundry change must not queue behind the delegate image build.
 #
+# **It does depend on `deploy-workbench` having applied once, and that is a
+# change from what this header first claimed.** The Foundry account's network
+# ACL allows the workbench NAT's elastic IP, read through a `StackReference`
+# to `organization/workbench/main` rather than copied into a repository
+# variable. Pulumi resolves no dependency across stacks: it reads that stack's
+# state and fails on a missing output. So a first run against a workbench stack
+# that has never been applied is a failure that names the output, by design —
+# the alternative is a pin in a variable that goes stale the moment the NAT is
+# recreated, and an Azure 403 that reads like a credential fault.
+#
 # No pull_request trigger, and there cannot be one: a job that declares the
 # environment presents the environment subject, and the credential is written
 # for that subject only. A pull_request run would fail the exchange. Review is
@@ -117,13 +127,6 @@ jobs:
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          # The workbench NAT's elastic IP, from the `workbench` stack's
-          # `natEgressIp` output. A repository variable rather than a literal in
-          # the program: this workflow applies on every push to main, so a
-          # placeholder committed in `foundry.ts` would be a red deploy on every
-          # merge until somebody replaced it. `deploy.sh` refuses to run without
-          # it, and the program refuses to create an account with no allowlist.
-          AZURE_NAT_EGRESS_IP: ${{ vars.AZURE_NAT_EGRESS_IP }}
           # Whether the model deployments are created. Not a variable on purpose:
           # the subscription is on Foundry's Free Tier, where 0 TPM means the
           # deployment cannot be created at all (§3.2b), and this workflow applies
