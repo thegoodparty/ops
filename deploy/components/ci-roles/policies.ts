@@ -1072,18 +1072,42 @@ export const githubActionsInfrastructureDeploy: PolicyDocument = {
 
 // The management-account half of the Azure deploy path, step 2 of
 // `docs/foundry-backup-provider.md`. Pulumi state lives in S3, so the apply
-// needs an AWS identity for the state and the passphrase only: exactly what
-// `pulumiBackendStatements("azure")` grants, and nothing beside it. No
+// needs an AWS identity for the state and the passphrase only. No
 // `sts:AssumeRole`, unlike the workbench and infrastructure roles - this
-// workflow has no second account to reach - and no other project's state
-// paths, which are what make the workbench role unusable here.
+// workflow reaches no second account.
+//
+// Read access to the `workbench` stack file is the one addition, and it is read
+// only. `deploy-azure/` resolves `organization/workbench/main`'s `natEgressIp`
+// output through a `StackReference`, because the Foundry account's network ACL
+// has to allow the address the Bifrost task actually egresses from, and a copy
+// of that address in a repository variable goes stale the moment the NAT is
+// recreated. A `StackReference` reads the producing stack's state file, so this
+// grants exactly that one object and no other part of the workbench project:
+// `pulumiBackendReadStatements(["workbench"])` would also repeat the bucket,
+// `meta.yaml` and passphrase statements this document already carries, and the
+// stack lock and backup paths are not something a read needs.
+//
+// That is a deliberate exception to the "nothing beside it" this comment used
+// to claim, and the reason is in `docs/workbench-account.md`'s "Cross-project
+// dependencies": revisit `StackReference` only for upstream values that
+// genuinely move. A NAT gateway's elastic IP does; an account id does not.
 //
 // The stack must be `organization/azure/main`, with `azure` state paths. Two
 // stacks sharing one state path collide on the lock, so reusing `workbench`
-// paths is not an option.
+// paths for the *azure* stack is not an option.
 export const githubActionsAzureDeploy: PolicyDocument = {
   Version: "2012-10-17",
-  Statement: pulumiBackendStatements("azure"),
+  Statement: [
+    ...pulumiBackendStatements("azure"),
+    {
+      Sid: "PulumiWorkbenchStateRead",
+      Effect: "Allow",
+      // Read only, and named for the reason it exists so a reviewer does not
+      // have to work out why the azure role touches another project.
+      Action: ["s3:GetObject"],
+      Resource: `${BUCKET}/.pulumi/stacks/workbench/*`,
+    },
+  ],
 };
 
 /**
