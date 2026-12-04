@@ -149,7 +149,7 @@ stack, and the preview role's read statements are the same shape (`:1093`). So:
 
 | Adding | Touches | New AWS role? | New workflow? | Backend grant? |
 |---|---|---|---|---|
-| **a stack** (`organization/gcp/sandbox`) | one matrix entry and one repository variable in the workflow, one stack-list entry and one project id in `deploy.sh`, one GCP project and service account by hand | No | **Yes — one line** | No |
+| **a stack** (`organization/gcp/sandbox`) | one entry in `deploy-gcp/projects.ts`, one matrix entry and one repository variable in the workflow, one GCP project and service account by hand | No | **Yes — one line** | No |
 | **a Pulumi project** (`deploy-gcp-data/`) | step 1 and step 2, again | Yes | Yes | Yes |
 
 Two "Yes" in the second row against none in the first is the whole reason for
@@ -253,12 +253,12 @@ step, and the third is the one the first draft got wrong:
        strategy:
          fail-fast: false
          matrix:
-           # One entry per Google Cloud project. The second project is one line
-           # here and one entry in deploy.sh's list, and no new workflow file.
+           # One entry per Google Cloud project. A second project adds one line
+           # here and one entry in deploy-gcp/projects.ts, and nothing else.
+           # The project id is NOT duplicated here: projects.ts is the only copy.
            stack: [main]
            include:
              - stack: main
-               project: goodparty-ops
                # A repository variable, not a secret: a service-account address
                # is not sensitive, and a secret would hide it from review.
                service_account: ${{ vars.GCP_DEPLOY_SA_MAIN }}
@@ -268,6 +268,10 @@ step, and the third is the one the first draft got wrong:
            with:
              workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
              service_account: ${{ matrix.service_account }}
+             # Forces the STS exchange now, instead of lazily when something
+             # reads a Google API. See below: without it step 2's green run
+             # proves nothing about the condition.
+             token_format: access_token
          - run: ./deploy.sh    # one stack, from GCP_STACK="${{ matrix.stack }}"
    ```
 
@@ -295,9 +299,29 @@ that makes a new stack cheap is not the seam that makes the credential cheap: a
 single deploy account with roles in three projects re-creates the blast radius
 §3.2 exists to prevent, and it makes the project boundary decorative. Each stack
 gets its own account, and its `workloadIdentityUser` binding carries the same
-**repository-scoped** `principalSet` and the same attribute condition — both are
-about the token, not about the target project, so they are written once and
-copied verbatim.
+**repository-scoped** `principalSet` and the same provider-level condition —
+both are about the token, not about the target project, so they are written
+once and copied verbatim.
+
+**What that does and does not isolate, stated plainly because the first draft
+overclaimed it.** Per-project accounts bound what a *compromised* identity can
+reach: if `main`'s account for `goodparty-ops` leaks a token, the token is
+`goodparty-ops`'s. They do **not** isolate the stacks from each other inside
+this pipeline. Every stack's binding is the same principal, the same condition
+and the same attribute mapping, none of which names a stack, so **any
+`deploy-gcp.yml` job on `main` can impersonate any stack's account simply by
+choosing a different `matrix.service_account`**. That is a workflow convention,
+held by review, not by IAM.
+
+That is acceptable while the same workflow and the same people own every stack —
+it is the same property `deploy.yml` has in the management account, where one
+role can touch everything the stack manages. If it ever needs to be an
+enforced boundary rather than a convention, the mechanism is a per-stack claim:
+give each stack its own GitHub environment (`gcp-deploy-<stack>`), map
+`attribute.environment`, and bind each account to a `principalSet` that
+includes it. That is a deliberate follow-up and it changes the workflow's
+`environment:` line per matrix entry, which is why it is recorded here rather
+than done now.
 
 **What does not scale, and what to do instead.**
 
@@ -324,10 +348,10 @@ copied verbatim.
   credential story, which is why it can wait until N is real.
 
 **A preview per stack is free up to the role's read grant.** `pulumi-preview.yml`
-needs one matrix entry per stack (`${{ matrix.project }}` stays the same, the
-stack name becomes part of the matrix tuple), and `"gcp"` must be in
-`pulumiBackendReadStatements` before any of them runs (§9 step 4). Again: stack,
-not Pulumi project.
+needs one matrix entry per stack — the matrix gains a `stack` dimension, and the
+preview `deploy.sh` selects `organization/gcp/$GCP_STACK` the same way the deploy
+one does — and `"gcp"` must be in `pulumiBackendReadStatements` before any of them
+runs (§9 step 4). Again: stack, not Pulumi project.
 
 ## 3. The Google Cloud side: project, folder, organization
 
@@ -889,13 +913,15 @@ block. Each change is load-bearing:
 - **`providerRoleName`**: **not** applicable, because there is no in-account AWS
   role to assume — the job's AWS credentials only touch S3 and SSM. This is a
   simplification over the other three trees and the one line to *not* copy.
-- **The one GCP config key the program requires, `gcpProject`, set as a
-  literal** in the script, the way `deploy-infrastructure/deploy.sh:89` sets
-  `googleImpersonationEmail`. The reason is that one: `Pulumi.*.yaml` is local and
-  gitignored (`docs/pr-previews.md`), so a value that must survive into the apply
-  is declared in the script — and a literal is the only form for which "where it
-  is also in the reviewed diff" is true. A GitHub repository variable would work
-  and would **not** appear in a PR diff, which is why it is not used here.
+- **The one GCP config key the program requires, `gcpProject`, set from
+  `deploy-gcp/projects.ts` via `gcp_project_id`** — not as a literal, and not
+  from a GitHub variable. The reason it is set in the script at all is the one
+  `deploy-infrastructure/deploy.sh:89` gives for `googleImpersonationEmail`:
+  `Pulumi.*.yaml` is local and gitignored (`docs/pr-previews.md`), so a value
+  that must survive into the apply is declared in the script rather than in
+  unreviewed local state. The reason it comes from `projects.ts` rather than a
+  literal is that §6.2's assertion compares against that same table, and two
+  copies of the id is exactly the drift the assertion exists to catch.
   `gcpRegion` is the same kind of literal, with a default. The value per run
   comes from §2.2's `gcp_project_id`, which reads the `deploy-gcp/projects.ts`
   table, keyed by `GCP_STACK` — so the ids stay in one reviewed place and the
@@ -1115,9 +1141,23 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
   repository variable, not a new workflow.
 - Steps within each job, in order: checkout → `setup-node` → **`npm ci`** →
   `google-github-actions/auth` (the workload identity provider from a repository
-  variable, `service_account` from the matrix) → `configure-aws-credentials` for
-  `github-actions-gcp-deploy` → `pulumi/actions` → `./deploy.sh` with
-  `GCP_STACK` set from the matrix.
+  variable, `service_account` from the matrix, **and
+  `token_format: access_token`**) → `configure-aws-credentials` for
+  `github-actions-gcp-deploy`
+  → `pulumi/actions` → `./deploy.sh` with `GCP_STACK` set from the matrix.
+
+  **`token_format: access_token` is load-bearing here for the same reason it is
+  in 2a's probe, and the earlier draft missed it in exactly this place.**
+  Without it the action writes an external-account credentials file and the STS
+  exchange happens lazily, when something reads a Google API. Step 2's stack has
+  no resources, so nothing does — which means step 2's first dispatch can go
+  green with the `job_workflow_ref` condition never evaluated, and the mismatch
+  would not surface until step 3, mixed in with the first real resource. Forcing
+  the exchange with `token_format` makes the token exchange part of every run,
+  which is what makes step 2's green mean what §9 step 2 claims it means.
+  A `gcloud auth print-access-token` step after it would do as well; the
+  `token_format` input is fewer moving parts and produces the token the provider
+  would otherwise have fetched itself.
 
 **Install before either credential is assumed**, which is the ordering
 `deploy-infrastructure.yml:61-66` records as load-bearing: `npm ci` runs
@@ -1248,7 +1288,10 @@ on it is **0b**, which writes the condition it selects, and then step 2.
 
   Then re-read it with `describe-oidc` and confirm the string byte for byte
   before going on. If 2a proved the `job_workflow_ref` form, this bullet is a
-  no-op and the condition 0a wrote already stands.
+  no-op **only in the sense that 2a row 4 has already restored that condition**
+  — read it back rather than assuming, because the provider has been rewritten
+  twice by then and 0a's original value is not what survives unless row 4 put it
+  back.
 - **Then the deploy service account and its binding.** The binding is a
   principal and nothing else — `roles/iam.workloadIdentityUser` granted to the
   repository-scoped `principalSet` on the *service account's* policy. It
@@ -1330,8 +1373,10 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    The run counts, recorded in the PR body:
 
    1. **first dispatch**: the token exchange succeeds against the condition 0b
-      wrote (the `job_workflow_ref` form, unless step 2a proved otherwise), and
-      `pulumi up` creates nothing;
+      wrote (the `job_workflow_ref` form naming `deploy-gcp.yml`, unless 2a
+      proved otherwise), and `pulumi up` creates nothing. The exchange happening
+      at all depends on `token_format: access_token` in the workflow (§8.1) —
+      without it this run is green whether or not the condition is evaluated;
    2. **second dispatch**: no changes, which is the provider-idempotence half.
 
    **What the pin itself was proved by is step 2a, not this step.** The probe is
@@ -1431,15 +1476,19 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    | 1 | 0a | provider | create with the `job_workflow_ref` condition and all three mappings | succeeds |
    | 2 | 2a run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml` | probe **succeeds** |
    | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed | probe **fails** |
-   | 4 | 2a end | provider | `update-oidc` back to run 1's value, **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe-oidc` |
-   | 5 | 0b | provider | only if step 4 chose the fallback: `update-oidc` to the `environment` form | verify byte for byte |
+   | 4 | 2a end | provider | `update-oidc` to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value — **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe-oidc` |
+   | 5 | 0b | provider | re-read with `describe-oidc`; only if row 4 chose the fallback, `update-oidc` to the `environment` form | verify byte for byte |
    | 6 | 0b | deploy SA | grant `roles/iam.workloadIdentityUser` to the repository-scoped `principalSet`; **no condition on this object** | read back the policy |
 
-   Step 4 is the one that must not be skipped: leaving the provider pointing at
-   run 2's deliberately-wrong value means the deploy workflow fails at step 2
-   with an error that looks exactly like "the pin does not work". Record the
-   restored value with `describe-oidc` in the step 2a PR body alongside the two
-   dispatch logs.
+   **Row 4 restores the deploy value, not run 1's probe value**, and the earlier
+   draft had that wrong: run 1 points the clause at `gcp-trust-probe.yml`,
+   which is correct for the probe and wrong for everything after it. After run 2
+   the provider must end up naming `deploy-gcp.yml@refs/heads/main` — the value
+   0a originally wrote — because that is the file step 2 runs. Leaving the
+   probe's value live means step 2 fails with an error that reads as "the pin
+   does not work", which is the opposite of what happened. Record the restored
+   value with `describe-oidc` in the step 2a PR body alongside the two dispatch
+   logs.
 
    **Rollback**: revert the probe's PR and delete 0a's probe account (0b does
    that anyway). A probe on `main` is a `main`-ref credential path for as long
