@@ -466,14 +466,22 @@ checked **before** step 3 rather than after:
 Check both before step 3:
 
 ```bash
+# --effective is load-bearing. Without it this reads only a policy set directly
+# on the project, and a constraint enforced by the organization or a folder reads
+# as "not set" -- the false negative that would flip a credential decision.
 gcloud resource-manager org-policies describe \
-  constraints/iam.disableServiceAccountKeyCreation --project=<project>
+  constraints/iam.disableServiceAccountKeyCreation --project=<project> --effective
 gcloud resource-manager org-policies describe \
-  constraints/iam.allowedPolicyMemberDomains --project=<project>
+  constraints/iam.allowedPolicyMemberDomains --project=<project> --effective
+# The managed variant is a different constraint with its own command, and an org
+# can enforce either. docs/google-group-sync-credentials.md uses this form.
+gcloud org-policies describe \
+  constraints/iam.managed.disableServiceAccountKeyCreation --project=<project> --effective
 ```
 
-**console**: whether either is enforced, and whether the second admits workload
-identity principals, cannot be determined from this repository. §12.5 asks.
+**console**: whether any of the three is enforced, and whether the second admits
+workload identity principals, cannot be determined from this repository. §12.5
+asks.
 
 ## 4. The trust boundary, and what it is made of
 
@@ -488,7 +496,7 @@ is the model, and the honest differences are the point.
 | **Organization policy: key creation disabled** | Yes, if enforced | Makes the static-key path impossible rather than merely discouraged — the one control stronger than its Azure analogue |
 | **API enablement per project** | Yes | A resource whose API is not enabled fails the apply with a message about the service, not the resource. `disableOnDestroy: false` keeps an apply from disabling a shared API |
 | **VPC Service Controls** | Yes, but not in this plan | Would restrict data egress from the project. It is a perimeter around APIs, not an IAM control, and it needs its own design. Deferred |
-| **Labels** (`defaultLabels` on the provider) | No, but | Cost attribution and inventory, the Google analogue of tags. The provider supports it as a first-class input (`@pulumi/gcp@10.6.0` `provider.d.ts:327`), so `Project` and `Environment` labels are a one-line decision at step 3 rather than a later sweep |
+| **Labels** (`defaultLabels` on the provider) | No, but | Cost attribution and inventory, the Google analogue of tags. The provider supports it as a first-class input (`@pulumi/gcp@10.6.0` `provider.d.ts:327`), so lowercase `project` and `environment` keys (§6.2: capitals are rejected) are a one-line decision at step 3 rather than a later sweep |
 | **Console-created resources in the project** | No | Convention only, same as Azure's portal-created row. The mitigation is the same: the deploy identity is the only writer |
 
 Two differences from the Azure table that a reviewer should not have to find:
@@ -911,7 +919,14 @@ export const provider = new gcp.Provider("gcp", {
   // NOT `gcloud config set auth/impersonate_service_account`, which changes
   // gcloud's own calls and not the ADC file this provider reads. The program
   // reads ambient ADC either way (§6.3).
-  defaultLabels: { environment: "gcp", project: "gcp", managed_by: "pulumi" },
+  // Lowercase keys only (capitals are rejected), and the project label is the
+  // GOOGLE CLOUD project, not the Pulumi one -- `gcp` here would label every
+  // stack's resources identically and attribute no cost to any of them.
+  defaultLabels: {
+    environment: "gcp",
+    project: project,
+    managed_by: "pulumi",
+  },
 });
 ```
 
@@ -939,9 +954,26 @@ Two guards, mirroring the AWS projects:
   `deploy.sh` reads, so there is one list rather than two, and the assertion is
   the block above.
 
-  **This is a real gap against the AWS pattern**: the check runs in the
-  program, so it protects against a mis-set config value, not against a
-  provider that resolves somewhere else.
+  **This is a real gap against the AWS pattern**, and its edges are worth
+  stating because step 3 asks for a negative test against it:
+
+  - It protects against a **mis-set `gcpProject`**, which in practice is a
+    hand-edited config or a stale local `Pulumi.*.yaml` — not a CI run.
+    `deploy.sh` sets `gcpProject` from the same `PROJECTS` table on every
+    invocation, so **in CI this assertion cannot fire**: the two values are the
+    same by construction.
+  - It does **not** catch a resource that names a different project itself.
+    `new gcp.StorageBucket(..., { project: "other" })` never reads the config,
+    so it passes. The disabled-default-provider guard (§6.2's first) does not
+    catch it either, because the resource is naming a provider.
+
+  If wrong-project resources must be caught rather than reviewed, the mechanism
+  is a **stack transform** on the provider that throws for any resource whose
+  `project` input differs from `PROJECTS[stack]`. That is a real guard, it runs
+  on every preview and apply, and it is a few lines in `index.ts`; it is
+  **not** in this plan's step 2 because step 2 has one resource and no
+  resources with their own `project`. Step 3 adds it, and its acceptance
+  checks it.
 
 `region` and `zone` are provider-level defaults for resources that take them.
 `defaultLabels` are the tag analogue (§4's table). Keys and values may contain
@@ -1201,11 +1233,19 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
   entry plus its `GCP_DEPLOY_SA_<X>` repository variable, and one entry in
   `projects.ts` — not a new workflow.
 - Steps within each job, in order: checkout → `setup-node` → **`npm ci`** →
-  `google-github-actions/auth` (the workload identity provider from a repository
-  variable, `service_account` from the matrix, **and
-  `token_format: access_token`**) → `configure-aws-credentials` for
-  `github-actions-gcp-deploy`
-  → `pulumi/actions` → `./deploy.sh` with `GCP_STACK` set from the matrix.
+  `pulumi/actions` (**pinned by commit SHA**) → `google-github-actions/auth`
+  (the workload identity provider from a repository variable, `service_account`
+  from the matrix, **and `token_format: access_token`**) →
+  `configure-aws-credentials` for `github-actions-gcp-deploy` → `./deploy.sh`
+  with `GCP_STACK` set from the matrix.
+
+  **The Pulumi action runs before either credential is assumed**, for the
+  reason the install-before-credentials ordering exists at all
+  (`deploy-infrastructure.yml:61-66`): a third-party action referenced by a
+  moving tag must not execute while a Google access token and an AWS role are
+  both live. That is also why it is SHA-pinned, as `pulumi-preview.yml` already
+  pins it — the deploy workflows here use `pulumi/actions@v6`, and this one
+  should not copy them.
 
   **`token_format: access_token` is load-bearing here for the same reason it is
   in 2a's probe, and the earlier draft missed it in exactly this place.**
@@ -1282,11 +1322,14 @@ earlier single block had.
 **0a — everything that carries no authority.**
 
 - The project, its billing link, and the APIs it needs enabled (§3.2, §3.4).
-- The organization-policy checks: `gcloud resource-manager org-policies describe
-  constraints/iam.disableServiceAccountKeyCreation` and
-  `constraints/iam.allowedPolicyMemberDomains` (§3.4). If the first is enforced,
-  federation is the only path and §5.4's fallback is gone; if the second refuses
-  a `principalSet`, the plan stops here.
+- The organization-policy checks of §3.4, **with `--effective`** (without it an
+  organization- or folder-level constraint reads as "not set"), and all three:
+  `constraints/iam.disableServiceAccountKeyCreation`,
+  `constraints/iam.managed.disableServiceAccountKeyCreation`, and
+  `constraints/iam.allowedPolicyMemberDomains`. If a key-creation constraint is
+  enforced, federation is the only path and §5.4's fallback is gone; if the last
+  refuses a `principalSet`, the plan stops here. Read the results into the runbook
+  verbatim — this is the check whose false negative costs a credential decision.
 - The workload identity pool and the OIDC provider. **The attribute mapping and
   the attribute condition are properties of the provider**, not of any service
   account or IAM binding — this is the distinction the first draft of 0b got
@@ -1639,12 +1682,23 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    API (`google_project_service`, `disableOnDestroy: false`), add the narrowest
    role to §3.3's table, create the resource, and add its test.
    **Acceptance**: `pulumi up` green; the resource readable with `gcloud`; a
-   second apply is a no-op; `pulumi preview` under the read-only path (§9 step 4, if
-   built) shows no change. **Negative test**: a resource with no `{ provider }`
-   fails the preview with the disabled-default-provider message, and a resource
-   naming a different project fails the program-level assertion. Those two
-   assertions are the whole value of step 2's guards, so they are worth running
-   once by hand and recording.
+   second apply is a no-op; `pulumi preview` under the read-only path (§9 step 4,
+   if built) shows no change.
+
+   **Negative tests, one per guard, each against the thing that guard can
+   actually catch** — an earlier draft asked for a result two of them cannot
+   produce:
+
+   1. a resource with no `{ provider }` fails the preview with the
+      disabled-default-provider message (this is §6.2 guard one, and it works);
+   2. a **locally** hand-edited `gcpProject` — set it to something not in
+      `PROJECTS` and run `pulumi preview` without `deploy.sh` — fails the
+      program-level assertion. Not a CI run: `deploy.sh` writes the config from
+      the same table, so the assertion is a no-op there (§6.2);
+   3. the **stack transform** this step adds: a resource naming
+      `project: "other"` is refused at preview. This is the case the config
+      assertion cannot see, and it is the one worth a test, because it is the
+      only guard that survives a `project:` argument written by hand.
 
 **Phase 3 — deferrable.**
 
@@ -1701,7 +1755,7 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 | --- | --- | --- |
 | 1 | **Which project** (§12.1, §3.2): dedicated or existing, its id and number | **Phase 0**, and therefore step 2; the provider input and every binding's scope |
 | 2 | **The resource class** (§12.1a): what the stack is for | Step 3; the role in §3.3; the whole shape of the diff |
-| 3 | **The organization-policy answers** (§3.4): key creation and allowed policy member domains | Step 0's exit path — if federation is refused, this plan stops |
+| 3 | **The organization-policy answers** (§3.4), read with `--effective` against the project: both key-creation constraints and allowed policy member domains | Phase 0a's exit path — if federation is refused, this plan stops |
 | 4 | **The deploy service account**, the workload identity pool and provider, the `workloadIdentityUser` binding, the `gcp-deploy` environment with a `main`-only branch policy, and the operator's `serviceAccountTokenCreator` grant for local previews | **Phase 0** (§9 0a and 0b); step 2 only consumes it |
 | 5 | **`@pulumi/gcp` is human-owned**, so somebody on `@thegoodparty/gp-contrib` reviews the `package.json`/`tsconfig.json` change | Step 2 |
 | 6 | **The one-new-role ruling** (§12.6) | Step 1 |
@@ -1721,6 +1775,7 @@ Tiered the way `foundry-backup-provider.md` §10 tiers its checklist.
 | 10 | PR previews and a read-only Google identity (§9 step 4) | Nothing; but the backend read must apply before the matrix entry |
 | 11 | VPC Service Controls | Nothing; a different project of work |
 | 12 | A second Google service | Nothing; a component module under the same tree and stack |
+| 13 | A per-stack environment claim (`gcp-deploy-<stack>`) if the stacks ever need to be isolated from each other by IAM rather than by review (§2.2) | Nothing; the workflow's `environment:` line and one mapping |
 
 ## 11. Risks, and what is not verified
 
