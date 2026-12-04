@@ -39,7 +39,11 @@ const subscriptionId = config.require("subscriptionId");
 const location = config.get("location") ?? "westus3";
 const tenantId = config.get("tenantId");
 
-import { createFoundry, egressIpConfigKey, NAT_EGRESS_IP } from "./foundry";
+import {
+  createDeploymentsConfigKey,
+  createFoundry,
+  egressIpConfigKey,
+} from "./foundry";
 import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
 
 /**
@@ -57,11 +61,16 @@ const foundry = createFoundry({
   resourceGroupName,
   location,
   accountName,
-  // Config first, then the constant. The constant stays as the place to record
-  // an address once it is stable; config is what a merge can use, because
-  // `deploy-azure.yml` applies on every push and a placeholder here would be a
-  // red deploy until it was replaced.
-  allowedIp: config.get(egressIpConfigKey) ?? NAT_EGRESS_IP ?? undefined,
+  // From config, because `deploy-azure.yml` applies on every push to main: a
+  // placeholder committed here would be a red deploy on every merge. `deploy.sh`
+  // publishes it from `AZURE_NAT_EGRESS_IP`, which comes from the workbench
+  // stack's `natEgressIp` output.
+  allowedIp: config.get(egressIpConfigKey) ?? undefined,
+  // Off unless somebody says otherwise. The account is safe to create on a
+  // Tier 0 subscription and the deployment is not (§3.2b), and this workflow
+  // applies automatically, so the default has to be the one that cannot turn
+  // `main` red.
+  createDeployments: config.getBoolean(createDeploymentsConfigKey) ?? false,
   tags: {
     Project: "foundry-backup",
     ManagedBy: "pulumi",

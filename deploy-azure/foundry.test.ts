@@ -10,7 +10,7 @@ import {
   foundryServedClasses,
   bedrockServedClasses,
 } from "../utils/foundry-models";
-import { NAT_EGRESS_IP, DEPLOYMENT_CAPACITY_TPM_THOUSANDS } from "./foundry";
+import { DEPLOYMENT_CAPACITY_TPM_THOUSANDS } from "./foundry";
 
 /**
  * Step 4 of `docs/foundry-backup-provider.md`: the Foundry account and its
@@ -157,6 +157,12 @@ describe("the account is created with the properties that make it safe", () => {
   // on every merge.
   it("reads the egress IP from config and refuses to create an account without it", () => {
     assert.match(INDEX_CODE, /config\.get\(egressIpConfigKey\)/);
+    // The only mentions left are the error text and a comment, not a constant.
+    assert.equal(
+      /export const NAT_EGRESS_IP/.test(FOUNDRY_CODE),
+      false,
+      "the dead null fallback is back",
+    );
     assert.match(FOUNDRY_CODE, /if \(!allowedIp\) \{\s*throw new Error\(/);
   });
 
@@ -205,8 +211,22 @@ describe("the deployment is the plan's decision of record", () => {
     }
   });
 
-  // The deployment is created by this program, not by hand and not by a
-  // portal flow. That is the whole answer to "do I need to create it".
+  // Off unless somebody says otherwise, as stack config, and the account half
+  // is independent of it. `deploy-azure.yml` applies on every push to main, so
+  // a default of `true` would leave main red on a Tier 0 subscription.
+  it("defaults to creating no deployments", () => {
+    assert.match(INDEX_CODE, /config\.getBoolean\(createDeploymentsConfigKey\) \?\? false/);
+    assert.match(FOUNDRY_CODE, /const deployments = createDeployments\s*\?/);
+  });
+
+  // §9's gate is checkable rather than prose, so the flag exists even while it
+  // is false.
+  it("leaves FOUNDRY_DEPLOYMENTS intact regardless of the flag", () => {
+    assert.equal(foundryDeploymentNames().length, 1);
+  });
+
+  // The deployment is created by this program when the flag is on, not by hand
+  // and not by a portal flow. That is the answer to "do I need to create it".
   it("creates one deployment per entry, from the module", () => {
     assert.match(FOUNDRY_CODE, /FOUNDRY_DEPLOYMENTS\.map\(/);
     assert.match(FOUNDRY_CODE, /new azure\.cognitiveservices\.Deployment\(/);

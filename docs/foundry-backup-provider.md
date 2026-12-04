@@ -1872,10 +1872,23 @@ workflows" — and the consumer lands once it is applied.
 
    **Acceptance:** `pulumi up` green; the account exists with
    `disableLocalAuth: true` and a `networkAcls` whose `defaultAction` is `Deny`
-   with one `ipRules` entry; the deployment's SKU reads `GlobalStandard`; and
-   `pulumi preview` on a second run reports no changes. The EIP literal in
-   `deploy-azure/foundry.ts` (`NAT_EGRESS_IP`) must be filled before the apply,
-   and the re-pin step goes in the runbook step 5 writes.
+   with one `ipRules` entry; and `pulumi preview` on a second run reports no
+   changes. The egress address arrives as stack config
+   (`azure-native:egressIp`, from the repository variable
+   `AZURE_NAT_EGRESS_IP`, which carries the workbench stack's `natEgressIp`
+   output) rather than as a literal, because this workflow applies on every push
+   to `main` and a placeholder would be a red deploy on every merge. The re-pin
+   step goes in the runbook step 5 writes.
+
+   **The deployments are gated, and that is a correction (2026-12-04).** They are
+   created only when `azure-native:createDeployments` is true, which the workflow
+   sets from a committed `AZURE_CREATE_DEPLOYMENTS`, not a repository variable.
+   The default is false. The reason is the same one that makes the egress address
+   config: this workflow applies automatically, and a deployment that a Tier 0
+   subscription refuses (§3.2b) would leave `main` red on every merge for a
+   reason no code change fixes. The account — its ACLs and `disableLocalAuth` —
+   is the security-relevant half and is created either way. Turning the
+   deployments on is a one-line commit once the tier moves.
 
    **The deployment is the part that can fail on quota, and that is expected.**
    On a Tier 0 subscription the account creates and the deployment is refused
