@@ -27,6 +27,20 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const read = (relative: string): string =>
   fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
 
+/**
+ * The model ids the gateway's Fireworks provider serves, aliases excluded.
+ *
+ * Read from the config rather than imported into the program: a Pulumi program
+ * importing the workbench tree to answer a question about one string would be a
+ * dependency nobody wants, so the comparison lives in this test instead.
+ */
+const fireworksClasses = (): string[] => {
+  const config = JSON.parse(read("deploy-workbench/bifrost/config.json")) as {
+    providers: { fireworks: { keys: { models: string[] }[] } };
+  };
+  return config.providers.fireworks.keys.flatMap((key) => key.models);
+};
+
 const FOUNDRY = read("deploy-azure/foundry.ts");
 const INDEX = read("deploy-azure/index.ts");
 const DEPLOY_SH = read("deploy-azure/deploy.sh");
@@ -66,14 +80,33 @@ describe("the three Foundry lists partition the served classes", () => {
     assert.deepEqual(
       accounted.filter((c) => served.includes(c)),
       served,
-      `a class bedrocks serves has no Foundry verdict: ` +
+      `a class Bedrock serves has no Foundry verdict: ` +
         served.filter((c) => !accounted.includes(c)).join(", "),
     );
-    // And nothing is listed that Bedrock does not serve, except the Fireworks
-    // class, which is a gateway config id rather than a Bedrock model.
-    const extra = accounted.filter(
-      (c) => !served.includes(c) && !c.startsWith("accounts/fireworks/"),
+  });
+
+  // The Fireworks class is served by the gateway but is not a Bedrock model, so
+  // it is not in `bedrock-models.ts`. Comparing it against `config.json` rather
+  // than waving it through is the gap the third review round found: the earlier
+  // version of this file allowed anything under `accounts/fireworks/`.
+  it("accounts for the Fireworks class the gateway actually serves", () => {
+    const served = fireworksClasses().filter(
+      (model) => !model.includes("default"),
     );
+    const accounted = foundryServedClasses();
+    const missing = served.filter((c) => !accounted.includes(c));
+    assert.deepEqual(
+      missing,
+      [],
+      `a Fireworks class has no Foundry verdict: ${missing.join(", ")}`,
+    );
+  });
+
+  // And nothing is listed that nothing serves: a class invented here would make
+  // the partition test pass while describing a model the fleet does not run.
+  it("lists no class the fleet does not serve", () => {
+    const served = [...bedrockServedClasses(), ...fireworksClasses()];
+    const extra = foundryServedClasses().filter((c) => !served.includes(c));
     assert.deepEqual(extra, [], `listed but not served: ${extra.join(", ")}`);
   });
 
@@ -97,7 +130,7 @@ describe("the three Foundry lists partition the served classes", () => {
     assert.deepEqual(
       FOUNDRY_PENDING.map(({ covers }) => covers).sort(),
       [
-        "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us",
+        "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
         "moonshotai.kimi-k3.1",
         "openai.gpt-6.1-terra",
         "xai.grok-4.7",

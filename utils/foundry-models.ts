@@ -141,7 +141,15 @@ export const FOUNDRY_PENDING: FoundryPending[] = [
       "§5.2 narrowed; the Azure catalogue's named Pro SKU is a different release from the base k3.1 the Bedrock profile names",
   },
   {
-    covers: "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us",
+    // The model id, which is what `config.json` lists in the key's `models` —
+    // the alias maps it to the dated `-1017` *router*, which is what a request
+    // actually calls. The class is the model (see `config.test.ts:185-200`: the
+    // undated id is a different, older release).
+    //
+    // It cannot come from `bedrock-models.ts` because it is a Fireworks model,
+    // so a test compares this list against `config.json` rather than trusting
+    // the comment.
+    covers: "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
     deployment: "DeepSeek-V4.1-Flash",
     because:
       "§5.2 unverified; Preview on the sold-by-Azure page and absent from the region tables, so it is pending until step 4's portal check confirms it can be deployed",
