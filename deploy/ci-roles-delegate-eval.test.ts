@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  DELEGATE_EVAL_SESSION_SECONDS,
   githubActionsDelegateEvalTrust,
   githubActionsDelegateEval,
   githubActionsDelegateEvalCachePushTrust,
@@ -43,6 +44,15 @@ describe("githubActionsDelegateEvalTrust", () => {
     const [statement] = githubActionsDelegateEvalTrust.Statement;
     const sub = statement.Condition.StringEquals?.[SUBJECT_KEY];
     assert.equal(typeof sub === "string" && sub.includes("*"), false);
+  });
+});
+
+describe("DELEGATE_EVAL_SESSION_SECONDS", () => {
+  // Every replay mints a Bedrock token from this session, so it has to outlive
+  // the 90-minute replay jobs; IAM caps a role's session at 12 hours.
+  it("outlives a 90-minute replay job and stays within IAM's cap", () => {
+    assert.ok(DELEGATE_EVAL_SESSION_SECONDS > 90 * 60);
+    assert.ok(DELEGATE_EVAL_SESSION_SECONDS <= 12 * 3600);
   });
 });
 
