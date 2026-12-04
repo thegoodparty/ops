@@ -44,6 +44,7 @@ const fireworksClasses = (): string[] => {
 const FOUNDRY = read("deploy-azure/foundry.ts");
 const INDEX = read("deploy-azure/index.ts");
 const DEPLOY_SH = read("deploy-azure/deploy.sh");
+const WORKFLOW = read(".github/workflows/deploy-azure.yml");
 
 /** Comment-stripped source, so prose about a property is not read as the property. */
 const codeOnly = (text: string): string =>
@@ -56,6 +57,7 @@ const codeOnly = (text: string): string =>
 const FOUNDRY_CODE = codeOnly(FOUNDRY);
 const INDEX_CODE = codeOnly(INDEX);
 const DEPLOY_SH_CODE = codeOnly(DEPLOY_SH);
+const WORKFLOW_CODE = codeOnly(WORKFLOW);
 
 describe("the three Foundry lists partition the served classes", () => {
   // The lists overlap nowhere and cover each class once. A class moving between
@@ -184,49 +186,49 @@ describe("the account is created with the properties that make it safe", () => {
     assert.equal(/"F0"/.test(FOUNDRY_CODE), false);
   });
 
-  // The egress pin is a stack-config value with a re-pin runbook step (§11).
-  // It is deliberately not a literal in the program: this workflow applies on
-  // every push to main, so a placeholder committed here would be a red deploy
-  // on every merge.
-  it("reads the egress IP from config and refuses to create an account without it", () => {
-    assert.match(INDEX_CODE, /config\.get\(egressIpConfigKey\)/);
-    // The only mentions left are the error text and a comment, not a constant.
-    assert.equal(
-      /export const NAT_EGRESS_IP/.test(FOUNDRY_CODE),
-      false,
-      "the dead null fallback is back",
-    );
+  // The address is resolved from the workbench stack at apply time, so a
+  // recreated NAT updates the ACL on the next run instead of leaving a pin
+  // nobody re-reads. `requireOutput` rather than `getOutput`: a missing output
+  // is an unapplied producer, which should name itself.
+  it("reads the egress IP from the workbench stack", () => {
+    assert.match(INDEX_CODE, /new pulumi\.StackReference\(WORKBENCH_STACK\)/);
+    assert.match(INDEX_CODE, /requireOutput\(WORKBENCH_EGRESS_OUTPUT\)/);
+    assert.match(INDEX_CODE, /allowedIp: egressIp/);
+    assert.match(FOUNDRY_CODE, /WORKBENCH_STACK = "organization\/workbench\/main"/);
+    assert.match(FOUNDRY_CODE, /WORKBENCH_EGRESS_OUTPUT = "natEgressIp"/);
+    // And no config key survives as a second way to supply it.
+    assert.equal(/egressIpConfigKey/.test(INDEX_CODE), false);
+    assert.equal(/AZURE_NAT_EGRESS_IP/.test(DEPLOY_SH_CODE), false);
+    assert.equal(/AZURE_NAT_EGRESS_IP/.test(WORKFLOW_CODE), false);
+  });
+
+  // The ACL is only meaningful if something fills it, so the program refuses an
+  // account with no allowlist rather than falling back to Allow.
+  it("refuses to create an account with no egress IP", () => {
     assert.match(FOUNDRY_CODE, /if \(!allowedIp\) \{\s*throw new Error\(/);
   });
 
-  // The deploy script is what publishes the value the program requires, so a
-  // workflow that set neither would fail with the program's error rather than
-  // the script's clearer one.
-  it("takes the egress IP from AZURE_NAT_EGRESS_IP, and fails without it", () => {
-    assert.match(DEPLOY_SH_CODE, /if \[ -z "\$AZURE_NAT_EGRESS_IP" \]/);
-    assert.match(DEPLOY_SH_CODE, /pulumi config set azure-native:egressIp "\$AZURE_NAT_EGRESS_IP"/);
-  });
-
-  // The address is published as a workbench stack output, so the repository
-  // variable can be a copy of something the stack computes rather than a number
-  // somebody remembered. Nothing copies it automatically — that would need a
-  // StackReference, and §7.1 keeps the two workflows independent — so this pins
-  // the output's existence, the variable's wiring, and the absence of a literal
-  // here. Those three are what the re-pin runbook step relies on.
-  it("publishes the address as a workbench output and keeps no literal here", () => {
+  // The address is published as a workbench stack output, which is what the
+  // StackReference consumes. Without the output the reference resolves nothing.
+  it("publishes the address as a workbench stack output and keeps no literal here", () => {
     const network = read("deploy-workbench/network.ts");
     const index = read("deploy-workbench/index.ts");
     assert.match(network, /natEipPublicIp:\s*natEip\.publicIp/);
     assert.match(index, /export const natEgressIp = network\.natEipPublicIp/);
-    assert.match(
-      read(".github/workflows/deploy-azure.yml"),
-      /AZURE_NAT_EGRESS_IP: \$\{\{ vars\.AZURE_NAT_EGRESS_IP \}\}/,
-    );
     assert.equal(
       /"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"/.test(FOUNDRY_CODE),
       false,
       "deploy-azure/foundry.ts holds a hard-coded IP literal",
     );
+  });
+
+  // The role that reads that state must be granted it, read-only, or the apply
+  // fails at preview with an S3 AccessDenied that looks like a code fault.
+  // Pinned here because it is the one line in deploy/ this change needs.
+  it("grants the azure role read access to the workbench stack file", () => {
+    const policies = read("deploy/components/ci-roles/policies.ts");
+    assert.match(policies, /Sid: "PulumiWorkbenchStateRead"/);
+    assert.ok(policies.includes("/.pulumi/stacks/workbench/*"));
   });
 });
 
