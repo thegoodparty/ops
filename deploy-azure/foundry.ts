@@ -133,17 +133,35 @@ export const createFoundry = ({
   createDeployments,
   tags,
 }: FoundryAccountArgs) => {
-  if (!allowedIp) {
+  if (allowedIp === undefined) {
     throw new Error(
-      "Foundry needs the NAT egress IP for its network ACL, and it was not " +
-        "resolved. It comes from " +
+      "Foundry needs the NAT egress IP for its network ACL, and none was " +
+        "supplied. It comes from " +
         `${WORKBENCH_STACK}'s ${WORKBENCH_EGRESS_OUTPUT} output` +
-        ", so an empty value usually means that stack has never been applied, or " +
-        "its output was renamed. An account with no ipRules and a Deny default " +
-        "is unreachable, and one with an Allow default is open to everything, " +
-        "which is not a default this stack may pick silently.",
+        ". An account with no ipRules and a Deny default is unreachable.",
     );
   }
+
+  // The emptiness check has to happen *inside* the Output, not before it. A
+  // Pulumi `Output` is always truthy, so a plain `if (!allowedIp)` here would
+  // never fire for the caller that passes one; the value it wraps is not known
+  // until apply, and an empty string reaches `ipRules` as an opaque Azure API
+  // error. `apply` runs against the resolved value, so this catches the case
+  // the message above describes — a producer whose output exists but is empty.
+  //
+  // The failure is closed rather than open either way: `defaultAction` is
+  // `Deny`, so an empty rule list leaves an unreachable account, not an open
+  // one. This makes it a named error instead of an API response.
+  const resolvedIp: pulumi.Output<string> = pulumi.output(allowedIp).apply((ip) => {
+    if (!ip) {
+      throw new Error(
+        `${WORKBENCH_STACK}'s ${WORKBENCH_EGRESS_OUTPUT} resolved to an empty ` +
+          "value. Check that the workbench stack has been applied and still " +
+          "exports it; the address changes if the NAT gateway is recreated.",
+      );
+    }
+    return ip;
+  });
 
   const account = new azure.cognitiveservices.Account(accountName, {
     accountName,
@@ -169,7 +187,7 @@ export const createFoundry = ({
       // and this gateway runs in an AWS VPC (§11's correction).
       networkAcls: {
         defaultAction: NetworkRuleAction.Deny,
-        ipRules: [{ value: allowedIp }],
+        ipRules: [{ value: resolvedIp }],
       },
       publicNetworkAccess: PublicNetworkAccess.Enabled,
     },

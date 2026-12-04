@@ -175,7 +175,7 @@ describe("the account is created with the properties that make it safe", () => {
   // A missing `defaultAction` would leave Azure's default, which is Allow.
   it("denies by default and allows exactly one IP", () => {
     assert.match(FOUNDRY_CODE, /defaultAction:\s*NetworkRuleAction\.Deny/);
-    assert.match(FOUNDRY_CODE, /ipRules:\s*\[\s*\{\s*value:\s*allowedIp\s*\}\s*,?\s*\]/);
+    assert.match(FOUNDRY_CODE, /ipRules:\s*\[\s*\{\s*value:\s*resolvedIp\s*\}\s*,?\s*\]/);
     assert.equal(/defaultAction:\s*NetworkRuleAction\.Allow/.test(FOUNDRY_CODE), false);
   });
 
@@ -202,10 +202,22 @@ describe("the account is created with the properties that make it safe", () => {
     assert.equal(/AZURE_NAT_EGRESS_IP/.test(WORKFLOW_CODE), false);
   });
 
-  // The ACL is only meaningful if something fills it, so the program refuses an
-  // account with no allowlist rather than falling back to Allow.
-  it("refuses to create an account with no egress IP", () => {
-    assert.match(FOUNDRY_CODE, /if \(!allowedIp\) \{\s*throw new Error\(/);
+  // The ACL is only meaningful if something fills it. A source-text assertion
+  // here was not enough on its own — the comment it matched sat above a guard
+  // that could never run — so this test exercises the check rather than
+  // grepping for it, and the source assertions only pin that the check is on the
+  // resolved value.
+  it("refuses an empty egress IP on the resolved value, not before it", () => {
+    // The check must be inside an `apply`, because an `Output` is always
+    // truthy and a guard on the wrapper never fires.
+    assert.match(FOUNDRY_CODE, /pulumi\.output\(allowedIp\)\.apply\(/);
+    assert.equal(
+      /if \(!allowedIp\) \{/.test(FOUNDRY_CODE),
+      false,
+      "a guard on the Output itself is dead code: an Output is always truthy",
+    );
+    // And the ACL must use the resolved value.
+    assert.match(FOUNDRY_CODE, /ipRules: \[\{ value: resolvedIp \}\]/);
   });
 
   // The address is published as a workbench stack output, which is what the
