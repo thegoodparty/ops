@@ -3,6 +3,9 @@ import {
   AZURE_DEPLOY_ROLE_NAME,
   githubActionsAzureDeploy,
   githubActionsAzureDeployTrust,
+  GCP_DEPLOY_ROLE_NAME,
+  githubActionsGcpDeploy,
+  githubActionsGcpDeployTrust,
   githubActionsOrgDeploy,
   githubActionsOrgDeployTrust,
   githubActionsPulumiDeploy,
@@ -218,6 +221,32 @@ export const createCiRoles = () => {
     policy: JSON.stringify(githubActionsAzureDeploy),
   });
 
+  // The Google Cloud deploy role, step 1 of docs/gcp-pulumi.md. Same shape and
+  // same reasoning as the Azure role above, with one difference worth stating:
+  // this one's diff can merge and apply *before* anything exists in Google
+  // Cloud, because the Google side is reached through Workload Identity
+  // Federation and not through an AWS role. That is what lets step 1 be its own
+  // PR with nothing depending on the console work.
+  //
+  // It trusts both the main ref and `environment: gcp-deploy`, because
+  // `deploy-gcp.yml` declares that environment on every job and an environment
+  // job presents the environment subject instead of the ref.
+  //
+  // No protect, like the other scoped roles while their steps are in flight.
+  const gcpDeployRole = new aws.iam.Role("githubActionsGcpDeploy", {
+    name: GCP_DEPLOY_ROLE_NAME,
+    description:
+      "Google Cloud Pulumi deploys. Assumed only by deploy-gcp.yml, on thegoodparty/ops main or in the gcp-deploy environment.",
+    assumeRolePolicy: JSON.stringify(githubActionsGcpDeployTrust),
+    maxSessionDuration: 3600,
+  });
+
+  new aws.iam.RolePolicy("githubActionsGcpDeployPolicy", {
+    name: "GcpDeploy",
+    role: gcpDeployRole.id,
+    policy: JSON.stringify(githubActionsGcpDeploy),
+  });
+
   // The PR preview role. Created rather than imported, and trusted only by
   // `pull_request` runs in this repo. Its policy is read-only across ops, org
   // and workbench, which is what makes it safe to hand to an unreviewed
@@ -397,6 +426,7 @@ export const createCiRoles = () => {
     workbenchDeployRole,
     infrastructureDeployRole,
     azureDeployRole,
+    gcpDeployRole,
     previewRole,
     planRole,
     delegateEvalRole,
