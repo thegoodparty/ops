@@ -22,6 +22,14 @@ permissions:
 # Each job asks for `id-token: write` only if it assumes a role.
 env:
   EXPECTED_REPLAY_CONCURRENCY: ${{ vars.DELEGATE_REPLAY_CONCURRENCY || '5' }}
+  # The eval Bedrock profiles (env=eval in Cost Explorer), by the logical model
+  # name an agent config uses. The prod map is DELEGATE_BEDROCK_PROD_PROFILES
+  # in deploy/components/worker.ts; both come from the 2026-12-02 apply of
+  # deploy-infrastructure/delegate-bedrock.ts. Not a secret, and inert without
+  # a token: only the replay steps below set DELEGATE_BEDROCK_ROLE_ARN, which
+  # is what makes reviewPass mint one. delegate/review/eval/workflow-bedrock.test.ts
+  # pins it.
+  DELEGATE_BEDROCK_PROFILES: '{"claude-opus-5-5":"arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/0r70drfm0b03","claude-sonnet-5-5":"arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/rpqojuzfmvfb"}'
 
 jobs:
   prepare:
@@ -206,6 +214,9 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
           aws-region: us-west-2
+          # Two hours, so the session every review mints its Bedrock token
+          # from outlives the 90-minute job (DELEGATE_EVAL_SESSION_SECONDS).
+          role-duration-seconds: 7200
 
       - name: Create GitHub App token for repo cloning
         id: app-token
@@ -232,6 +243,16 @@ jobs:
             --layout runs \
             --out ./eval-expected-main
 
+      # One call from a minted token to the eval Sonnet profile, so a broken
+      # assume or a missing model subscription shows up as its own red step
+      # rather than as every case failing. Main's code only, and it does not
+      # gate the replay.
+      - name: Check Bedrock access
+        continue-on-error: true
+        env:
+          DELEGATE_BEDROCK_ROLE_ARN: arn:aws:iam::394495727159:role/delegate-bedrock-eval
+        run: npx tsx delegate/review/eval/bedrock-check.ts
+
       # The App token above expires an hour after it is minted, and replaying
       # every case runs longer. With --mirror-dir the replay fetches every sha
       # it needs into one mirror per repo before the first case starts, so no
@@ -240,8 +261,13 @@ jobs:
       - name: Replay main
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          DELEGATE_BEDROCK_ROLE_ARN: arn:aws:iam::394495727159:role/delegate-bedrock-eval
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
+          for name in DELEGATE_BEDROCK_ROLE_ARN DELEGATE_BEDROCK_PROFILES FIREWORKS_API_KEY; do
+            if [ -n "${!name}" ]; then echo "$name is set"; else echo "$name is not set"; fi
+          done
           gh auth setup-git
           npm run -s review:expect -- \
             --mode replay \
@@ -312,6 +338,9 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
           aws-region: us-west-2
+          # Two hours, so the session every review mints its Bedrock token
+          # from outlives the 90-minute job (DELEGATE_EVAL_SESSION_SECONDS).
+          role-duration-seconds: 7200
 
       - name: Create GitHub App token for repo cloning
         id: app-token
@@ -327,8 +356,13 @@ jobs:
       - name: Run expected-result cases
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          DELEGATE_BEDROCK_ROLE_ARN: arn:aws:iam::394495727159:role/delegate-bedrock-eval
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
+          for name in DELEGATE_BEDROCK_ROLE_ARN DELEGATE_BEDROCK_PROFILES FIREWORKS_API_KEY; do
+            if [ -n "${!name}" ]; then echo "$name is set"; else echo "$name is not set"; fi
+          done
           gh auth setup-git
           cd pr && npm run -s review:expect -- \
             --mode replay \
