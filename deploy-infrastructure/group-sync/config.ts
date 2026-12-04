@@ -200,13 +200,14 @@ export const SYNC_PAIRS: readonly SyncPair[] = [
     removalAlertThreshold: 0,
   },
   {
-    // The third pair, a parallel copy of the second. It ships `dry-run`
-    // ("Adding a pair" step 4) and is flipped to `apply` in a reviewed change
-    // once its dry-run diff has been checked.
+    // The third pair, a parallel copy of the second. It shipped `dry-run`
+    // ("Adding a pair" step 4) and is flipped to `apply` here, in the same
+    // change that makes sheriff use the group, once its dry-run diff was
+    // checked: into an empty group, so additions only.
     id: "data-engineers-google",
     sourceGroupEmail: "data_engineers@goodparty.org",
     targetGroupId: DATA_ENGINEERS_GROUP_ID, // Data Engineers
-    mode: "dry-run",
+    mode: "apply",
     removalCap: { maxCount: 5, maxFraction: 0.1 },
     allowlist: ["@goodparty.org"],
     removalAlertThreshold: 0,
