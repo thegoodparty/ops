@@ -149,15 +149,15 @@ stack, and the preview role's read statements are the same shape (`:1093`). So:
 
 | Adding | Touches | New AWS role? | New workflow? | Backend grant? |
 |---|---|---|---|---|
-| **a stack** (`organization/gcp/sandbox`) | one entry in `deploy-gcp/projects.ts`, one matrix entry and one repository variable in the workflow, one GCP project and service account by hand | No | **Yes — one line** | No |
+| **a stack** (`organization/gcp/sandbox`) | one entry in `deploy-gcp/projects.ts`; one `include` entry plus one repository variable in the workflow; one GCP project and service account by hand | No | **Yes — two lines** | No |
 | **a Pulumi project** (`deploy-gcp-data/`) | step 1 and step 2, again | Yes | Yes | Yes |
 
-Two "Yes" in the second row against none in the first is the whole reason for
-the rule, and the one "one line" in the first row is the price of doing it
+Two "Yes" in the second row against one in the first is the whole reason for
+the rule, and the two lines in the first row are the price of doing it
 correctly rather than dropping a new service account into a loop.
 
 **What a second stack looks like, concretely.** Three edits and one console
-step, and the third is the one the first draft got wrong:
+step — and the third edit is the one the first draft got wrong:
 
 1. **`deploy-gcp/deploy.sh` takes one stack per invocation.** The stack comes
    from `GCP_STACK`, and the list of stacks lives in the workflow's matrix
@@ -253,10 +253,10 @@ step, and the third is the one the first draft got wrong:
        strategy:
          fail-fast: false
          matrix:
-           # One entry per Google Cloud project. A second project adds one line
-           # here and one entry in deploy-gcp/projects.ts, and nothing else.
-           # The project id is NOT duplicated here: projects.ts is the only copy.
-           stack: [main]
+           # One entry per Google Cloud project: one `include` entry, which
+           # carries the stack name AND its service-account variable, so a
+           # stack cannot be added without both. Plus one entry in
+           # deploy-gcp/projects.ts. The project id is NOT duplicated here.
            include:
              - stack: main
                # A repository variable, not a secret: a service-account address
@@ -277,9 +277,10 @@ step, and the third is the one the first draft got wrong:
 
    `deploy.sh` therefore takes **one** stack per invocation
    (`GCP_STACK=${GCP_STACK:-main}`) rather than looping, and the loop moves into
-   the matrix. That is a smaller script, and a workflow that grows by one line
-   per project. A loop inside one job is not expressible without one of: a
-   shared account (banned below), re-running `auth` mid-script (the action is a
+   the matrix. That is a smaller script, and a workflow that grows by two lines
+   per project (the `include` entry and its repository variable) plus one
+   `projects.ts` entry. A loop inside one job is not expressible without one of:
+   a shared account (banned below), re-running `auth` mid-script (the action is a
    step, not a CLI), or `externalCredentials` per stack (`provider.d.ts:345`,
    the fallback §5.1 records), which would make the program depend on a token
    exchange it currently does not perform.
@@ -870,8 +871,11 @@ export const provider = new gcp.Provider("gcp", {
   // roles/iam.serviceAccountTokenCreator on itself — a grant neither §3.3 nor the
   // workloadIdentityUser binding makes, and one that would fail the first real
   // API call in step 3 with a 403 from generateAccessToken rather than at step 2.
-  // Locally, the operator sets the same variable through gcloud's own impersonation
-  // config, so the program reads one identity either way (§6.3).
+  // Locally, the operator gets the same identity by running
+  // `gcloud auth application-default login --impersonate-service-account=<sa>`.
+  // NOT `gcloud config set auth/impersonate_service_account`, which changes
+  // gcloud's own calls and not the ADC file this provider reads. The program
+  // reads ambient ADC either way (§6.3).
   defaultLabels: { environment: "gcp", project: "gcp", managed_by: "pulumi" },
 });
 ```
@@ -1156,8 +1160,9 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
 - `timeout-minutes` well under the six-hour default.
 - **One job per stack, from a matrix** (§2.2 item 3), each presenting its own
   `google-github-actions/auth` step with that stack's service account. The first
-  release is a one-entry matrix; a second project is one more entry and one more
-  repository variable, not a new workflow.
+  release is a one-entry `include` matrix; a second project is one more `include`
+  entry plus its `GCP_DEPLOY_SA_<X>` repository variable, and one entry in
+  `projects.ts` — not a new workflow.
 - Steps within each job, in order: checkout → `setup-node` → **`npm ci`** →
   `google-github-actions/auth` (the workload identity provider from a repository
   variable, `service_account` from the matrix, **and
@@ -1379,7 +1384,9 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
 2. **`deploy-gcp/` with no resources, its workflow, and the two config edits.**
    `Pulumi.yaml`, `index.ts` with the provider and the program-level project
    assertion (§6.2), `deploy.sh` (§6.3), `deploy-gcp/provider.test.ts`,
-   `deploy-gcp.yml`, `@pulumi/gcp` in `package.json`, `deploy-gcp/**/*.ts` in
+   `deploy-gcp.yml` (a one-entry `include` matrix, so a second stack is two
+   lines of YAML rather than a workflow rewrite), `@pulumi/gcp` in
+   `package.json`, `deploy-gcp/**/*.ts` in
    `tsconfig.json`, `'deploy-gcp/*.test.ts'` in the test script. `deploy.sh` takes
    its stack from `GCP_STACK` (default `main`) and the workflow passes it from the
    matrix (§2.2), so the first release ships the shape that grows rather than a
@@ -1548,14 +1555,27 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    **The Google half is a separate pool, not a second provider in the deploy
    pool** (§5.3 explains why the cheap version is unsafe). Concretely:
 
-   - a second workload identity pool and OIDC provider, whose condition admits
-     `assertion.event_name=='pull_request'` (the deploy provider refuses PR refs
-     by construction, and must keep doing so);
+   - a second workload identity pool and OIDC provider with **the same attribute
+     mappings as the deploy provider** (`google.subject`, `attribute.repository`,
+     and `attribute.job_workflow_ref` for symmetry), and a condition of
+
+     ```
+     assertion.repository=='thegoodparty/ops' && assertion.event_name=='pull_request'
+     ```
+
+     The repository clause is not decoration. GitHub's OIDC issuer is shared by
+     every repository on GitHub, so a preview provider conditioned only on
+     `event_name` would be reachable from any repository's `pull_request`
+     workflow — the AWS preview role pins `repo:thegoodparty/ops:pull_request`
+     (`githubActionsPulumiPreviewTrust`) and the Google side must match it.
+     The deploy provider refuses PR refs by construction and keeps doing so;
    - a preview service account holding `roles/viewer` on the project and nothing
      else, with its `workloadIdentityUser` binding on the **preview** pool's
-     principalSet only. The deploy account's binding is untouched — it names the
-     deploy pool, so a PR token cannot reach it even if someone edits the
-     preview condition;
+     repository-scoped principalSet
+
+     (`.../workloadIdentityPools/<preview-pool>/attribute.repository/thegoodparty/ops`).
+     The deploy account's binding names the *deploy* pool, so a PR token cannot
+     reach it even if someone widens the preview condition;
    - a second `google-github-actions/auth` step in `pulumi-preview.yml`, named
      for that pool, and `pulumi-preview.yml` gains `pull_request` OIDC
      permission (`id-token: write`, which it already has).
