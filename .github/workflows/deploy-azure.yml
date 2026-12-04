@@ -1,0 +1,120 @@
+# Deploy Azure
+
+# The filename is load bearing. github-actions-azure-deploy pins
+# token.actions.githubusercontent.com:job_workflow_ref to
+# `thegoodparty/ops/.github/workflows/deploy-azure.yml@refs/heads/main`, and
+# the Entra federated credential on the deploy app registration pins the
+# subject `repo:thegoodparty/ops:environment:azure-deploy`. Renaming either the
+# file or the environment fails at the token exchange, with an error that reads
+# like a config mistake rather than as a rename.
+#
+# A separate workflow rather than a job in deploy.yml, for the same reason
+# deploy-org.yml and deploy-workbench.yml are: path filters are per workflow,
+# so a Foundry change must not queue behind the delegate image build.
+#
+# No pull_request trigger, and there cannot be one: a job that declares the
+# environment presents the environment subject, and the credential is written
+# for that subject only. A pull_request run would fail the exchange. Review is
+# the gate before merge here; the apply happens after.
+#
+# Step 3 of docs/foundry-backup-provider.md. It creates the project and the
+# credential chain and no Azure resources -- step 4 adds the account.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "deploy-azure/**"
+      # Not part of the Pulumi project, but deployed by this workflow: the
+      # model list is where a deployment is added, and editing it has to
+      # re-apply the stack (step 4 of the plan). Listed now so the trigger is
+      # already correct when that step lands, the same reason
+      # deploy-workbench.yml lists utils/bedrock-models.ts.
+      - "utils/foundry-models.ts"
+      - ".github/workflows/deploy-azure.yml"
+
+# Its own group. A different stack with a different S3 lock and a different
+# cloud, so there is nothing to serialise between this and deploy.yml;
+# cancel-in-progress is false for the same reason as the others: cancelling
+# mid-apply orphans the state lock.
+concurrency:
+  group: deploy-azure-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-west-2
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # No resource in this stack polls for minutes, and step 4 adds an account
+    # and its deployments rather than a long-running operation, so 20 minutes
+    # is well above the expected runtime and far below the six hour default
+    # that would let a wedged run hold the lock all day.
+    timeout-minutes: 20
+    # The environment is a credential value, not an approval convenience: it
+    # is the `sub` the Entra federated credential trusts, and its deployment
+    # branch policy (main only) is the control that keeps another branch out,
+    # because Entra has no job_workflow_ref equivalent. Removing this line
+    # changes the subject the job presents and the Azure login stops working.
+    environment: azure-deploy
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # The first hop, and the only AWS credential this job holds. It reads the
+      # Pulumi state and its passphrase and nothing else: no cross-account
+      # assume, no workbench state paths. The role also trusts the main ref,
+      # but the environment subject above is what this run presents.
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::333022194791:role/github-actions-azure-deploy
+          aws-region: us-west-2
+
+      - name: Install Pulumi
+        uses: pulumi/actions@v6
+        with:
+          pulumi-version: "^3"
+
+      - run: npm ci
+
+      # `azure/login` exchanges the GitHub OIDC token for an Entra token and
+      # writes it to the Azure CLI's credential store; the `azure-native`
+      # provider picks it up from there, so there is no client secret anywhere
+      # in this job.
+      #
+      # `allow-no-subscriptions: true` and no `subscription-id`, deliberately.
+      # The deploy SP holds no role yet -- step 4 grants `Cognitive Services
+      # Contributor` on the resource group, after the plan's policy guardrails
+      # exist -- and with no role in the subscription `az login` fails with
+      # "No subscriptions found" instead of returning a token. A tenant-level
+      # login succeeds, and it is the honest state of this identity until step
+      # 4. The subscription reaches the provider through stack config instead,
+      # set by `deploy-azure/deploy.sh` from the repository variable below.
+      #
+      # None of the three ids is a secret: the client and tenant ids identify
+      # the app, and the subscription id identifies the subscription (plan
+      # section 7.1). They are repository variables so a reviewer can see what
+      # this job is pointed at without a secret read.
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Deploy
+        working-directory: deploy-azure
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: ./deploy.sh

@@ -96,6 +96,13 @@ test("paths outside the de-owned trees stay owned", () => {
     "utils/accounts.ts",
     "scripts/enable-bedrock-models.ts",
     "package.json",
+    // Step 3 of docs/foundry-backup-provider.md adds this tree, and the plan's
+    // section 7.1 asks the review to confirm it stays out of the opt-out list:
+    // it holds the organisation's only Azure credential chain, and it is not
+    // the kind of inner-loop tooling the de-owned trees were de-owned for.
+    "deploy-azure/index.ts",
+    "deploy-azure/deploy.sh",
+    ".github/workflows/deploy-azure.yml",
     "deploy-foo/index.ts",
   ]) {
     assert.equal(ownership(path), "owned", path);
