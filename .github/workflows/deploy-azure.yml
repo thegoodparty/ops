@@ -12,6 +12,32 @@
 # deploy-org.yml and deploy-workbench.yml are: path filters are per workflow,
 # so a Foundry change must not queue behind the delegate image build.
 #
+# **It does depend on `deploy-workbench` having applied once, and that is a
+# change from what this header first claimed.** The Foundry account's network
+# ACL allows the workbench NAT's elastic IP, read through a `StackReference`
+# to `organization/workbench/main` rather than copied into a repository
+# variable. Pulumi resolves no dependency across stacks: it reads that stack's
+# state and fails on a missing output. So a first run against a workbench stack
+# that has never been applied is a failure that names the output, by design.
+#
+# **The address is resolved, not watched, and the difference is worth stating
+# because an earlier draft of this header implied otherwise.** A
+# `StackReference` is read at apply time and never again: nothing re-runs this
+# workflow when the workbench stack changes its NAT. So an EIP that moves leaves
+# the ACL pointing at the old address until this workflow next runs, and the
+# symptom is the Azure 403 that reads like a credential fault (§11's
+# rotated-EIP risk, unchanged by the `StackReference`). What it does remove is
+# the `AZURE_NAT_EGRESS_IP` variable, which was a *second* copy that could
+# disagree with the stack even before the NAT moved.
+#
+# Two ways to close it, neither taken here:
+#   - a `workflow_run` trigger on "Deploy workbench", which chains two
+#     workflows and is the coupling this split exists to keep explicit rather
+#     than implicit;
+#   - a scheduled re-apply, which is a cost for a dormant fallback.
+# What *is* here is `workflow_dispatch`, so an operator who has just recreated
+# the NAT can re-pin without inventing a commit.
+#
 # No pull_request trigger, and there cannot be one: a job that declares the
 # environment presents the environment subject, and the credential is written
 # for that subject only. A pull_request run would fail the exchange. Review is
@@ -32,6 +58,11 @@ on:
       # deploy-workbench.yml lists utils/bedrock-models.ts.
       - "utils/foundry-models.ts"
       - ".github/workflows/deploy-azure.yml"
+  # The re-pin path for a moved NAT EIP: after `deploy-workbench` recreates the
+  # gateway, nothing here is triggered by it (see the header), so an operator
+  # runs this by hand rather than waiting for the next `deploy-azure/**` push.
+  # No inputs: the run reads whatever the workbench stack currently exports.
+  workflow_dispatch:
 
 # Its own group. A different stack with a different S3 lock and a different
 # cloud, so there is nothing to serialise between this and deploy.yml;
@@ -117,13 +148,6 @@ jobs:
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          # The workbench NAT's elastic IP, from the `workbench` stack's
-          # `natEgressIp` output. A repository variable rather than a literal in
-          # the program: this workflow applies on every push to main, so a
-          # placeholder committed in `foundry.ts` would be a red deploy on every
-          # merge until somebody replaced it. `deploy.sh` refuses to run without
-          # it, and the program refuses to create an account with no allowlist.
-          AZURE_NAT_EGRESS_IP: ${{ vars.AZURE_NAT_EGRESS_IP }}
           # Whether the model deployments are created. Not a variable on purpose:
           # the subscription is on Foundry's Free Tier, where 0 TPM means the
           # deployment cannot be created at all (§3.2b), and this workflow applies

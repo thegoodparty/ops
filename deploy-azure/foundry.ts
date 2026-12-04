@@ -49,18 +49,29 @@ const { NetworkRuleAction, PublicNetworkAccess, DeploymentModelVersionUpgradeOpt
  */
 
 /**
- * Where the egress address comes from.
+ * The workbench stack this project reads one value from.
  *
- * `azure-native:egressIp`, set by `deploy.sh` from `AZURE_NAT_EGRESS_IP`. The
- * address is read from the workbench stack's `natEgressIp` output and supplied
- * as config rather than committed here, because this workflow applies on every
- * push to `main` and a placeholder would be a red deploy on every merge.
+ * A `StackReference`, which `docs/workbench-account.md` "Cross-project
+ * dependencies" rules out for *constants* and re-admits for upstream values
+ * that genuinely move. The NAT gateway's elastic IP is the second kind: it
+ * changes if the NAT is ever recreated, and the Foundry account's network ACL
+ * has to allow the address the Bifrost task actually egresses from. A copy in a
+ * repository variable is a copy that goes stale silently, and the symptom is an
+ * Azure 403 at the network layer that reads like a credential fault (§11).
  *
- * The address is a pin with a re-pin runbook step (§11): it goes stale if the
- * NAT is ever recreated, and the symptom is an Azure 403 at the network layer
- * that reads like a credential fault.
+ * What this costs, stated where somebody reading the workflow will find it:
+ * `deploy-azure` now needs `organization/workbench/main` to have been applied
+ * at least once. It does not wait for it and does not trigger it — Pulumi never
+ * does across stacks — so a first-ever `deploy-azure` run against an unapplied
+ * workbench stack fails on a missing output, and `requireOutput` makes that
+ * failure name the output rather than surfacing `undefined` at the ARM call.
+ * `deploy.sh` has no check of its own any more; it stopped needing one when the
+ * value stopped arriving as environment.
  */
-export const egressIpConfigKey = "egressIp";
+export const WORKBENCH_STACK = "organization/workbench/main";
+
+/** The output on that stack which carries the NAT's elastic IP. */
+export const WORKBENCH_EGRESS_OUTPUT = "natEgressIp";
 
 /**
  * Whether the model deployments are created.
@@ -94,8 +105,8 @@ export type FoundryAccountArgs = {
   location: string;
   /** The account name, which is also the `customSubDomainName`'s stem. */
   accountName: string;
-  /** The one source allowed through the network ACL. See `egressIpConfigKey`. */
-  allowedIp?: string;
+  /** The one source allowed through the network ACL. See `WORKBENCH_EGRESS_OUTPUT`. */
+  allowedIp?: pulumi.Input<string>;
   /**
    * Whether to create the model deployments.
    *
@@ -123,15 +134,35 @@ export const createFoundry = ({
   createDeployments,
   tags,
 }: FoundryAccountArgs) => {
-  if (!allowedIp) {
+  if (allowedIp === undefined) {
     throw new Error(
-      "Foundry needs the NAT egress IP for its network ACL; set " +
-        "AZURE_NAT_EGRESS_IP so deploy.sh can publish azure-native:egressIp. " +
-        "An account with no ipRules and a Deny " +
-        "default is unreachable, and one with an Allow default is open to " +
-        "everything, which is not a default this stack may pick silently.",
+      "Foundry needs the NAT egress IP for its network ACL, and none was " +
+        "supplied. It comes from " +
+        `${WORKBENCH_STACK}'s ${WORKBENCH_EGRESS_OUTPUT} output` +
+        ". An account with no ipRules and a Deny default is unreachable.",
     );
   }
+
+  // The emptiness check has to happen *inside* the Output, not before it. A
+  // Pulumi `Output` is always truthy, so a plain `if (!allowedIp)` here would
+  // never fire for the caller that passes one; the value it wraps is not known
+  // until apply, and an empty string reaches `ipRules` as an opaque Azure API
+  // error. `apply` runs against the resolved value, so this catches the case
+  // the message above describes — a producer whose output exists but is empty.
+  //
+  // The failure is closed rather than open either way: `defaultAction` is
+  // `Deny`, so an empty rule list leaves an unreachable account, not an open
+  // one. This makes it a named error instead of an API response.
+  const resolvedIp: pulumi.Output<string> = pulumi.output(allowedIp).apply((ip) => {
+    if (!ip) {
+      throw new Error(
+        `${WORKBENCH_STACK}'s ${WORKBENCH_EGRESS_OUTPUT} resolved to an empty ` +
+          "value. Check that the workbench stack has been applied and still " +
+          "exports it; the address changes if the NAT gateway is recreated.",
+      );
+    }
+    return ip;
+  });
 
   const account = new azure.cognitiveservices.Account(accountName, {
     accountName,
@@ -157,7 +188,7 @@ export const createFoundry = ({
       // and this gateway runs in an AWS VPC (§11's correction).
       networkAcls: {
         defaultAction: NetworkRuleAction.Deny,
-        ipRules: [{ value: allowedIp }],
+        ipRules: [{ value: resolvedIp }],
       },
       publicNetworkAccess: PublicNetworkAccess.Enabled,
     },

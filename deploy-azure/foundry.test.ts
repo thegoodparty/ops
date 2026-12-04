@@ -44,6 +44,7 @@ const fireworksClasses = (): string[] => {
 const FOUNDRY = read("deploy-azure/foundry.ts");
 const INDEX = read("deploy-azure/index.ts");
 const DEPLOY_SH = read("deploy-azure/deploy.sh");
+const WORKFLOW = read(".github/workflows/deploy-azure.yml");
 
 /** Comment-stripped source, so prose about a property is not read as the property. */
 const codeOnly = (text: string): string =>
@@ -56,6 +57,7 @@ const codeOnly = (text: string): string =>
 const FOUNDRY_CODE = codeOnly(FOUNDRY);
 const INDEX_CODE = codeOnly(INDEX);
 const DEPLOY_SH_CODE = codeOnly(DEPLOY_SH);
+const WORKFLOW_CODE = codeOnly(WORKFLOW);
 
 describe("the three Foundry lists partition the served classes", () => {
   // The lists overlap nowhere and cover each class once. A class moving between
@@ -173,7 +175,7 @@ describe("the account is created with the properties that make it safe", () => {
   // A missing `defaultAction` would leave Azure's default, which is Allow.
   it("denies by default and allows exactly one IP", () => {
     assert.match(FOUNDRY_CODE, /defaultAction:\s*NetworkRuleAction\.Deny/);
-    assert.match(FOUNDRY_CODE, /ipRules:\s*\[\s*\{\s*value:\s*allowedIp\s*\}\s*,?\s*\]/);
+    assert.match(FOUNDRY_CODE, /ipRules:\s*\[\s*\{\s*value:\s*resolvedIp\s*\}\s*,?\s*\]/);
     assert.equal(/defaultAction:\s*NetworkRuleAction\.Allow/.test(FOUNDRY_CODE), false);
   });
 
@@ -184,44 +186,61 @@ describe("the account is created with the properties that make it safe", () => {
     assert.equal(/"F0"/.test(FOUNDRY_CODE), false);
   });
 
-  // The egress pin is a stack-config value with a re-pin runbook step (§11).
-  // It is deliberately not a literal in the program: this workflow applies on
-  // every push to main, so a placeholder committed here would be a red deploy
-  // on every merge.
-  it("reads the egress IP from config and refuses to create an account without it", () => {
-    assert.match(INDEX_CODE, /config\.get\(egressIpConfigKey\)/);
-    // The only mentions left are the error text and a comment, not a constant.
+  // The address is resolved from the workbench stack at apply time, so a
+  // recreated NAT updates the ACL on the next run instead of leaving a pin
+  // nobody re-reads. `requireOutput` rather than `getOutput`: a missing output
+  // is an unapplied producer, which should name itself.
+  it("reads the egress IP from the workbench stack", () => {
+    assert.match(INDEX_CODE, /new pulumi\.StackReference\(WORKBENCH_STACK\)/);
+    assert.match(INDEX_CODE, /requireOutput\(WORKBENCH_EGRESS_OUTPUT\)/);
+    assert.match(INDEX_CODE, /allowedIp: egressIp/);
+    assert.match(FOUNDRY_CODE, /WORKBENCH_STACK = "organization\/workbench\/main"/);
+    assert.match(FOUNDRY_CODE, /WORKBENCH_EGRESS_OUTPUT = "natEgressIp"/);
+    // And no config path survives as a second way to supply it. The workflow's
+    // header names the old variable when explaining why it went, so this checks
+    // for use (an env entry or a config set) rather than for the string.
+    assert.equal(/egressIpConfigKey/.test(INDEX_CODE), false);
+    assert.equal(/azure-native:egressIp/.test(DEPLOY_SH_CODE), false);
+    assert.equal(/AZURE_NAT_EGRESS_IPs*:/.test(WORKFLOW_CODE), false);
+    assert.equal(/vars\.AZURE_NAT_EGRESS_IP/.test(WORKFLOW_CODE), false);
+  });
+
+  // The ACL is only meaningful if something fills it. A source-text assertion
+  // here was not enough on its own — the comment it matched sat above a guard
+  // that could never run — so this test exercises the check rather than
+  // grepping for it, and the source assertions only pin that the check is on the
+  // resolved value.
+  it("refuses an empty egress IP on the resolved value, not before it", () => {
+    // The check must be inside an `apply`, because an `Output` is always
+    // truthy and a guard on the wrapper never fires.
+    assert.match(FOUNDRY_CODE, /pulumi\.output\(allowedIp\)\.apply\(/);
     assert.equal(
-      /export const NAT_EGRESS_IP/.test(FOUNDRY_CODE),
+      /if \(!allowedIp\) \{/.test(FOUNDRY_CODE),
       false,
-      "the dead null fallback is back",
+      "a guard on the Output itself is dead code: an Output is always truthy",
     );
-    assert.match(FOUNDRY_CODE, /if \(!allowedIp\) \{\s*throw new Error\(/);
+    // And the ACL must use the resolved value.
+    assert.match(FOUNDRY_CODE, /ipRules: \[\{ value: resolvedIp \}\]/);
   });
 
-  // The deploy script is what publishes the value the program requires, so a
-  // workflow that set neither would fail with the program's error rather than
-  // the script's clearer one.
-  it("takes the egress IP from AZURE_NAT_EGRESS_IP, and fails without it", () => {
-    assert.match(DEPLOY_SH_CODE, /if \[ -z "\$AZURE_NAT_EGRESS_IP" \]/);
-    assert.match(DEPLOY_SH_CODE, /pulumi config set azure-native:egressIp "\$AZURE_NAT_EGRESS_IP"/);
+  // A StackReference is read at apply time and never again, so a moved NAT EIP
+  // leaves the ACL stale until this workflow runs. Nothing here triggers it on
+  // a workbench change, so the manual re-pin path has to exist.
+  it("can be re-run by hand, for the re-pin the StackReference cannot do", () => {
+    const workflow = read(".github/workflows/deploy-azure.yml");
+    assert.match(workflow, /^ {2}workflow_dispatch:$/m);
+    // And the header says the limitation out loud, so nobody reads the
+    // StackReference as a watch.
+    assert.match(workflow, /resolved, not watched/);
   });
 
-  // The address is published as a workbench stack output, so the repository
-  // variable can be a copy of something the stack computes rather than a number
-  // somebody remembered. Nothing copies it automatically — that would need a
-  // StackReference, and §7.1 keeps the two workflows independent — so this pins
-  // the output's existence, the variable's wiring, and the absence of a literal
-  // here. Those three are what the re-pin runbook step relies on.
-  it("publishes the address as a workbench output and keeps no literal here", () => {
+  // The address is published as a workbench stack output, which is what the
+  // StackReference consumes. Without the output the reference resolves nothing.
+  it("publishes the address as a workbench stack output and keeps no literal here", () => {
     const network = read("deploy-workbench/network.ts");
     const index = read("deploy-workbench/index.ts");
     assert.match(network, /natEipPublicIp:\s*natEip\.publicIp/);
     assert.match(index, /export const natEgressIp = network\.natEipPublicIp/);
-    assert.match(
-      read(".github/workflows/deploy-azure.yml"),
-      /AZURE_NAT_EGRESS_IP: \$\{\{ vars\.AZURE_NAT_EGRESS_IP \}\}/,
-    );
     assert.equal(
       /"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"/.test(FOUNDRY_CODE),
       false,
