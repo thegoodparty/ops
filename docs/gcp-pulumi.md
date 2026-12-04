@@ -741,13 +741,19 @@ assertion.repository=='thegoodparty/ops'
   && assertion.environment=='gcp-deploy'
 ```
 
-**The `attribute.environment` mapping goes in with it**, because the condition
-names `assertion.environment` and the mapping rule above applies to every
-claim a condition references. `update-oidc` replaces both fields wholesale, so
-the fallback command carries the full mapping as well as the new condition —
-an `update-oidc` that sets only `--attribute-condition` leaves the previous
-mapping intact, which is fine, but the command below passes both so the
-result is what the reader can see in one place.
+**The `attribute.environment` mapping goes in with the fallback condition**,
+because the condition names `assertion.environment` and the rule above applies
+to every claim a condition references.
+
+**Every `update-oidc` in this plan passes both `--attribute-mapping` and
+`--attribute-condition`, whole.** The reason is a property of the flag that is
+not worth depending on either way: `update-oidc` is a field-replacement update
+for a set of fields, and the documentation does not spell out whether an
+omitted `--attribute-condition` clears the existing one or preserves it. A
+command that always passes both is correct under both readings, and a command
+that passes one is a coin flip. That is why 0a's create, step 2's two probe
+edits and 0b's fallback update all carry the full mapping — and it is also why
+none of them is written as "just the condition".
 
 **Not** an OR of two subject strings, and the difference is not pedantry.
 `opsWorkflowTrust` ORs two `sub` values because AWS `StringEquals` compares
@@ -1400,10 +1406,12 @@ earlier single block had.
 optional. Its PR order is free — it does not depend on step 1 — and what waits
 on it is **0b**, which writes the condition it selects, and then step 3.
 
-**0b — the authority, after 2 has told us which condition to write.**
+**0b — the authority, after step 2 has told us which condition to write.**
 
-- **First, if 2 selected the fallback, update the provider's condition** — a
-  provider edit, in this order, because every check below reads it:
+- **First, if step 2 selected the fallback, write it — and this is the only
+  place that does.** Step 2's row 4 records the selection and leaves the provider
+  alone; this command writes both halves (mapping and condition), because a
+  condition whose claims are unmapped is the state §5.2 forbids:
 
   ```sh
   gcloud iam workload-identity-pools providers update-oidc github \
@@ -1575,8 +1583,8 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    | 1 | 0a | provider | create with the `job_workflow_ref` condition and a mapping for every claim it names | succeeds |
    | 2 | step 2, run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml`, **then `describe`** | probe **succeeds** |
    | 3 | step 2, run 2 | provider | `update-oidc`, one character of the workflow path changed (`gcp-trust-probX.yml`), **then `describe`** | probe **fails**; a success is re-dispatched once |
-   | 4 | step 2, end | provider | `update-oidc` to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value — **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe` |
-   | 5 | 0b | provider | re-read with `describe`; only if row 4 chose the fallback, `update-oidc` to the `environment` form | verify byte for byte |
+   | 4 | step 2, end | provider | `update-oidc` back to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value, mapping included — **or**, if run 2 says the clause is inert, record "fallback selected" and leave the provider for row 5. **Row 4 does not write the fallback** | verify with `describe` |
+   | 5 | 0b | provider | only if row 4 selected the fallback: run 0b's full `update-oidc` — mapping **with** `attribute.environment` and the `environment` condition, together. Otherwise just re-read with `describe` | verify byte for byte |
    | 6 | 0b | deploy SA | grant `roles/iam.workloadIdentityUser` to the repository-scoped `principalSet`; **no condition on this object** | read back the policy |
 
    **Row 4 restores the deploy value, not run 1's probe value**, and the earlier
@@ -1587,7 +1595,13 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    probe's value live means step 3 fails with an error that reads as "the pin
    does not work", which is the opposite of what happened. Record the restored
    value with `describe` — **and the two dispatch logs — as a comment on this
-   step's own PR, after the dispatches**. The timing is the reason it is a
+   step's own PR, after the dispatches**.
+
+   **If run 2 says the clause is inert, row 4 selects the fallback; it does not
+   write it.** Writing it is one command, 0b's first bullet, because that is the
+   only place with the mapping (`attribute.environment`) the fallback condition
+   needs. Two owners for one edit is how a provider ends up carrying a condition
+   whose claims are not mapped, which §5.2 says must not exist. The timing is the reason it is a
    comment rather than part of the PR body: `workflow_dispatch` only offers a
    workflow that is on the default branch, so the probe cannot run until this PR
    merges. The PR is therefore merged with its acceptance *pending*, the two
