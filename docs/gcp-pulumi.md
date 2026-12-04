@@ -48,8 +48,8 @@ than defaults:
    `attribute.*` condition over it, and §5.2 makes that a thing to prove rather
    than assert. Phase 0a proves Google *accepts* the condition; **step 2a proves
    it binds**, by dispatching a probe twice against a matching and then a
-   non-matching value. Step 2's first dispatch only confirms the real workflow
-   satisfies what 0b wrote. If it is refused, the fallback is the main ref plus a GitHub
+   non-matching value. Step 2's merge-triggered run only confirms the real
+   workflow satisfies what 0b wrote. If it is refused, the fallback is the main ref plus a GitHub
    environment subject, which is genuinely weaker than the AWS side (any workflow
    on `main` can then assume a write-capable identity). §5.2 and §12.2 record
    both, and say which is which.
@@ -689,7 +689,7 @@ at files the probe can actually be:
    condition rejection in the log.
 
 Success-then-failure with one variable changed is what shows the clause binds.
-Step 2's first dispatch then only has to confirm that the real
+Step 2's merge-triggered run then only has to confirm that the real
 `deploy-gcp.yml` satisfies the condition 0b wrote; if it does not, §9 step 2
 carries the fallback, which is a 0b runbook edit rather than a teardown.
 
@@ -1151,11 +1151,13 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
     workflow_dispatch:
   ```
 
-  **`workflow_dispatch` is load-bearing, not a convenience.** Step 2's
-  acceptance needs the workflow to run twice when nothing under `deploy-gcp/`
-  changed — the first dispatch and the no-op second one. An empty commit matches
-  no path, so the `push` filter skips the workflow and the operator would be
-  testing nothing. The same for 2a's probe: **its trigger must be dispatch-only**
+  **`workflow_dispatch` is load-bearing, not a convenience.** Step 2's first run
+  comes from the merge itself (its own paths match the filter), so every run
+  *after* that — the no-op proof, and any re-run after a 0b condition edit — has
+  to be dispatched, because an empty commit matches no path and the `push`
+  filter would skip it. Without `workflow_dispatch` the operator's only way to
+  re-run is another commit that touches `deploy-gcp/`, which is a change to the
+  thing under test. The same for 2a's probe: **its trigger must be dispatch-only**
   (`on: workflow_dispatch` and no `push`), because a `push` trigger with no
   `paths` filter fires on every push to `main` until the probe is deleted.
 
@@ -1197,7 +1199,7 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
   in 2a's probe, and the earlier draft missed it in exactly this place.**
   Without it the action writes an external-account credentials file and the STS
   exchange happens lazily, when something reads a Google API. Step 2's stack has
-  no resources, so nothing does — which means step 2's first dispatch can go
+  no resources, so nothing does — which means step 2's first run can go
   green with the `job_workflow_ref` condition never evaluated, and the mismatch
   would not surface until step 3, mixed in with the first real resource. Forcing
   the exchange with `token_format` makes the token exchange part of every run,
@@ -1278,20 +1280,25 @@ earlier single block had.
   account or IAM binding — this is the distinction the first draft of 0b got
   wrong, so it is stated once here and every step below refers to it:
 
+  **No `--allowed-audiences`.** Omitting it makes the provider accept the
+  default audience, which is what `google-github-actions/auth` requests when
+  its `audience:` input is unset. Setting a custom value means setting the
+  matching `audience:` in **both** the deploy workflow and the probe, and a
+  mismatch is a token-exchange failure the triage below would misread as the
+  `job_workflow_ref` claim being absent.
+
   ```sh
   gcloud iam workload-identity-pools providers create-oidc github \
     --location=global \
     --workload-identity-pool=<pool> \
     --issuer-uri=https://token.actions.githubusercontent.com \
-    # No --allowed-audiences. Omitting it makes the provider accept the
-    # default audience, which is what `google-github-actions/auth` requests
-    # when its `audience:` input is unset. Setting a custom value here means
-    # setting the matching `audience:` in BOTH the deploy workflow and the
-    # probe, and a mismatch is a token-exchange failure the triage below would
-    # misread as the job_workflow_ref claim being absent.
     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
     --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.job_workflow_ref=='thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main'"
   ```
+
+  A `#` comment cannot sit inside that continuation: a line that is only a
+  comment after a trailing backslash ends the command, and the remaining arguments
+  run as a separate command. The note is above the block for that reason.
 
   The same mapping and condition can be replaced later without touching any IAM
   binding, with `gcloud iam workload-identity-pools providers update-oidc` and
@@ -1432,15 +1439,24 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    `AccessDenied` at the first assume, not a Pulumi error). Both runs are `workflow_dispatch` (`gh workflow run
    deploy-gcp.yml`), not empty commits: the workflow has a `paths` filter, so an
    empty commit triggers nothing and would be a test of the operator's patience.
-   The run counts, recorded in the PR body:
+   **Run 1 is the merge, not a dispatch**, and the earlier draft missed it:
+   step 2's PR changes `deploy-gcp/**` and `.github/workflows/deploy-gcp.yml`,
+   both of which §8.1's `push` filter matches, so merging the PR starts the
+   workflow by itself. That run is the real first token exchange and the first
+   `pulumi up`, and it is the one an operator must read. The run counts,
+   recorded in the PR body:
 
-   1. **first dispatch**: the token exchange succeeds against the condition 0b
-      wrote (the `job_workflow_ref` form naming `deploy-gcp.yml`, unless 2a
-      proved otherwise), and `pulumi up` creates only the stack and the explicit
+   1. **the merge-triggered `push` run** — the first real exchange and first
+      apply: the token exchange succeeds against the condition 0b wrote (the
+      `job_workflow_ref` form naming `deploy-gcp.yml`, unless 2a proved
+      otherwise), and `pulumi up` creates only the stack and the explicit
       `gcp.Provider` — nothing in Google Cloud. The exchange happening at all
-      depends on `token_format: access_token` in the workflow (§8.1) — without it
-      this run is green whether or not the condition is evaluated;
-   2. **second dispatch**: no changes, which is the provider-idempotence half.
+      depends on `token_format: access_token` in the workflow (§8.1); without it
+      this run is green whether or not the condition is evaluated. **This run is
+      also what proves the environment subject in the AWS trust** (a missing one
+      is an `AccessDenied` at the first assume, not a Pulumi error);
+   2. **a `workflow_dispatch` after it** — no changes, which is the
+      provider-idempotence half and the only run that is genuinely a no-op.
 
    **What the pin itself was proved by is step 2a, not this step.** The probe is
    where a success and a failure are compared against a known-good control; by
@@ -1448,7 +1464,7 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    this step only has to show that the real workflow satisfies it. Repeating the
    negative case here would be re-running 2a with more moving parts.
 
-   **If the first dispatch fails the token exchange**, that is a real finding and
+   **If the merge run fails the token exchange**, that is a real finding and
    there is a defined path — not a teardown. The probe succeeded against
    `gcp-trust-probe.yml` and this failed against `deploy-gcp.yml`, so the
    `job_workflow_ref` value for a non-probe workflow does not match what the
@@ -1658,7 +1674,7 @@ sharper here because phase 0 is not a PR and cannot be reviewed.
 **The `job_workflow_ref` pin is the plan's central uncertainty, not a known
 residual.** §5.2 targets it and says why the claim should be available.
 **Step 2a settles whether it binds**, by comparing a success against a failure
-with one variable changed; step 2's first dispatch only confirms the real
+with one variable changed; step 2's merge-triggered run only confirms the real
 workflow satisfies the chosen condition. If the pin is refused, the fallback is
 the ref-plus-environment form and the residual is real — but smaller than the
 first draft said, because the repository-scoped principal and the
