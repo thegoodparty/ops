@@ -708,6 +708,28 @@ recommendation, in 2's grow-back-to-normal run, and in the fallback. With
 `attribute.repository/thegoodparty/ops` (§5.1), the pool cannot be reached from
 a sibling repository at all — two independent controls.
 
+**What the probe can and cannot distinguish, stated because it is the plan's
+last real residual.** The two runs compare "a matching value succeeds" against
+"a non-matching value fails". That distinguishes *this clause binds* from *this
+clause does not bind*. It does **not** distinguish either of those from
+**attribute conditions are not enforced at all**, in which case run 1 succeeds
+and run 2 also succeeds, and the plan reads that as "the clause is inert" and
+writes the environment form — which would be equally unenforced. Two
+consequences follow, and both are recorded rather than solved:
+
+- If conditions are not enforced, the **fallback is not weaker than the
+  preferred form; it is equally absent**, and what actually limits the identity
+  is the repository-scoped `principalSet` on the binding plus the project-scoped
+  IAM. That is still a real boundary (a sibling repository cannot reach the
+  account) and a much weaker one than the plan intends (any branch of this
+  repository could, since no `ref` clause would be enforced either).
+- The probe cannot be extended to tell the difference without a third run from
+  a ref that should be refused — `refs/heads/<some-other-branch>` — and a
+  `pull_request` run is the cheap version of that. Step 2 does include it as an
+  **optional third run**, and records its result even though nothing in the plan
+  branches on it: a run that *succeeds* here is the one observation that would
+  invalidate the whole trust story, so it is worth two minutes to look for.
+
 **What the probe does and does not prove about the repository clause**, because
 an earlier draft got this wrong in the other direction: 2 proves the
 `job_workflow_ref` clause binds, on a token whose repository and ref are the
@@ -739,8 +761,10 @@ at files the probe can actually be:
 
 Success-then-failure with one variable changed is what shows the clause binds.
 Step 3's merge-triggered run then only has to confirm that the real
-`deploy-gcp.yml` satisfies the condition 0b wrote; if it does not, §9 step 3
-carries the fallback, which is a 0b runbook edit rather than a teardown.
+`deploy-gcp.yml` satisfies the condition 0b wrote. If it does not, the cause is in
+that step (a wrong variable, a custom audience, a missing binding, or a wrong
+expected string), and §9 step 3's triage separates those cases — **none of which
+re-selects the fallback**, because 0b already wrote whatever step 2 chose.
 
 **One consequence that changes step 1, and it is the second thing the first draft
 got wrong.** Because the AWS role's trust and the Google-side condition are
@@ -1567,6 +1591,19 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
       mean opposite things. Keep the edit inside a string the plan already knows
       is well formed.
 
+   **c. Optional third run, and the only one that tests enforcement at all.**
+   Put the `job_workflow_ref` clause back to the probe's own file and dispatch
+   the probe from a **non-`main` branch** of this repository — `workflow_dispatch`
+   offers the workflow on any branch that has it. The condition names
+   `refs/heads/main`, so this must **fail**. If it succeeds, attribute conditions
+   are not enforced for this provider, the clause's inertness is not the
+   finding, and §5.2's residual is live rather than theoretical.
+
+   Nothing in the plan branches on this run, and it is optional because it costs
+   a push to a scratch branch. It is recorded with the other two either way,
+   because it is the only observation in the plan that could invalidate the
+   whole trust story rather than refine it.
+
    Success-then-failure with exactly one variable changed is what proves the
    clause binds. If run 1 fails, the condition is not being evaluated as
    intended and nothing downstream should proceed. If run 2 **succeeds**, the
@@ -1724,9 +1761,17 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    - **No log, no exchange, or an error in the workflow YAML itself** — fix the
      workflow and re-dispatch; if the workflow cannot run at all, revert this
      step's PR and return to 0b.
-   - **A condition rejection that survives correcting the string** — the only
-     case where §5.2's fallback applies: 0b writes the `environment` condition
-     and the `main`-only branch policy, and this step re-dispatches.
+   - **A condition rejection that survives correcting the string** — stop and
+     read step 2's probe result again before changing the condition's *shape*.
+     **This step never selects the fallback**, and that is not an omission: 0b
+     ran before this step and already wrote whichever condition step 2's probe
+     chose. If the `job_workflow_ref` condition were wrong in a way the
+     environment form would fix, the probe would have shown it, because the
+     probe and this run differ only in which file's `job_workflow_ref` they
+     present. A rejection here is therefore a wrong expected string (fix it), a
+     state 0b got wrong (fix 0b and re-dispatch), or something in this step
+     (fix that). Switching conditions at this point would be answering a
+     question that was already answered, with worse evidence.
 
    **Every re-dispatch is recorded as a comment on this PR**, with the run URL
    and the log line that decided the case — including the ones that needed no
