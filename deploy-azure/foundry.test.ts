@@ -1,0 +1,190 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  FOUNDRY_DEPLOYMENTS,
+  FOUNDRY_GAPS,
+  FOUNDRY_PENDING,
+  foundryDeploymentNames,
+  foundryServedClasses,
+} from "../utils/foundry-models";
+import { NAT_EGRESS_IP, DEPLOYMENT_CAPACITY_TPM_THOUSANDS } from "./foundry";
+
+/**
+ * Step 4 of `docs/foundry-backup-provider.md`: the Foundry account and its
+ * first deployment.
+ *
+ * The three lists in `utils/foundry-models.ts` are the contract. §5.5 makes
+ * them partition the served classes, and this file is where that is enforced:
+ * a class in two lists is a contradiction, and a class in none is an
+ * unrecorded loss. The rest pins the properties whose absence is a security
+ * or auth fault rather than an error message.
+ */
+
+const REPO_ROOT = path.resolve(__dirname, "..");
+const read = (relative: string): string =>
+  fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
+
+const FOUNDRY = read("deploy-azure/foundry.ts");
+const INDEX = read("deploy-azure/index.ts");
+
+/** Comment-stripped source, so prose about a property is not read as the property. */
+const codeOnly = (text: string): string =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .filter((line) => !/^\s*\/\//.test(line))
+    .join("\n");
+
+const FOUNDRY_CODE = codeOnly(FOUNDRY);
+const INDEX_CODE = codeOnly(INDEX);
+
+describe("the three Foundry lists partition the served classes", () => {
+  // The lists overlap nowhere and cover each class once. A class moving between
+  // them must delete the old entry in the same diff, which is what keeps the
+  // §5.2 table from going stale without a red suite.
+  it("names every served class exactly once", () => {
+    const classes = foundryServedClasses();
+    assert.deepEqual(
+      [...classes].sort(),
+      [...new Set(classes)].sort(),
+      "a served class appears in more than one of FOUNDRY_DEPLOYMENTS, FOUNDRY_GAPS and FOUNDRY_PENDING",
+    );
+  });
+
+  // Step 4 ships exactly one deployment. A second entry here before its
+  // promotion PR is a deployment nobody reviewed the cost or the quota for.
+  it("starts with exactly one deployment", () => {
+    assert.deepEqual(foundryDeploymentNames(), ["gpt-6.2-sol"]);
+  });
+
+  // `covers: null` is for a specialised model reachable only by its own request
+  // type. Nothing here sends one yet, so a null today would be dead config.
+  it("has no specialised entry yet", () => {
+    for (const entry of FOUNDRY_DEPLOYMENTS) {
+      assert.notEqual(entry.covers, null, `${entry.deployment} has no served class`);
+    }
+  });
+
+  // §9: step 7 does not close until this is empty or every remaining entry has
+  // moved to the gap list with an accepted reason.
+  it("declares the four classes still waiting for a deployment", () => {
+    assert.deepEqual(
+      FOUNDRY_PENDING.map(({ covers }) => covers).sort(),
+      [
+        "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us",
+        "moonshotai.kimi-k3.1",
+        "openai.gpt-6.1-terra",
+        "xai.grok-4.7",
+      ],
+    );
+  });
+
+  // All three Anthropic classes, and GLM. This is the list the fallback
+  // runbook reads at 3am, so it names why rather than only what.
+  it("records the four gaps with a reason each", () => {
+    assert.deepEqual(
+      FOUNDRY_GAPS.map(({ covers }) => covers).sort(),
+      [
+        "anthropic.claude-haiku-5-5",
+        "anthropic.claude-opus-5-5",
+        "anthropic.claude-sonnet-5-5",
+        "zai.glm-5.3",
+      ],
+    );
+    for (const gap of FOUNDRY_GAPS) {
+      assert.ok(gap.why.length > 10, `${gap.covers} has no stated reason`);
+    }
+  });
+});
+
+describe("the account is created with the properties that make it safe", () => {
+  // The API-key path, off. The plan's credential is an Entra service principal
+  // (§7.2), so an account-wide key should not exist to be leaked.
+  it("sets disableLocalAuth", () => {
+    assert.match(FOUNDRY_CODE, /disableLocalAuth:\s*true/);
+  });
+
+  // Token-based auth validates against this subdomain; without it the account
+  // has no OpenAI-shaped endpoint to call at all.
+  it("sets customSubDomainName", () => {
+    assert.match(FOUNDRY_CODE, /customSubDomainName:\s*accountName/);
+  });
+
+  // The network posture: public endpoint, deny by default, one IP allowed.
+  // A missing `defaultAction` would leave Azure's default, which is Allow.
+  it("denies by default and allows exactly one IP", () => {
+    assert.match(FOUNDRY_CODE, /defaultAction:\s*NetworkRuleAction\.Deny/);
+    assert.match(FOUNDRY_CODE, /ipRules:\s*\[\s*\{\s*value:\s*allowedIp\s*\}\s*,?\s*\]/);
+    assert.equal(/defaultAction:\s*NetworkRuleAction\.Allow/.test(FOUNDRY_CODE), false);
+  });
+
+  // Standard, not Free. An F0 account holds no deployable quota and cannot be
+  // upgraded in place, so it is a resource that can never serve.
+  it("asks for S0, never F0", () => {
+    assert.match(FOUNDRY_CODE, /sku:\s*\{\s*name:\s*"S0"\s*\}/);
+    assert.equal(/"F0"/.test(FOUNDRY_CODE), false);
+  });
+
+  // The egress pin is a literal with a re-pin runbook step (§11). It is null
+  // rather than absent so a missing value fails loudly instead of opening the
+  // account to every source.
+  it("refuses to create an account with no egress IP", () => {
+    assert.equal(NAT_EGRESS_IP, null, "the NAT EIP was supplied; update the runbook pin check");
+    assert.match(FOUNDRY_CODE, /if \(!allowedIp\) \{\s*throw new Error\(/);
+  });
+});
+
+describe("the deployment is the plan's decision of record", () => {
+  // §4: Global Standard. The SKU also carries the TPM, so the deployment type
+  // and the quota are one field and cannot disagree.
+  it("uses GlobalStandard with a small first capacity", () => {
+    assert.match(FOUNDRY_CODE, /name:\s*"GlobalStandard"/);
+    assert.ok(DEPLOYMENT_CAPACITY_TPM_THOUSANDS > 0, "capacity 0 is rejected by Azure");
+    assert.ok(
+      DEPLOYMENT_CAPACITY_TPM_THOUSANDS <= 10,
+      "a first capacity above 10K TPM assumes quota the subscription may not hold",
+    );
+  });
+
+  // §5.3's lesson: a model name is not a release. Letting Azure pick the
+  // version is a behaviour change nobody reviewed.
+  it("pins the model version and refuses auto-upgrade", () => {
+    assert.match(FOUNDRY_CODE, /versionUpgradeOption:\s*DeploymentModelVersionUpgradeOption\.NoAutoUpgrade/);
+    for (const entry of FOUNDRY_DEPLOYMENTS) {
+      assert.match(entry.version, /^\d{4}-\d{2}-\d{2}$/, `${entry.deployment} has no pinned version`);
+    }
+  });
+
+  // The deployment is created by this program, not by hand and not by a
+  // portal flow. That is the whole answer to "do I need to create it".
+  it("creates one deployment per entry, from the module", () => {
+    assert.match(FOUNDRY_CODE, /FOUNDRY_DEPLOYMENTS\.map\(/);
+    assert.match(FOUNDRY_CODE, /new azure\.cognitiveservices\.Deployment\(/);
+    assert.match(FOUNDRY_CODE, /deploymentName:\s*entry\.deployment/);
+  });
+});
+
+describe("what this step deliberately does not create", () => {
+  // The deploy SP cannot create a resource group, so a stack that tried would
+  // fail authorization; §7.1 item 3 is the human act.
+  it("does not create the resource group", () => {
+    assert.equal(/new azure\.resources\.ResourceGroup/.test(FOUNDRY_CODE), false);
+    assert.equal(/new azure\.resources\.ResourceGroup/.test(INDEX_CODE), false);
+  });
+
+  // Deferred (§12). The subscription is shared, so a subscription-scope
+  // location Deny would bind unrelated workloads; at resource-group scope the
+  // only writer is this deploy SP, which RBAC already bounds.
+  it("does not create Policy assignments", () => {
+    assert.equal(/policyAssignments/i.test(FOUNDRY_CODE), false);
+    assert.equal(/policyAssignments/i.test(INDEX_CODE), false);
+  });
+
+  // Quota has no Pulumi resource. Capacity is set, quota is not requested.
+  it("does not pretend to request quota", () => {
+    assert.equal(/new azure\.quota\./.test(FOUNDRY_CODE), false);
+    assert.equal(/\brequestQuota\b/.test(FOUNDRY_CODE), false);
+  });
+});
