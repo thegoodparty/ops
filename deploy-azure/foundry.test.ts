@@ -196,10 +196,13 @@ describe("the account is created with the properties that make it safe", () => {
     assert.match(INDEX_CODE, /allowedIp: egressIp/);
     assert.match(FOUNDRY_CODE, /WORKBENCH_STACK = "organization\/workbench\/main"/);
     assert.match(FOUNDRY_CODE, /WORKBENCH_EGRESS_OUTPUT = "natEgressIp"/);
-    // And no config key survives as a second way to supply it.
+    // And no config path survives as a second way to supply it. The workflow's
+    // header names the old variable when explaining why it went, so this checks
+    // for use (an env entry or a config set) rather than for the string.
     assert.equal(/egressIpConfigKey/.test(INDEX_CODE), false);
-    assert.equal(/AZURE_NAT_EGRESS_IP/.test(DEPLOY_SH_CODE), false);
-    assert.equal(/AZURE_NAT_EGRESS_IP/.test(WORKFLOW_CODE), false);
+    assert.equal(/azure-native:egressIp/.test(DEPLOY_SH_CODE), false);
+    assert.equal(/AZURE_NAT_EGRESS_IPs*:/.test(WORKFLOW_CODE), false);
+    assert.equal(/vars\.AZURE_NAT_EGRESS_IP/.test(WORKFLOW_CODE), false);
   });
 
   // The ACL is only meaningful if something fills it. A source-text assertion
@@ -218,6 +221,17 @@ describe("the account is created with the properties that make it safe", () => {
     );
     // And the ACL must use the resolved value.
     assert.match(FOUNDRY_CODE, /ipRules: \[\{ value: resolvedIp \}\]/);
+  });
+
+  // A StackReference is read at apply time and never again, so a moved NAT EIP
+  // leaves the ACL stale until this workflow runs. Nothing here triggers it on
+  // a workbench change, so the manual re-pin path has to exist.
+  it("can be re-run by hand, for the re-pin the StackReference cannot do", () => {
+    const workflow = read(".github/workflows/deploy-azure.yml");
+    assert.match(workflow, /^ {2}workflow_dispatch:$/m);
+    // And the header says the limitation out loud, so nobody reads the
+    // StackReference as a watch.
+    assert.match(workflow, /resolved, not watched/);
   });
 
   // The address is published as a workbench stack output, which is what the
