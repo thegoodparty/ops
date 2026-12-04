@@ -666,6 +666,61 @@ The intent is a comparable spread and range, not a like-for-like identity, and
 partner models are deferred to a later date — deferred, not rejected.** §6 is
 what "later" costs, in full.
 
+### 5.0 The resource type, which decides what is deployable at all
+
+**Added 2026-12-04, after step 4 applied and the account came up as classic
+Azure OpenAI.**
+
+`deploy-azure/foundry.ts` created the account with `kind: "OpenAI"`, which is
+classic Azure OpenAI, and an `OpenAI` account **deploys only the Azure OpenAI
+family**. Every non-OpenAI row in §5.2's mapping — Grok, Llama, DeepSeek,
+Mistral, Qwen — is undeployable on it regardless of what the catalogue lists or
+which region the resource is in. The catalogue shows them; the resource type
+refuses them. The portal surfaces the same thing as a banner offering to
+"upgrade your resource type to Foundry".
+
+**Decision of record: the account is a Foundry resource, `kind: "AIServices"`.**
+Three properties change together, and all three are Pulumi-declared rather than
+clicked in the portal:
+
+| Property | Value | Why |
+| --- | --- | --- |
+| `kind` | `AIServices` | A Foundry resource. `OpenAI` is the restriction above |
+| `identity` | `SystemAssigned` | A managed identity on the resource is the upgrade's documented prerequisite, and it is the principal every Foundry role is assigned to |
+| `properties.allowProjectManagement` | `true` | Without it the account cannot hold a project, which is the state "upgrade to Foundry" means to leave |
+
+**In place, not a replacement.** No input on `azure-native:cognitiveservices:Account`
+is replace-on-change, so the account keeps its resource id, endpoint, custom
+domain, tags, network ACL and any existing deployments. Microsoft's upgrade page
+lists the preserved state explicitly, and the rollback path stays open: deleting
+projects and non-OpenAI deployments returns the resource to Azure OpenAI.
+
+**Why Pulumi does the flip and not the portal banner.** The banner is the same
+`kind` change, made outside this repository. If it is clicked:
+
+- Pulumi's next `deploy-azure` apply sees `kind: "OpenAI"` in the program and
+  `AIServices` in Azure, and resolves that in favour of the program — the
+  upgrade is undone silently, and the apply reports success;
+- the portal's flow also creates a *default project* as an ARM child resource
+  this program does not declare, so the next apply has state it did not author.
+
+The banner is a symptom to read, not a button to press.
+
+**The identity's role assignments stay a human act.** The deploy service
+principal holds `Cognitive Services Contributor` at `rg-foundry`, whose
+definition includes `Microsoft.CognitiveServices/*` — enough for the `kind`
+write — but only `Microsoft.Authorization/*/read`, which cannot create a role
+assignment. So enabling `allowProjectManagement` and granting the account's own
+identity its Foundry role are two different authorities, and the second is a
+human's (§12.4's rule, and the same shape as `iam:PassRole`). `deploy-azure`
+exports `foundryIdentityPrincipalId` so that grant names the id Azure actually
+assigned rather than one copied from a blade.
+
+**What this does not change.** §4's residency decision (`GlobalStandard`, with
+processing in any Azure region where the model exists) is unaffected by the
+resource type. So is §6's Marketplace stance: §5.0 makes *Azure-sold*
+non-OpenAI models deployable, and leaves partner models exactly where they were.
+
 ### 5.1 What the fleet actually serves
 
 Nine classes, from `config.json` and `utils/bedrock-models.ts` (which is the
@@ -755,11 +810,24 @@ degrades rather than substitutes:
   fleet's default and it *does* run through the gateway
   (`worker-default`/`coordinator-default`). If Azure cannot serve it, the
   fallback misses the class the fleet uses most, and the rationale narrows to
-  "the OpenAI and xAI classes have a backup". That is why the **unverified** row
-  is the first thing step 4 should settle rather than the last — and it is why
-  step 4 ships `gpt-6.2-sol` (certain) and not `DeepSeek-V4.1-Flash`
-  (unconfirmed): a deployment that cannot be created is not a way to answer the
-  question.
+  "the OpenAI and xAI classes have a backup".
+
+  **Amendment, 2026-12-04: this is a *pending* class, not a gap.** §5.0's
+  resource-type decision is what changes it. Microsoft lists
+  `DeepSeek-V4.1-Flash` in the *Azure-sold* collection — so it bills to the
+  subscription, which §6 permits — and the only thing that made it
+  undeployable was `kind: "OpenAI"`. It is therefore a candidate like Grok and
+  Llama rather than a structural gap, and its status becomes *pending a
+  deployment* (`FOUNDRY_PENDING`) instead of *a declared gap* (`FOUNDRY_GAPS`).
+
+  What has **not** been established: whether the fleet's exact version exists in
+  the account's region, and at what quota. Both are console facts (zero quota is
+  confirmed as of 2026-12-04), so the first follow-up after §5.0 applies is a
+  catalogue sweep with the account at `AIServices` — the step that could not be
+  done while the resource refused the family. Until then
+  `utils/foundry-models.ts` keeps it out of `FOUNDRY_DEPLOYMENTS`, for the
+  original reason: a deployment that cannot be created is not a way to answer
+  the question.
 
 ### 5.5 Where the list lives, and why it is a module
 
@@ -852,6 +920,28 @@ without asserting which decision model exists, in which region, or on which
 deployment type: that is the **portal**'s answer, on the day somebody wants it.
 
 ## 6. Marketplace: the precedent we already have, and the difference that matters
+
+**Engineer's ruling, 2026-12-04: Marketplace is technically available; what is
+not acceptable is billing that falls outside the Azure subscription.** §5.0 is
+therefore the enforcement point, not this section. Concretely:
+
+- **Azure-sold models** bill to the subscription through Microsoft's own meters,
+  and Azure Prepayment can pay for them. Deployable, and the only kind this plan
+  deploys (see the table in §6.2).
+- **Partner and community models, including all Claude classes**, bill through
+  Azure Marketplace. Cost Management shows those meters *under the resource
+  group* rather than on the Foundry resource, some appear under "Global
+  resources", and **Azure Prepayment does not apply**. Whether they land on the
+  same invoice or a separate one depends on the billing profile; either way they
+  are not prepayment-eligible, which is the property the ruling turns on.
+
+The enforcement is an **absence**: `github-actions-azure-deploy` never holds
+`Microsoft.MarketplaceOrdering/*`, so no deploy in this plan can sign a partner
+offer. That is stronger than a policy statement, because the identity that would
+have to misbehave cannot perform the action at all. A future decision to use a
+partner model therefore needs both a code change *and* a new RBAC grant, which
+is exactly the pair of visible diffs it should need.
+
 
 The engineer is right that this repository already does something like this for
 Bedrock, and the resemblance is worth reading closely because it is a *control*
@@ -1806,7 +1896,8 @@ therefore carries one genuinely dangerous change (classification) instead of two
 ## 9. Implementation plan
 
 One step per pull request — except step 6, which has none (§9 explains how its
-status is recorded). Eight steps, and two phases are split on purpose.
+status is recorded). Nine steps, and two phases are split on purpose. Step 4b was
+added on 2026-12-04 rather than reopening 4, which is merged.
 Phase 1 is steps 2 and 3 because `deploy/` has to apply before the workflow that
 assumes it exists. Phase 3 is steps 5 and 6 because the provider has to be
 provably unreachable before the credential is real.
@@ -1848,7 +1939,7 @@ behaviour for a plan that changes what the plan says.
 **Phase 1 — identity and an empty stack. No Azure resources yet.**
 
 **Two steps, and the split is not stylistic.** `deploy.yml` applies
-``ci-roles/policies.ts` and nothing sequences it against a new workflow that
+`ci-roles/policies.ts` and nothing sequences it against a new workflow that
 fires on the same merge. One PR would race the role's apply against the job that
 assumes it, and the loser gets an S3 `AccessDenied` that reads like a code
 fault. So `deploy/` lands and applies first — the grant-then-consumer rule from
@@ -1917,6 +2008,15 @@ workflows" — and the consumer lands once it is applied.
    The role therefore gains one read-only grant on the workbench stack file
    (`Sid: PulumiWorkbenchStateRead`) and no write on it.
 
+   **The account was created as classic Azure OpenAI, and that is the correction
+   §5.0 records (2026-12-04).** Step 4 shipped `kind: "OpenAI"`, so the account
+   applied cleanly and could deploy only the Azure OpenAI family. Every
+   non-OpenAI row in §5.2 was undeployable on it, which the catalogue does not
+   say and the resource type does. Step 4b is the flip; the acceptance checks
+   below were all satisfied by an account that could not serve most of §5.2, so
+   "the apply succeeded" was not the same claim as "the account can serve what
+   §5 promises".
+
    **The deployments are gated, and that is a correction (2026-12-04).** They are
    created only when `azure-native:createDeployments` is true, which the workflow
    sets from a committed `AZURE_CREATE_DEPLOYMENTS`, not a repository variable.
@@ -1949,6 +2049,55 @@ workflows" — and the consumer lands once it is applied.
    `az group delete`, deliberate and by hand, and the runbook says so: a
    destroy that silently left a billable account behind would be worse than one
    that leaves an empty group.
+
+4b. **The resource type: classic Azure OpenAI becomes a Foundry resource.**
+   Added 2026-12-04, after step 4 applied, and it is the smallest step in this
+   plan with the largest effect on what the account can do.
+
+   Three Pulumi inputs in `deploy-azure/foundry.ts`, all in place:
+   `kind: "AIServices"`, `identity: { type: "SystemAssigned" }`, and
+   `properties.allowProjectManagement: true`. `index.ts` exports
+   `foundryIdentityPrincipalId` so the human's role grant names the id Azure
+   assigned. §5.0 carries the reasoning, the preserved-state list and why the
+   portal banner is not the way to do it.
+
+   **Acceptance:**
+
+   - `pulumi preview` shows an **update** on the account and **no replacement**;
+     anything else means an input is replace-on-change and the step stops.
+   - after the apply, the portal shows the resource type as **Foundry** (not
+     "Azure OpenAI"), and `pulumi stack output foundryIdentityPrincipalId`
+     prints the same id as the account's Identity blade.
+   - the account keeps its endpoint and its `ipRules` entry: the network ACL is a
+     preserved property, and an allowlist that silently emptied would make the
+     account unreachable at the network layer with a 403 that reads like a
+     credential fault (§11).
+   - `az cognitiveservices account show -n goodparty-foundry -g rg-foundry`
+     with `--query kind` reports `AIServices`.
+   - **The deploy SP's authority is sufficient**, which was the open question:
+     `Cognitive Services Contributor` contains `Microsoft.CognitiveServices/*`
+     so the `kind` write is covered, but it holds `Microsoft.Authorization/*/read`
+     only. If the apply is refused on a role assignment, the human holds `Owner`
+     at `rg-foundry` **time-boxed for the apply** rather than widening the SP —
+     the same shape as `/break-glass` in `docs/sheriff.md`, and for the same
+     reason: an identity that can assign roles can exceed its own mandate.
+   - **A human grants the account identity its Foundry role** afterwards, to
+     `foundryIdentityPrincipalId`, at `rg-foundry` (§5.0's last paragraph). The
+     PR does not and must not do this.
+
+   **What this does not do:** no deployments. Quota is zero on this subscription
+   as of 2026-12-04, so `createDeployments` stays false and the catalogue sweep
+   that picks the narrow set is a follow-up with the account at `AIServices` —
+   the sweep could not be done before this, because the resource type refused the
+   families it would have listed (§5.4).
+
+   **Rollback:** revert the three inputs and apply. Microsoft documents rollback
+   as available, gated on deleting projects and any non-OpenAI deployments first —
+   which is not a constraint today, because there are none.
+
+   **Human-owned:** yes — `docs/` is owned, and `deploy-azure/` is de-owned, so a
+   single PR touching both needs a human on `@thegoodparty/gp-contrib` anyway.
+   That is why this is one PR rather than the plan's usual "plan first" shape.
 
 **Phase 3 — the provider in the gateway, staged so the proof lands before the
 reachable state. This is the phase that changes the two parity tests.**

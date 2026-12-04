@@ -154,7 +154,7 @@ export const FOUNDRY_PENDING: FoundryPending[] = [
     covers: "accounts/fireworks/models/deepseek-v4p1-flash-1017-us",
     deployment: "DeepSeek-V4.1-Flash",
     because:
-      "§5.2 unverified; Preview on the sold-by-Azure page and absent from the region tables, so it is pending until step 4's portal check confirms it can be deployed",
+      "§5.2 unverified, and §5.0 narrowed it further: until the account became a Foundry resource (kind AIServices) no non-OpenAI family could be deployed at all, so its being Preview and absent from the region tables was not the only obstacle. Pending a catalogue and quota check with the account at AIServices; sold by Azure, so no partner terms apply",
   },
 ];
 

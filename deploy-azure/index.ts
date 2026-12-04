@@ -110,6 +110,16 @@ export const tenant = tenantId ?? "";
 export const foundryAccountId = foundry.account.id;
 
 /**
+ * The account's system-assigned identity, as a directory object id.
+ *
+ * This is the principal every Foundry role assignment names, and it is the one
+ * value the runbook cannot derive from anything else. Exported so a role grant
+ * (or a `az role assignment create`) reads the id the account actually has
+ * rather than one copied out of a portal blade three days ago.
+ */
+export const foundryIdentityPrincipalId = foundry.identityPrincipalId;
+
+/**
  * The deployments that exist, by name.
  *
  * Exported rather than inferred from the gateway: this is the list step 5's
