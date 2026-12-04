@@ -171,15 +171,17 @@ export const foundryDeploymentNames = (): string[] =>
  * above have to account for.
  *
  * Imported rather than copied: the served set is the Bedrock allowlist, and a
- * model added there without a Foundry verdict is exactly the drift the
- * partition test exists to catch. That is how `amazon.ergo-1.0` was found to be
- * missing from these lists on the first review of this step.
+ * model added there without a Foundry verdict is exactly the drift
+ * `deploy-azure/foundry.test.ts` exists to catch. That is how
+ * `amazon.ergo-1.0` was found missing from these lists on the first review of
+ * this step.
  *
- * The Fireworks class is served too, and is deliberately *not* here: it is a
- * wire id in `deploy-workbench/bifrost/config.json` rather than an entry in the
+ * The Fireworks class is served too and is deliberately *not* here: it is a
+ * model id in `deploy-workbench/bifrost/config.json`, not an entry in the
  * Bedrock allowlist, and importing the gateway's config into a Pulumi program
- * would pull the whole workbench tree in to answer a question about one string.
- * `foundry.test.ts` asserts that class's presence separately.
+ * would pull the workbench tree in to answer a question about one string.
+ * `deploy-azure/foundry.test.ts` reads that config and compares both directions
+ * instead.
  */
 export const bedrockServedClasses = (): string[] =>
   WORKBENCH_MODELS.map(({ id }) => id);
@@ -187,9 +189,9 @@ export const bedrockServedClasses = (): string[] =>
 /**
  * Every served class this module accounts for, once.
  *
- * Used by the test that requires the three lists to partition the served
- * classes: a class in two lists is a contradiction, and a class in none is an
- * unrecorded loss.
+ * Used by `deploy-azure/foundry.test.ts`, which requires the three lists to
+ * partition the served classes: a class in two is a contradiction, a class in
+ * none is an unrecorded loss. That test is also where the coverage half lives —
  */
 export const foundryServedClasses = (): string[] => [
   ...FOUNDRY_DEPLOYMENTS.map(({ covers }) => covers).filter(

@@ -3,11 +3,13 @@
 > This is the plan for adding Microsoft Azure AI Foundry to the Bifrost gateway
 > as a **backup provider**, with no managed virtual key able to reach it. It
 > records the decisions, the reasoning, what it costs and what it does not buy.
-> It changes no infrastructure: no `config.json`, no Pulumi, no test.
+> Itself, it changes no infrastructure; the PRs that name a step do. Steps 1–4
+> have shipped: the SSM tier, the scoped CI role, the project, and the account
+> with its first deployment gated on quota.
 
 > Written 2026-11-30, revised 2026-12-02 (three further review points: the
 > subscription boundary, the project name, and budgeting), and again 2026-12-04
-> against what steps 1–3 actually did: the portal's immutable-subject trap, the
+> against what steps 1–4 actually did: the portal's immutable-subject trap, the
 > `azure/login` ordering correction, the lockfile sizing, the deferral of the
 > Policy assignments, the shared subscription the engineer chose, and the
 > Foundry quota tier a shared subscription arrived with. Repository facts were
@@ -703,7 +705,10 @@ version column is the catalogue's, not an inference.
 
 **Headline: 3 covered, 1 narrowed, 1 unverified, 4 gaps, of nine served
 classes — five mapped deployments in total, which is the figure §8's byte
-arithmetic uses.** The gaps are not evenly distributed: they are all three Anthropic
+arithmetic uses.** (Still nine after 2026-12-01: `amazon.ergo-1.0` replaced
+`glm-5.3` on the Bedrock allowlist and is a gap for the same reason, so the
+tables carry ten rows — one of them retired — and the served set is nine.)
+ The gaps are not evenly distributed: they are all three Anthropic
 classes, and Anthropic is what the delegate reviewer runs. The
 unverified one is the fleet's default model. So the honest one-line summary is
 that **an Azure fallback built to this decision can substitute the OpenAI, xAI

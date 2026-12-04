@@ -207,14 +207,21 @@ describe("the account is created with the properties that make it safe", () => {
     assert.match(DEPLOY_SH_CODE, /pulumi config set azure-native:egressIp "\$AZURE_NAT_EGRESS_IP"/);
   });
 
-  // The address itself is read from the workbench stack's output, not copied
-  // into this repository as a literal. A literal would be a pin nobody re-reads
-  // when the NAT is recreated, which is the rotated-EIP risk §11 records.
-  it("obtains the address from the workbench stack, not from a literal", () => {
+  // The address is published as a workbench stack output, so the repository
+  // variable can be a copy of something the stack computes rather than a number
+  // somebody remembered. Nothing copies it automatically — that would need a
+  // StackReference, and §7.1 keeps the two workflows independent — so this pins
+  // the output's existence, the variable's wiring, and the absence of a literal
+  // here. Those three are what the re-pin runbook step relies on.
+  it("publishes the address as a workbench output and keeps no literal here", () => {
     const network = read("deploy-workbench/network.ts");
     const index = read("deploy-workbench/index.ts");
     assert.match(network, /natEipPublicIp:\s*natEip\.publicIp/);
     assert.match(index, /export const natEgressIp = network\.natEipPublicIp/);
+    assert.match(
+      read(".github/workflows/deploy-azure.yml"),
+      /AZURE_NAT_EGRESS_IP: \$\{\{ vars\.AZURE_NAT_EGRESS_IP \}\}/,
+    );
     assert.equal(
       /"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"/.test(FOUNDRY_CODE),
       false,
