@@ -121,11 +121,15 @@ describe("the environment subject is opt-in", () => {
 });
 
 describe("githubActionsAzureDeploy", () => {
-  // The whole policy is `pulumiBackendStatements("azure")` and nothing else.
-  // Four statements: bucket, objects, meta.yaml and the passphrase. No
-  // `sts:AssumeRole` - unlike workbench and infrastructure, this workflow has
-  // no second account to reach - and no managed policy alongside.
-  it("is exactly the four Pulumi backend statements", () => {
+  // Read-write on the `azure` project, read-only on `workbench`. Four write
+  // statements: bucket, objects, meta.yaml and the passphrase. The read-only
+  // pair that follows is the `StackReference` this workflow makes to
+  // `organization/workbench/main` for the NAT egress address, and it must never
+  // carry a write action - a `StackReference` only reads.
+  //
+  // No `sts:AssumeRole` - unlike workbench and infrastructure, this workflow
+  // reaches no second account - and no managed policy alongside.
+  it("is the four write statements plus exactly one read-only one", () => {
     assert.deepEqual(
       githubActionsAzureDeploy.Statement.map((s) => s.Sid),
       [
@@ -133,32 +137,45 @@ describe("githubActionsAzureDeploy", () => {
         "PulumiStateObjects",
         "PulumiStateMeta",
         "PulumiStatePassphrase",
+        "PulumiWorkbenchStateRead",
       ],
     );
   });
 
-  // The state paths are the point of the role. `workbench` paths would collide
-  // on the stack lock and every other project's paths would be a widening the
-  // plan did not ask for.
-  it("scopes state objects to the azure project, not the bucket", () => {
-    const objects = resources().filter((r) =>
-      r.startsWith("arn:aws:s3:::goodparty-iac-state/.pulumi/"),
-    );
-    assert.deepEqual(objects.sort(), [
+  // The extra statement is the read a `StackReference` makes, scoped to the
+  // workbench stack file alone. Anything wider would reach state this workflow
+  // has no business reading.
+  it("reads the workbench stack file and nothing more of it", () => {
+    const statements = githubActionsAzureDeploy.Statement;
+    const read = statements[statements.length - 1];
+    assert.deepEqual(read.Action, ["s3:GetObject"]);
+    assert.equal(read.Resource, "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/workbench/*");
+  });
+
+  // The write statements stay scoped to `azure`. `workbench` paths would
+  // collide on the stack lock and every other project's paths would be a
+  // widening the plan did not ask for.
+  it("writes only to the azure project, not the bucket", () => {
+    const written = githubActionsAzureDeploy.Statement.filter((s) =>
+      asList(s.Action).some((a) => /PutObject|DeleteObject/.test(a)),
+    ).flatMap((s) => asList(s.Resource));
+    assert.deepEqual(written.sort(), [
       "arn:aws:s3:::goodparty-iac-state/.pulumi/backups/azure/*",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/history/azure/*",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/locks/organization/azure/*",
-      "arn:aws:s3:::goodparty-iac-state/.pulumi/meta.yaml",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/azure/*",
     ]);
   });
 
-  it("names no other project's state paths", () => {
+  it("writes to no other project's state paths", () => {
     for (const project of ["ops", "org", "workbench", "infrastructure"]) {
+      const writable = githubActionsAzureDeploy.Statement.filter((s) =>
+        asList(s.Action).some((a) => /PutObject|DeleteObject/.test(a)),
+      ).flatMap((s) => asList(s.Resource));
       assert.equal(
-        resources().some((r) => r.includes(`/${project}/*`)),
+        writable.some((r) => r.includes(`${project}/`)),
         false,
-        `${project} state paths are not part of this role`,
+        `${project} state paths are writable by this role`,
       );
     }
   });
@@ -175,7 +192,7 @@ describe("githubActionsAzureDeploy", () => {
     assert.equal(actions().includes("sts:AssumeRole"), false);
   });
 
-  it("names only this bucket, the passphrase parameter and nothing else", () => {
+  it("names only this bucket, the passphrase, and the workbench stack it reads", () => {
     assert.deepEqual(resources().sort(), [
       "arn:aws:s3:::goodparty-iac-state",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/backups/azure/*",
@@ -183,6 +200,7 @@ describe("githubActionsAzureDeploy", () => {
       "arn:aws:s3:::goodparty-iac-state/.pulumi/locks/organization/azure/*",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/meta.yaml",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/azure/*",
+      "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/workbench/*",
       "arn:aws:ssm:us-west-2:333022194791:parameter/pulumi-state-config-passphrase",
     ]);
   });

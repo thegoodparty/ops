@@ -1884,12 +1884,16 @@ workflows" — and the consumer lands once it is applied.
    **Acceptance:** `pulumi up` green; the account exists with
    `disableLocalAuth: true` and a `networkAcls` whose `defaultAction` is `Deny`
    with one `ipRules` entry; and `pulumi preview` on a second run reports no
-   changes. The egress address arrives as stack config
-   (`azure-native:egressIp`, from the repository variable
-   `AZURE_NAT_EGRESS_IP`, which carries the workbench stack's `natEgressIp`
-   output) rather than as a literal, because this workflow applies on every push
-   to `main` and a placeholder would be a red deploy on every merge. The re-pin
-   step goes in the runbook step 5 writes.
+   changes. The egress address is resolved from `organization/workbench/main`'s
+   `natEgressIp` output through a `StackReference` — **corrected 2026-12-04**;
+   it was a repository variable for one merge, and a variable is a copy that goes
+   stale the moment the NAT is recreated. This is the exception
+   `docs/workbench-account.md` "Cross-project dependencies" allows: a value that
+   genuinely moves. The cost is stated in the workflow header and is real —
+   `deploy-azure` now needs the workbench stack applied at least once, because
+   Pulumi resolves no dependency across stacks and reads that state directly.
+   The role therefore gains one read-only grant on the workbench stack file
+   (`Sid: PulumiWorkbenchStateRead`) and no write on it.
 
    **The deployments are gated, and that is a correction (2026-12-04).** They are
    created only when `azure-native:createDeployments` is true, which the workflow

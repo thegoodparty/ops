@@ -1694,6 +1694,23 @@ the Identity Center instance ARN, and every permission set id.
 Revisit `StackReference` only if a consuming project comes to need upstream
 values that genuinely move.
 
+**That condition is now met once, and it is deliberately one place.**
+`deploy-azure/` reads this stack's `natEgressIp` output through a
+`StackReference` (2026-12-04): the Foundry account's network ACL has to allow the
+address the Bifrost task actually egresses from, and the address changes if the
+NAT gateway is ever recreated. A copy in a repository variable — the first
+attempt — is a copy that goes stale silently, and the symptom is an Azure 403 at
+the network layer that reads like a credential fault.
+
+What that costs, so it is not rediscovered: `deploy-azure` now has an ordering
+ dependency on this stack having been applied at least once. Pulumi reads the
+producing stack's state and does not wait for it or trigger it, so a first run
+against an unapplied workbench stack fails on a missing output. The Azure role
+also gained one read-only grant on `.pulumi/stacks/workbench/*`, which is a
+widening of a role that used to hold the `azure` project alone.
+An account id, the DNS delegation above and every other constant here remain
+hardcoded: the rule is unchanged, and only this one value moves.
+
 The workbench account's own DNS zone is the same case.
 `deploy-workbench/dns.ts` creates `workbench.goodparty.org` and exports its
 `workbenchZoneNameServers`; the NS record that delegates it from `goodparty.org`
