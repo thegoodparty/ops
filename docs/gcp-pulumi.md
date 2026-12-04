@@ -644,13 +644,6 @@ identity's unique id, and the mapping is rejected without it, which is an
 attribute a `principal://` (subject-form) binding would name, which this plan
 does not use but a future reader may wonder about.
 
-**`google.subject=assertion.sub` is not optional.** Google requires
-`google.subject` whenever an attribute mapping is supplied at all — it is the
-identity's unique id, and the mapping is rejected without it, which is an
-`INVALID_ARGUMENT` at 0a and blocks everything after it. It is also the
-attribute a `principal://` (subject-form) binding would name, which this plan
-does not use but a future reader may wonder about.
-
 **`assertion.repository` is not optional in any form**, and it is the clause that
 survives everything else. Google's documented example uses
 `repository_owner`, which admits every repository in `thegoodparty`; the
@@ -922,10 +915,7 @@ block. Each change is load-bearing:
   unreviewed local state. The reason it comes from `projects.ts` rather than a
   literal is that §6.2's assertion compares against that same table, and two
   copies of the id is exactly the drift the assertion exists to catch.
-  `gcpRegion` is the same kind of literal, with a default. The value per run
-  comes from §2.2's `gcp_project_id`, which reads the `deploy-gcp/projects.ts`
-  table, keyed by `GCP_STACK` — so the ids stay in one reviewed place and the
-  workflow's matrix only carries the stack name.
+  `gcpRegion` is the same kind of literal, with a default.
   **`gcpDeployServiceAccount` is not set by the script at all**: §6.2 explains
   why the provider must not impersonate, and the identity in CI comes from ADC.
   A local preview reaches the same identity with
