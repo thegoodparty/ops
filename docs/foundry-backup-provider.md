@@ -1100,9 +1100,22 @@ the finding that makes the earlier "one-line trust edit" recommendation wrong.
 > pull-request role") — the rule this document quotes elsewhere — and the plan
 > records the exception rather than bending the rule to fit. The role is spelled
 > the way the existing scoped ones are: `opsWorkflowTrust("deploy-azure.yml")`
-> for the trust, permissions a single `...pulumiBackendStatements("azure")`
-> and nothing else. No cross-account assume, no workbench state paths, no
-> administrator policy. Both files it lands in are already human-owned
+> for the trust, permissions `...pulumiBackendStatements("azure")` plus **one
+> read-only statement on the workbench stack file**, and nothing else. No
+> cross-account assume, no administrator policy, and no write outside the
+> `azure` project.
+>
+> That read is a **correction, 2026-12-04**: this paragraph used to say "no
+> workbench state paths", and step 4's egress address needs exactly one. Keeping
+> a copy of the NAT's elastic IP in a repository variable was the first attempt
+> and it failed on `main` because nobody set it; the address is a value that
+> genuinely moves, which is the condition
+> [`workbench-account.md`](./workbench-account.md) "Cross-project dependencies"
+> sets for allowing a `StackReference`. The grant is `s3:GetObject` on
+> `.pulumi/stacks/workbench/*` (`Sid: PulumiWorkbenchStateRead`), and it ships in
+> its own PR ahead of the consumer — grant then consumer, per "Apply ordering
+> between workflows" — because `deploy.yml` and `deploy-azure.yml` fire on the
+> same push and nothing orders them. Both files it lands in are already human-owned
 > ([`.github/CODEOWNERS:176-177`](../.github/CODEOWNERS)), so this role needs no
 > re-own — unlike the guard two paragraphs down. The trust also needs the environment subject beside the
 > ref subject, which `opsWorkflowTrust` does not currently express and which is a
@@ -1421,7 +1434,8 @@ Every item names what it blocks. "Phase N" refers to §9.
     step 3.
 11. **A new scoped AWS role for that workflow** — `opsWorkflowTrust` extended to
     admit the environment subject beside `OPS_MAIN_SUBJECT`, and permissions a
-    single `...pulumiBackendStatements("azure")` and nothing else, in
+    single `...pulumiBackendStatements("azure")` plus the one read-only
+    workbench-stack statement the egress pin needs (§7.1), in
     [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts). Merged
     and **applied** before the first workflow run — the grant/consumer ordering
     rule from [`workbench-account.md`](./workbench-account.md), "Apply ordering
@@ -1848,8 +1862,16 @@ workflows" — and the consumer lands once it is applied.
    [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts).
    **Acceptance:** merged, `deploy.yml` applied, and
    `aws iam get-role --role-name <the new role>` shows the trust with both
-   subjects and the inline policy with exactly the azure state paths. Nothing
-   has run against it, because nothing can yet.
+   subjects and the inline policy with exactly the azure state paths — **and,
+   after step 4's indented amendment below, one more statement.** Nothing has run
+   against it, because nothing can yet.
+
+   **Amended 2026-12-04:** this role gains one more statement later, in step 4
+   and in its own PR — `s3:GetObject` on the workbench stack file, so the
+   account's network ACL can name the NAT's live address instead of a copy in a
+   repository variable. Grant first, consumer second, for the same
+   nothing-orders-two-workflows reason this step exists.
+
    **Rollback:** delete the role. Nothing uses it.
 
 3. **The project and its workflow, now that the role exists.** `deploy-azure/`
