@@ -81,9 +81,10 @@ jobs:
           cache: npm
 
       # The first hop, and the only AWS credential this job holds. It reads the
-      # Pulumi state and its passphrase and nothing else: no cross-account
-      # assume, no workbench state paths. The role also trusts the main ref,
-      # but the environment subject above is what this run presents.
+      # Pulumi state, its passphrase, and the workbench stack file the
+      # StackReference resolves the NAT address from - read only, and nothing
+      # else. No cross-account assume. The role also trusts the main ref, but
+      # the environment subject above is what this run presents.
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v5
         with:
