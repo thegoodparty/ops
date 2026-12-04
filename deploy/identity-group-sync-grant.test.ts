@@ -29,6 +29,8 @@ const ENGINEERS_GROUP_ARN =
 // `Admins` above.
 const APPROVERS_GROUP_ARN =
   "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e";
+const DATA_ENGINEERS_GROUP_ARN =
+  "arn:aws:identitystore:::group/88914300-a061-70e5-aa91-132b0baa47f5";
 
 // Unavoidable: the looked-up user id and the returned membership id do not
 // exist when the policy is written, so they are wildcards scoped to their
@@ -133,6 +135,7 @@ describe("identityGroupSyncGrantPolicy", () => {
   it("names the target group, the one identity store and the two unavoidable wildcards", () => {
     assert.ok(allResources.includes(ENGINEERS_GROUP_ARN));
     assert.ok(allResources.includes(APPROVERS_GROUP_ARN));
+    assert.ok(allResources.includes(DATA_ENGINEERS_GROUP_ARN));
     assert.ok(allResources.includes(IDENTITY_STORE_ARN));
     assert.ok(allResources.includes(USER_ARN));
     assert.ok(allResources.includes(MEMBERSHIP_ARN));
@@ -151,12 +154,14 @@ describe("identityGroupSyncGrantPolicy", () => {
     assert.deepEqual(bySid.AddMembership, [
       ENGINEERS_GROUP_ARN,
       APPROVERS_GROUP_ARN,
+      DATA_ENGINEERS_GROUP_ARN,
       IDENTITY_STORE_ARN,
       USER_ARN,
     ].sort());
     assert.deepEqual(bySid.RemoveMembership, [
       ENGINEERS_GROUP_ARN,
       APPROVERS_GROUP_ARN,
+      DATA_ENGINEERS_GROUP_ARN,
       IDENTITY_STORE_ARN,
       USER_ARN,
       MEMBERSHIP_ARN,
@@ -164,6 +169,7 @@ describe("identityGroupSyncGrantPolicy", () => {
     assert.deepEqual(bySid.ListMemberships, [
       ENGINEERS_GROUP_ARN,
       APPROVERS_GROUP_ARN,
+      DATA_ENGINEERS_GROUP_ARN,
       IDENTITY_STORE_ARN,
       MEMBERSHIP_ARN,
     ].sort());
@@ -195,7 +201,7 @@ describe("identityGroupSyncGrantPolicy", () => {
       statements.map((s) => [s.Sid, asList(s.Resource)]),
     );
     for (const sid of ["AddMembership", "RemoveMembership", "ListMemberships"]) {
-      for (const arn of [ENGINEERS_GROUP_ARN, APPROVERS_GROUP_ARN]) {
+      for (const arn of [ENGINEERS_GROUP_ARN, APPROVERS_GROUP_ARN, DATA_ENGINEERS_GROUP_ARN]) {
         assert.ok(bySid[sid].includes(arn), `${sid} must name ${arn}`);
       }
     }

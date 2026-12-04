@@ -26,6 +26,8 @@ const ENGINEERS_GROUP_ARN =
 // from the `approvers-google` pair in `deploy-infrastructure/group-sync`.
 const APPROVERS_GROUP_ARN =
   "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e";
+const DATA_ENGINEERS_GROUP_ID = "88914300-a061-70e5-aa91-132b0baa47f5";
+const DATA_ENGINEERS_GROUP_ARN = `arn:aws:identitystore:::group/${DATA_ENGINEERS_GROUP_ID}`;
 
 const IDENTITY_STORE_ARN =
   "arn:aws:identitystore::333022194791:identitystore/d-9267e5cf96";
@@ -141,6 +143,7 @@ describe("sheriffGrantPolicy", () => {
     assert.deepEqual(bySid.MembershipGates, [
       ENGINEERS_GROUP_ARN,
       APPROVERS_GROUP_ARN,
+      DATA_ENGINEERS_GROUP_ARN,
       IDENTITY_STORE_ARN,
       USER_ARN,
       MEMBERSHIP_ARN,
@@ -219,6 +222,7 @@ describe("sheriffGrantPolicy", () => {
     assert.deepEqual([...resources].sort(), [
       ENGINEERS_GROUP_ARN,
       APPROVERS_GROUP_ARN,
+      DATA_ENGINEERS_GROUP_ARN,
       IDENTITY_STORE_ARN,
       USER_ARN,
       MEMBERSHIP_ARN,
@@ -247,6 +251,18 @@ describe("sheriffGrantPolicy", () => {
       /APPROVERS_GROUP_ID = "e841e310-0051-7062-2ea4-9905d12f345e"/,
     );
     assert.ok(allResources.includes(APPROVERS_GROUP_ARN));
+  });
+
+  // The Data Engineers group will approve the Databricks roles. It is only
+  // ever a membership check, never a grant or revoke target.
+  it("names the Data Engineers group for IsMemberInGroups only", () => {
+    for (const statement of statements) {
+      assert.equal(
+        asList(statement.Resource).includes(DATA_ENGINEERS_GROUP_ARN),
+        statement.Sid === "MembershipGates",
+        `${statement.Sid} must name the Data Engineers group only for IsMemberInGroups`,
+      );
+    }
   });
 
   // The Engineers gate reads its group id from the runtime config. Read the

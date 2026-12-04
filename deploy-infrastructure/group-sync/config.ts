@@ -135,6 +135,16 @@ export const POLL_INTERVAL_SECONDS = 15 * 60;
 const APPROVERS_GROUP_ID = "e841e310-0051-7062-2ea4-9905d12f345e";
 
 /**
+ * The `Data Engineers` Identity Center group's id, the target of the
+ * `data-engineers-google` pair below, mirrored from the `data_engineers`
+ * Workspace group (`data_engineers@goodparty.org`). It approves the Databricks
+ * break-glass roles in sheriff. Created out of band in the console and recorded
+ * as a literal, the same as `Approvers`, and named in `TARGET_GROUP_ARNS`
+ * ("Adding a pair" step 2).
+ */
+const DATA_ENGINEERS_GROUP_ID = "88914300-a061-70e5-aa91-132b0baa47f5";
+
+/**
  * The first real pair, resolved by the engineer in step 3 (open question 7):
  * the `engineering@goodparty.org` Workspace group mirrors the `Engineers`
  * Identity Center group, whose id and ARN are already in the merged grant
@@ -185,6 +195,18 @@ export const SYNC_PAIRS: readonly SyncPair[] = [
     sourceGroupEmail: "eng-admin@goodparty.org",
     targetGroupId: APPROVERS_GROUP_ID, // Approvers
     mode: "apply",
+    removalCap: { maxCount: 5, maxFraction: 0.1 },
+    allowlist: ["@goodparty.org"],
+    removalAlertThreshold: 0,
+  },
+  {
+    // The third pair, a parallel copy of the second. It ships `dry-run`
+    // ("Adding a pair" step 4) and is flipped to `apply` in a reviewed change
+    // once its dry-run diff has been checked.
+    id: "data-engineers-google",
+    sourceGroupEmail: "data_engineers@goodparty.org",
+    targetGroupId: DATA_ENGINEERS_GROUP_ID, // Data Engineers
+    mode: "dry-run",
     removalCap: { maxCount: 5, maxFraction: 0.1 },
     allowlist: ["@goodparty.org"],
     removalAlertThreshold: 0,
