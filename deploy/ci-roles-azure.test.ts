@@ -129,7 +129,7 @@ describe("githubActionsAzureDeploy", () => {
   //
   // No `sts:AssumeRole` - unlike workbench and infrastructure, this workflow
   // reaches no second account - and no managed policy alongside.
-  it("is the four write statements plus exactly one read-only one", () => {
+  it("is the four write statements, the workbench read, and the Azure role grant", () => {
     assert.deepEqual(
       githubActionsAzureDeploy.Statement.map((s) => s.Sid),
       [
@@ -138,6 +138,7 @@ describe("githubActionsAzureDeploy", () => {
         "PulumiStateMeta",
         "PulumiStatePassphrase",
         "PulumiWorkbenchStateRead",
+        "FoundryIdentityRoleAssignments",
       ],
     );
   });
@@ -146,10 +147,40 @@ describe("githubActionsAzureDeploy", () => {
   // workbench stack file alone. Anything wider would reach state this workflow
   // has no business reading.
   it("reads the workbench stack file and nothing more of it", () => {
-    const statements = githubActionsAzureDeploy.Statement;
-    const read = statements[statements.length - 1];
-    assert.deepEqual(read.Action, ["s3:GetObject"]);
-    assert.equal(read.Resource, "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/workbench/*");
+    const read = githubActionsAzureDeploy.Statement.find(
+      (s) => s.Sid === "PulumiWorkbenchStateRead",
+    );
+    assert.ok(read, "the workbench read is gone");
+    assert.deepEqual(read!.Action, ["s3:GetObject"]);
+    assert.equal(read!.Resource, "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/workbench/*");
+  });
+
+  // §12.4, settled 2026-12-04. Two actions on one resource group: a
+  // `roleAssignment` writes one assignment and deletes it on replacement. Not
+  // `Microsoft.Authorization/*`, which would carry policy assignments - those
+  // stay deferred and human (§7.1 item 4) - and not the role by name.
+  it("grants role-assignment write on rg-foundry, and nothing wider", () => {
+    const grant = githubActionsAzureDeploy.Statement.find(
+      (s) => s.Sid === "FoundryIdentityRoleAssignments",
+    );
+    assert.ok(grant, "the Foundry role grant is gone");
+    assert.deepEqual(asList(grant!.Action).sort(), [
+      "Microsoft.Authorization/roleAssignments/delete",
+      "Microsoft.Authorization/roleAssignments/write",
+    ]);
+    // Resource group, never the subscription: `WorkBench` is shared (§3.2a), so
+    // a subscription-scope grant would reach other people's resources.
+    assert.equal(
+      grant!.Resource,
+      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/resourceGroups/rg-foundry",
+    );
+    for (const action of asList(grant!.Action)) {
+      assert.equal(
+        /policyAssignments|\*/.test(action),
+        false,
+        `${action} reaches beyond role assignments`,
+      );
+    }
   });
 
   // The write statements stay scoped to `azure`. `workbench` paths would
@@ -180,9 +211,9 @@ describe("githubActionsAzureDeploy", () => {
     }
   });
 
-  it("grants nothing beyond the Pulumi backend", () => {
+  it("grants nothing beyond the Pulumi backend and the one Azure grant", () => {
     const allowed =
-      /^(s3:(ListBucket|GetBucketLocation|GetObject|PutObject|DeleteObject)$|ssm:GetParameter$)/;
+      /^(s3:(ListBucket|GetBucketLocation|GetObject|PutObject|DeleteObject)$|ssm:GetParameter$|Microsoft\.Authorization\/roleAssignments\/(write|delete)$)/;
     for (const s of githubActionsAzureDeploy.Statement) {
       assert.equal(s.Effect, "Allow");
       for (const action of asList(s.Action)) {
@@ -192,8 +223,9 @@ describe("githubActionsAzureDeploy", () => {
     assert.equal(actions().includes("sts:AssumeRole"), false);
   });
 
-  it("names only this bucket, the passphrase, and the workbench stack it reads", () => {
+  it("names only this bucket, the passphrase, the workbench stack it reads, and rg-foundry", () => {
     assert.deepEqual(resources().sort(), [
+      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/resourceGroups/rg-foundry",
       "arn:aws:s3:::goodparty-iac-state",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/backups/azure/*",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/history/azure/*",

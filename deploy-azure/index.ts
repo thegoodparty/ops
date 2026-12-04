@@ -56,6 +56,17 @@ import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
  * validates — so renaming it later is not a rename.
  */
 const resourceGroupName = config.get("resourceGroupName") ?? "rg-foundry";
+
+/**
+ * The resource group's ARM id.
+ *
+ * Assembled from the two values this stack already has, rather than read with
+ * an `azure-native` `get`: the group is created by hand (§7.1 item 3) and this
+ * project neither creates nor manages it, so a read would add an authority for
+ * a value that is already here. It is the scope of the one role assignment the
+ * stack writes.
+ */
+const resourceGroupId = pulumi.interpolate`/subscriptions/${subscriptionId}/resourceGroups/${resourceGroupName}`;
 const accountName = config.get("accountName") ?? "goodparty-foundry";
 
 /**
@@ -72,6 +83,7 @@ const egressIp = workbench.requireOutput(WORKBENCH_EGRESS_OUTPUT) as pulumi.Outp
 
 const foundry = createFoundry({
   resourceGroupName,
+  resourceGroupId,
   location,
   accountName,
   // From the workbench stack's output, so the value cannot go stale. Applied
