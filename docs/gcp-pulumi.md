@@ -525,10 +525,11 @@ The job holds no long-lived Google credential. Per run:
    Not `attribute.repository_owner/thegoodparty`. The owner form admits **every
    repository in the organization**, and it is the form Google's own GitHub
    example leads with because the example has one repository in view. The
-   difference matters most in the two places this plan deliberately drops the
-   `job_workflow_ref` clause — probe run 1 and the ref-plus-environment
-   fallback — where the repository-scoped principal is the only thing left
-   keeping a sibling repository's workflow out of the deploy account.
+   difference matters most where this plan deliberately drops the
+   `job_workflow_ref` clause — the ref-plus-environment fallback, and the
+   moment inside 2a where the clause names an unrelated file — because there
+   the repository-scoped principal is the only thing left keeping a sibling
+   repository's workflow out of the deploy account.
 4. The impersonation returns a **short-lived access token**, and the Pulumi
    Google provider uses it.
 
@@ -664,12 +665,23 @@ survives everything else. Google's documented example uses
 `repository_owner`, which admits every repository in `thegoodparty`; the
 `job_workflow_ref` clause happens to imply the repository through its path
 prefix, so the first draft did not need the explicit clause and got away with it
-in exactly one of the forms. Both survive here: the repository clause stays in
-the recommendation, in probe run 1 (which drops the `job_workflow_ref` clause on
-purpose), and in the fallback. With `attribute.repository` mapped and the
-principal set `attribute.repository/thegoodparty/ops` (§5.1), the pool cannot be
-reached from a sibling repository at all — two independent controls, and the
-probe below asserts both.
+in exactly one of the forms. Both survive here: the repository clause is in the
+recommendation, in 2a's grow-back-to-normal run, and in the fallback. With
+`attribute.repository` mapped and the principal set
+`attribute.repository/thegoodparty/ops` (§5.1), the pool cannot be reached from
+a sibling repository at all — two independent controls.
+
+**What the probe does and does not prove about the repository clause**, because
+an earlier draft got this wrong in the other direction: 2a proves the
+`job_workflow_ref` clause binds, on a token whose repository and ref are the
+expected ones throughout. It does **not** exercise the repository clause in
+isolation — no run presents a token from a different repository, and arranging
+one would mean a second workflow in another repository, which is a wider change
+than this plan should make to prove a clause Google's own documentation
+demonstrates for every provider. The repository clause's evidence is therefore
+**the condition string itself**, read back with `describe` in 0a and 0b, plus
+the fact that it is the same mechanism as the clause 2a does prove. State that
+plainly rather than claiming a test that does not run.
 
 **What phase 0 can and cannot test, and where the pin is actually proved.**
 Phase 0a can test that Google *accepts* the mapping and the condition — the
@@ -1532,11 +1544,16 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
       provider, both mappings, the repository-scoped principal and the
       `job_workflow_ref` evaluation all work, and that a *matching* value is
       accepted.
-   2. **The test — must fail.** Change **only** the `job_workflow_ref` clause to
-      name a different file (`deploy-gcp.yml` is the natural choice, since it is
-      the one the deploy condition will name). Dispatch again. It must **fail**,
-      and the log must show Google rejecting the condition — not a 404, not a
-      typo in the pool id.
+   2. **The test — must fail.** Change **only** the `job_workflow_ref` clause, by
+      one character of the workflow path (`gcp-trust-probX.yml`), and dispatch
+      again. It must **fail**, and the log must show Google rejecting the
+      condition — not a 404, not a typo in the pool id.
+
+      A one-character edit rather than pointing it at `deploy-gcp.yml` is
+      deliberate: `deploy-gcp.yml` does not exist yet, so a failure there could
+      be "no such workflow" just as easily as "condition rejected", and the two
+      mean opposite things. Keep the edit inside a string the plan already knows
+      is well formed.
 
    Success-then-failure with exactly one variable changed is what proves the
    clause binds. If run 1 fails, the condition is not being evaluated as
@@ -1554,7 +1571,7 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    | --- | --- | --- | --- | --- |
    | 1 | 0a | provider | create with the `job_workflow_ref` condition and all three mappings | succeeds |
    | 2 | 2a run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml` | probe **succeeds** |
-   | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed | probe **fails** |
+   | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed (`gcp-trust-probX.yml`) | probe **fails** |
    | 4 | 2a end | provider | `update-oidc` to the **deploy** condition — `job_workflow_ref` → `deploy-gcp.yml@refs/heads/main`, which is 0a's original value — **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe` |
    | 5 | 0b | provider | re-read with `describe`; only if row 4 chose the fallback, `update-oidc` to the `environment` form | verify byte for byte |
    | 6 | 0b | deploy SA | grant `roles/iam.workloadIdentityUser` to the repository-scoped `principalSet`; **no condition on this object** | read back the policy |
