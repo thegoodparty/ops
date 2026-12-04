@@ -169,39 +169,67 @@ step, and the third is the one the first draft got wrong:
    # authenticates as one service account (item 3).
    GCP_STACK=${GCP_STACK:-main}
 
+   # Validate the stack name BEFORE touching the backend. A mistyped matrix
+   # entry must fail here, not after `stack select --create` has written a
+   # new stack into the shared state bucket.
+   GCP_PROJECT=$(gcp_project_id "$GCP_STACK") || exit 1
+
    if [ "$CI" = "true" ] && [ "$PREVIEW" != "true" ]; then
      pulumi stack select "organization/gcp/$GCP_STACK" --create
    else
      pulumi stack select "organization/gcp/$GCP_STACK"
    fi
-   pulumi config set gcpProject "$(gcp_project_id "$GCP_STACK")"
+   pulumi config set gcpProject "$GCP_PROJECT"
    ```
 
-   `gcp_project_id` is a case statement over the known stacks, which keeps the
-   project ids in one reviewed place rather than in per-stack `Pulumi.*.yaml`
-   files that are local and gitignored:
+   **The two lines above the guard are load-bearing, and the first draft got
+   both wrong.** `stack select --create` must not run before the name is
+   validated, or a typo writes a stray stack into `goodparty-iac-state`; and
+   `pulumi config set gcpProject "$(gcp_project_id ...)"` does **not** stop
+   the script when the helper fails, because the `exit 1` inside `$(...)`
+   exits only the subshell and `set -e` looks at `pulumi config set`, which
+   succeeds with an empty value. Assigning first and testing it is what makes
+   the failure loud.
+
+   `gcp_project_id` reads the **TypeScript** map, not a duplicate of it. The map
+   lives in `deploy-gcp/projects.ts`, because `index.ts` needs the same table for
+   §6.2's program-level assertion — two copies would be two places to be wrong:
+
+   ```ts
+   // deploy-gcp/projects.ts — the one list of Google Cloud projects this
+   // repository manages, keyed by Pulumi stack name.
+   export const PROJECTS = {
+     main: "goodparty-ops",
+     sandbox: "goodparty-sandbox",
+   } as const;
+
+   export type GcpStack = keyof typeof PROJECTS;
+
+   export const isGcpStack = (value: string): value is GcpStack =>
+     Object.hasOwn(PROJECTS, value);
+   ```
+
+   and `deploy.sh` asks for it through the `tsx` the repository already has
+   (`npm run script` is the same tool), so the shell holds no table at all:
 
    ```sh
    gcp_project_id() {
-     case "$1" in
-       main)    echo "goodparty-ops" ;;
-       sandbox) echo "goodparty-sandbox" ;;
-       *) echo "unknown GCP stack: $1" >&2; exit 1 ;;
-     esac
+     ../node_modules/.bin/tsx -e \
+       "import('./projects').then(m => { if (!m.isGcpStack('$1')) { console.error('unknown GCP stack: $1'); process.exit(1) } console.log(m.PROJECTS['$1']) })"
    }
    ```
 
-   An unknown stack fails loudly rather than silently deploying into whatever
-   project happens to be in the config. The `--create` guard keeps its
-   single-stack meaning: a local preview still never writes a stack into the
-   shared bucket.
+   An unknown stack fails loudly before anything is selected, rather than
+   deploying into whatever project happens to be in the config. The `--create`
+   guard keeps its single-stack meaning: a local preview still never writes a
+   stack into the shared bucket.
 
 2. **The project id per stack.** `gcpProject` is **stack config**, so it is set
    per stack and the program needs no change at all — `config.require("gcpProject")`
    (§6.2) resolves to the right project because the stack it is running in says
-   which one. The `gcp_project_id` helper above is the same case statement, so
-   §6.2's program-level assertion now guards every stack, which is exactly what
-   it is for. **Do not** replace this with
+   which one. `gcp_project_id` above and §6.2's assertion read the **same**
+   `deploy-gcp/projects.ts` table, so a stack cannot be added to one without the
+   other, and the assertion guards every stack rather than one. **Do not** replace this with
    one provider and a per-resource `project:` argument: that silently disables
    the assertion and the disabled-default-provider guard together, and it is the
    Google Cloud analogue of dropping `allowedAccountIds`.
@@ -565,9 +593,15 @@ settle**. Two facts in its favour, both checked rather than recalled:
 The plan therefore makes the condition the target rather than the fallback,
 because the alternative is knowingly weaker than the AWS side:
 
-> **Recommendation:** map the claims
-> `attribute.repository=assertion.repository` and
-> `attribute.job_workflow_ref=assertion.job_workflow_ref`, and condition on
+> **Recommendation:** set the provider's attribute **mapping** to exactly
+>
+> ```
+> google.subject=assertion.sub,
+> attribute.repository=assertion.repository,
+> attribute.job_workflow_ref=assertion.job_workflow_ref
+> ```
+>
+> and its attribute **condition** to
 >
 > ```
 > assertion.repository=='thegoodparty/ops'
@@ -578,6 +612,20 @@ because the alternative is knowingly weaker than the AWS side:
 > If Google refuses the mapping or the condition, the fallback below is the
 > answer. If it accepts them, "Google has no `job_workflow_ref` equivalent" is
 > false and should not be repeated in a later plan.
+
+**`google.subject=assertion.sub` is not optional.** Google requires
+`google.subject` whenever an attribute mapping is supplied at all — it is the
+identity's unique id, and the mapping is rejected without it, which is an
+`INVALID_ARGUMENT` at 0a and blocks everything after it. It is also the
+attribute a `principal://` (subject-form) binding would name, which this plan
+does not use but a future reader may wonder about.
+
+**`google.subject=assertion.sub` is not optional.** Google requires
+`google.subject` whenever an attribute mapping is supplied at all — it is the
+identity's unique id, and the mapping is rejected without it, which is an
+`INVALID_ARGUMENT` at 0a and blocks everything after it. It is also the
+attribute a `principal://` (subject-form) binding would name, which this plan
+does not use but a future reader may wonder about.
 
 **`assertion.repository` is not optional in any form**, and it is the clause that
 survives everything else. Google's documented example uses
@@ -622,33 +670,47 @@ unconditionally, and an environment job presents the environment subject
 *instead of* the ref. So step 1 is not gated on this question at all, and no step
 ever needs to widen the AWS trust afterwards.
 
-**If Google refuses that condition**, the fallback is the main-ref subject plus
-the environment subject — `repo:thegoodparty/ops:ref:refs/heads/main`,
-`repo:thegoodparty/ops:environment:gcp-deploy` — which is what
-`foundry-backup-provider.md` §7.1 does for Entra, for the same class of reason.
-Say plainly what it costs, because it is worse than "any workflow on `main`":
+**If Google refuses that condition**, the fallback is the same **AND** form
+with the workflow-file clause replaced by an environment clause:
 
-- **The environment subject carries no ref.** A job on *any branch* that
-  declares `environment: gcp-deploy` and requests an OIDC token presents
-  `repo:thegoodparty/ops:environment:gcp-deploy`. The environment subject is
-  not narrowed by the main-ref subject beside it — they are ORed.
-- **The only thing that narrows it is a deployment branch policy on the GitHub
-  environment**, which GitHub does not create by default: the first workflow that
-  references an environment creates it with **no protection rules**
-  (`policies.ts:434-437` makes the same point for the Azure environment). A
+```
+assertion.repository=='thegoodparty/ops'
+  && assertion.ref=='refs/heads/main'
+  && assertion.environment=='gcp-deploy'
+```
+
+**Not** an OR of two subject strings, and the difference is not pedantry.
+`opsWorkflowTrust` ORs two `sub` values because AWS `StringEquals` compares
+the subject string, and a job in an environment presents one form *instead of*
+the other. A CEL attribute condition is not string matching: an environment
+job's token still carries its real `ref` claim, so `ref=='refs/heads/main'`
+keeps applying and the conjunction is both expressible and narrower. The first
+draft copied AWS's shape into a system that does not need it and thereby
+overstated the fallback's cost.
+Say plainly what it costs. With the AND form above, the fallback is **closer to
+the pin than the first draft claimed**, and the residual is narrower:
+
+- **The workflow-file pin is gone.** Any workflow file in `thegoodparty/ops`
+  that runs on `main` and declares `environment: gcp-deploy` can assume the
+  identity. That is the gap `job_workflow_ref` closes on the AWS side, and it
+  is real, but it is bounded to this repository by the `assertion.repository`
+  clause and to `main` by the `assertion.ref` clause.
+- **`assertion.ref` keeps other branches out on its own**, because an
+  environment job's token still carries its real ref claim (§5.2). A
+  deployment branch policy on the `gcp-deploy` environment is therefore
+  **defence in depth, not the control**: GitHub creates an environment with no
+  protection rules the first time a workflow references it
+  (`policies.ts:434-437` makes the same point for the Azure environment), and a
   branch that never merges is not covered by CODEOWNERS on
-  `.github/workflows/`, so that policy is the control, not the review.
-- Therefore the fallback is only acceptable with a `gcp-deploy` environment
-  whose deployment branch policy admits `main` **only**, created and verified as
-  a phase 0 action (`gh api repos/thegoodparty/ops/environments/gcp-deploy`
-  showing `deployment_branch_policy` restricted to `main`), before any write
-  role is bound. §9 phase 0b carries it and §12.2 makes it a precondition for
-  accepting the fallback.
+  `.github/workflows/`, so it is still worth setting. §9 phase 0b sets and
+  verifies it (`gh api repos/thegoodparty/ops/environments/gcp-deploy`); §12.2
+  no longer makes it a precondition for *accepting* the fallback, because the
+  condition does that job.
 
-The AWS side does not have this problem because `opsWorkflowTrust` pins
-`job_workflow_ref` to `@refs/heads/main` independently of the subject
-(`:491-497`). §12.2 refuses to let the fallback become the default without a
-test and without that policy.
+The AWS side separates the two concerns because it has to: `opsWorkflowTrust`
+pins `job_workflow_ref` to `@refs/heads/main` (`:491-497`) *and* pins the
+subject because `sub` is all AWS can compare. Google has one mechanism for
+both, and the AND condition is it.
 
 Two mechanics worth writing down before phase 0, because each is a silent
 failure rather than an error:
@@ -745,8 +807,17 @@ to**, which for a federated token is the pool's project or the impersonated
 account's quota project. So the same pattern is mandatory:
 
 ```ts
+import { PROJECTS, isGcpStack } from "./projects";
+
 const config = new pulumi.Config();
+const stack = pulumi.getStack();
+if (!isGcpStack(stack)) throw new Error(`unknown GCP stack: ${stack}`);
 const project = config.require("gcpProject");
+if (project !== PROJECTS[stack]) {
+  throw new Error(
+    `stack ${stack} is configured for ${project}, but projects.ts says ${PROJECTS[stack]}`,
+  );
+}
 
 export const provider = new gcp.Provider("gcp", {
   project,
@@ -781,9 +852,13 @@ Two guards, mirroring the AWS projects:
   has **no equivalent input**: `allowedProjects` does not exist in its schema
   (checked against the provider's `schema.json` and `provider.d.ts` on
   2026-12-03). So the guard is an assertion in the program that throws if the
-  configured project id differs from a committed constant — the role
+  configured project id differs from the committed table — the role
   `utils/accounts.ts` plays for the AWS account ids — and the test asserts on
-  it. **This is a real gap against the AWS pattern**: the check runs in the
+  it. **The table is `deploy-gcp/projects.ts`** (§2.2), the same module
+  `deploy.sh` reads, so there is one list rather than two, and the assertion is
+  the block above.
+
+  **This is a real gap against the AWS pattern**: the check runs in the
   program, so it protects against a mis-set config value, not against a
   provider that resolves somewhere else.
 
@@ -822,9 +897,9 @@ block. Each change is load-bearing:
   is also in the reviewed diff" is true. A GitHub repository variable would work
   and would **not** appear in a PR diff, which is why it is not used here.
   `gcpRegion` is the same kind of literal, with a default. The value per run
-  comes from §2.2's `gcp_project_id` case statement, keyed by `GCP_STACK`, so the
-  ids stay in one reviewed place and the workflow's matrix only carries the stack
-  name.
+  comes from §2.2's `gcp_project_id`, which reads the `deploy-gcp/projects.ts`
+  table, keyed by `GCP_STACK` — so the ids stay in one reviewed place and the
+  workflow's matrix only carries the stack name.
   **`gcpDeployServiceAccount` is not set by the script at all**: §6.2 explains
   why the provider must not impersonate, and the identity in CI comes from ADC.
   A local preview reaches the same identity with
@@ -1111,9 +1186,26 @@ earlier single block had.
   `constraints/iam.allowedPolicyMemberDomains` (§3.4). If the first is enforced,
   federation is the only path and §5.4's fallback is gone; if the second refuses
   a `principalSet`, the plan stops here.
-- The workload identity pool and the OIDC provider, with the attribute mapping
-  and the attribute condition of §5.2 — including the
-  `attribute.job_workflow_ref` mapping, which is the point of 2a.
+- The workload identity pool and the OIDC provider. **The attribute mapping and
+  the attribute condition are properties of the provider**, not of any service
+  account or IAM binding — this is the distinction the first draft of 0b got
+  wrong, so it is stated once here and every step below refers to it:
+
+  ```sh
+  gcloud iam workload-identity-pools providers create-oidc github \
+    --location=global \
+    --workload-identity-pool=<pool> \
+    --issuer-uri=https://token.actions.githubusercontent.com \
+    --allowed-audiences=<audience> \
+    --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.job_workflow_ref=assertion.job_workflow_ref" \
+    --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.job_workflow_ref=='thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main'"
+  ```
+
+  The same mapping and condition can be replaced later without touching any IAM
+  binding, with `gcloud iam workload-identity-pools providers update-oidc` and
+  `--attribute-condition` — which is what step 2a and 0b use, and why 0b
+  never rewrites a binding's condition: **a binding has no condition**, only a
+  principal.
 - **A probe-only service account with no role bindings at all**, and the
   `roles/iam.workloadIdentityUser` binding that lets the pool impersonate *it*.
   This is the identity step 2a presents a token to, so a successful probe
@@ -1125,9 +1217,10 @@ earlier single block had.
     `attribute.repository_owner`, which would admit every repository in the
     organization — and it is on the service account's own policy, not the
     project's. **This is the check that actually tests the binding**;
-  - `gcloud iam workload-identity-pools providers describe-oidc` shows the
-    attribute mapping and the condition verbatim, and the condition carries
-    **both** `assertion.repository=='thegoodparty/ops'` and the
+  - `gcloud iam workload-identity-pools providers describe-oidc` shows, on the
+    **provider**: `google.subject=assertion.sub` in the mapping (absent it,
+    nothing would have been created), the other two mappings, and a condition
+    carrying **both** `assertion.repository=='thegoodparty/ops'` and the
     `job_workflow_ref` clause. A condition without the repository clause is a
     failed 0a even if probe run 1 would pass, because probe run 2 and the
     fallback both rely on it;
@@ -1144,10 +1237,22 @@ on it is **0b**, which writes the condition it selects, and then step 2.
 
 **0b — the authority, after 2a has told us which condition to write.**
 
-- The **deploy** service account, and the `roles/iam.workloadIdentityUser`
-  binding for it, written with whichever condition 2a proved: the
-  `job_workflow_ref` form if the probe failed as it should, the ref-plus-
-  environment form if it did not (§5.2).
+- **First, if 2a selected the fallback, update the provider's condition** — a
+  provider edit, in this order, because every check below reads it:
+
+  ```sh
+  gcloud iam workload-identity-pools providers update-oidc github \
+    --location=global --workload-identity-pool=<pool> \
+    --attribute-condition="assertion.repository=='thegoodparty/ops' && assertion.ref=='refs/heads/main' && assertion.environment=='gcp-deploy'"
+  ```
+
+  Then re-read it with `describe-oidc` and confirm the string byte for byte
+  before going on. If 2a proved the `job_workflow_ref` form, this bullet is a
+  no-op and the condition 0a wrote already stands.
+- **Then the deploy service account and its binding.** The binding is a
+  principal and nothing else — `roles/iam.workloadIdentityUser` granted to the
+  repository-scoped `principalSet` on the *service account's* policy. It
+  inherits the provider's condition; it does not carry one.
 - If the fallback is in use: the `gcp-deploy` **GitHub environment with a
   deployment branch policy admitting `main` only**, verified with
   `gh api repos/thegoodparty/ops/environments/gcp-deploy` (`deployment_branch_policy`
@@ -1159,14 +1264,20 @@ on it is **0b**, which writes the condition it selects, and then step 2.
 - The probe-only service account from 0a, and its binding, deleted.
 - §3.3's role for the deploy account, once §12.1a names it. A stack with no
   resource in it needs no role, so nothing is blocked on this before step 3.
-- **Acceptance**: `gcloud iam service-accounts get-iam-policy <deploy-sa>` shows
-  the one `workloadIdentityUser` binding, its `members` is the same
-  repository-scoped `principalSet` as 0a's, and the condition is the one 2a
-  selected **with `assertion.repository=='thegoodparty/ops'` present in every
-  form**; `gcloud auth print-access-token --impersonate-service-account=<deploy-sa>`
+- **Acceptance**, in two halves because they are two different objects — and
+  these are rows 5 and 6 of 2a's edit table, in that order:
+  - **the binding**: `gcloud iam service-accounts get-iam-policy <deploy-sa>`
+    shows exactly one `roles/iam.workloadIdentityUser` binding whose `members`
+    is the same repository-scoped `principalSet` as 0a's. There is no condition
+    to read here; the previous draft's "the condition is the one 2a selected"
+    was wrong, and this is the correction;
+  - **the condition**: `gcloud iam workload-identity-pools providers
+    describe-oidc` shows whichever condition 0a wrote or 0b updated, and it
+    carries `assertion.repository=='thegoodparty/ops'` in every form.
+  Then `gcloud auth print-access-token --impersonate-service-account=<deploy-sa>`
   succeeds **as the operator** (it proves the operator's grant, not the
-  binding — the binding is the previous check); and the probe account is gone
-  from `gcloud iam service-accounts list`.
+  binding — the binding is the check above), and the probe account is gone from
+  `gcloud iam service-accounts list`.
 
 **If step 2 has to be abandoned**, the console work is undone by hand and in this
 order: remove both `workloadIdentityUser` bindings, delete the provider and then
@@ -1204,7 +1315,10 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    its stack from `GCP_STACK` (default `main`) and the workflow passes it from the
    matrix (§2.2), so the first release ships the shape that grows rather than a
    hardcoded `stack select`.
-   The stack contains one export (the resolved project id) and no resources.
+   The tree also has `deploy-gcp/projects.ts` — the stack-to-project table §2.2
+   and §6.2 both read — which exists from step 2 precisely so the second stack is
+   a one-line change. The stack contains one export (the resolved project id) and
+   no resources.
    **Prerequisite**: step 2a has run and 0b has written the condition it
    selected. **Acceptance**: the workflow runs on `main`, exchanges the GitHub token,
    logs in to the S3 backend, and `pulumi up` succeeds having created nothing. A
@@ -1244,9 +1358,12 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    phase 0 runbook action (§9 phase 0's "undo"), not a revert.
    **Human-owned**: yes — `package.json` and `tsconfig.json`.
 
-   One assertion in `deploy-gcp/provider.test.ts` is not about this project at
-   all but about §2.2: that `pulumiBackendStatements("gcp")` still grants the
-   `gcp/*` prefix rather than a single stack. It is the test that keeps "a second
+   Two assertions in `deploy-gcp/provider.test.ts` are not about this project at
+   all. One is §2.2's: that `pulumiBackendStatements("gcp")` still grants the
+   `gcp/*` prefix rather than a single stack. The other is that
+   `PROJECTS`/`isGcpStack` reject an unknown stack and map each known one to a
+   distinct id, because §2.2's "fails loudly before anything is selected" is a
+   claim about that module rather than about `deploy.sh`. It is the test that keeps "a second
    project is a second stack" true, and §11 records why a later tightening would
    otherwise break it silently.
 
@@ -1262,8 +1379,20 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
      the point is to present the *ref* subject and this file's own
      `job_workflow_ref`.
    - One step that runs `google-github-actions/auth` against the same pool,
-     targeting **0a's probe-only service account** (no roles), and prints only
-     succeed/fail.
+     targeting **0a's probe-only service account** (no roles), **with
+     `token_format: access_token`** so the exchange actually happens, then one
+     `gcloud auth print-access-token` (or `gcloud storage ls` against any
+     bucket the probe account can read — it can read nothing, so use the
+     token print) that consumes the credential.
+
+     **Why `token_format` is not optional here.** Without it the action writes
+     an external-account credentials *file* and stops; the STS exchange and
+     `generateAccessToken` happen later, when something uses those credentials.
+     A probe whose only step is the action would then "succeed" without the
+     condition ever being evaluated, run 2's required failure would never come,
+     and the plan would read that as "the clause is inert" and drop to the
+     weaker fallback on false evidence. The whole proof in §5.2 rests on the
+     exchange being forced, so the probe forces it.
 
    **Two runs, one variable, and the control has to pass.** A failure alone
    proves nothing — a wrong audience, a typo in the pool id or a missing
@@ -1291,6 +1420,26 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    clause is inert, §5.2's preferred form is false, and the ref-plus-environment
    fallback (with its `assertion.repository` clause intact) is what 0b writes
    instead. Either way the two dispatch logs go in step 2's PR body.
+
+   **The condition edits, in order, because every one of them is a live
+   console mutation and 0b reads what they leave behind.** This is the sequence
+   the earlier draft left implicit, and an operator following it out of order
+   leaves the provider in a state that the next step misreads:
+
+   | # | Step | Object | Edit | Expected |
+   | --- | --- | --- | --- | --- |
+   | 1 | 0a | provider | create with the `job_workflow_ref` condition and all three mappings | succeeds |
+   | 2 | 2a run 1 | provider | `update-oidc`, `job_workflow_ref` → `gcp-trust-probe.yml` | probe **succeeds** |
+   | 3 | 2a run 2 | provider | `update-oidc`, one character of the workflow path changed | probe **fails** |
+   | 4 | 2a end | provider | `update-oidc` back to run 1's value, **or** to the fallback condition if run 2's outcome says the clause is inert | verify with `describe-oidc` |
+   | 5 | 0b | provider | only if step 4 chose the fallback: `update-oidc` to the `environment` form | verify byte for byte |
+   | 6 | 0b | deploy SA | grant `roles/iam.workloadIdentityUser` to the repository-scoped `principalSet`; **no condition on this object** | read back the policy |
+
+   Step 4 is the one that must not be skipped: leaving the provider pointing at
+   run 2's deliberately-wrong value means the deploy workflow fails at step 2
+   with an error that looks exactly like "the pin does not work". Record the
+   restored value with `describe-oidc` in the step 2a PR body alongside the two
+   dispatch logs.
 
    **Rollback**: revert the probe's PR and delete 0a's probe account (0b does
    that anyway). A probe on `main` is a `main`-ref credential path for as long
@@ -1427,17 +1576,15 @@ without an answer.
    is whether the fallback is good enough — and the answer depends on a control
    the plan does not otherwise need:
 
-   - The environment subject `repo:thegoodparty/ops:environment:gcp-deploy`
-     carries **no ref**, so without protection a job on *any branch* that
-     declares the environment can present it. Not "any workflow on `main`", as
-     the first draft said.
-   - What narrows it is the `gcp-deploy` environment's **deployment branch
-     policy** admitting `main` only, which GitHub does not create by default.
-     §9 phase 0b creates and verifies it, and that verification is a
-     **precondition** for accepting the fallback, not an optional extra.
-   - With the policy in place the fallback costs "any workflow on `main`" and
-     nothing more; without it, it costs far more than the AWS side would ever
-     accept.
+   - The fallback is an **AND** condition on `repository`, `ref` and
+     `environment` (§5.2), so it keeps every workflow outside `main` and every
+     repository outside `thegoodparty/ops` out by itself.
+   - What it gives up is narrower than the first draft said: any workflow file
+     in this repository that runs on `main` and declares
+     `environment: gcp-deploy` can assume the identity. The `gcp-deploy`
+     environment's
+     deployment branch policy is **defence in depth** on top of that, not the
+     thing holding the line.
 
    **Does not block step 1** — the AWS role's trust registers both subjects
    either way (§7.1) — and **does not block step 2a**, which is what answers it.
