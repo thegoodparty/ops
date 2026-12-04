@@ -179,6 +179,38 @@ describe("the account is created with the properties that make it safe", () => {
     assert.equal(/defaultAction:\s*NetworkRuleAction\.Allow/.test(FOUNDRY_CODE), false);
   });
 
+  // The upgrade. An `OpenAI` account deploys only the Azure OpenAI family, so
+  // every non-OpenAI model in §5.2's mapping is undeployable on it no matter
+  // what the catalogue lists — which is why the kind is a served-class decision
+  // and not a cosmetic one. Asserted as an absence too, because re-adding
+  // `kind: "OpenAI"` would silently restore the restriction.
+  it("is a Foundry (AIServices) account, not classic Azure OpenAI", () => {
+    assert.match(FOUNDRY_CODE, /kind:\s*"AIServices"/);
+    assert.equal(
+      /kind:\s*"OpenAI"/.test(FOUNDRY_CODE),
+      false,
+      "kind: OpenAI restricts deployments to the Azure OpenAI family",
+    );
+  });
+
+  // The upgrade's own prerequisites: a managed identity on the resource, and
+  // project management enabled. Both are what the portal's banner would have
+  // set outside Pulumi if somebody clicked it, which is the drift this pins.
+  it("declares the system-assigned identity the upgrade requires", () => {
+    assert.match(FOUNDRY_CODE, /identity:\s*\{\s*type:\s*"SystemAssigned"\s*\}/);
+  });
+
+  it("enables project management", () => {
+    assert.match(FOUNDRY_CODE, /allowProjectManagement:\s*true/);
+  });
+
+  // Exported, because the runbook's role grants name this principal and it is
+  // the one value nothing else can derive.
+  it("exports the identity principal for the role grants", () => {
+    assert.match(FOUNDRY_CODE, /principalId/);
+    assert.match(INDEX_CODE, /foundryIdentityPrincipalId/);
+  });
+
   // Standard, not Free. An F0 account holds no deployable quota and cannot be
   // upgraded in place, so it is a resource that can never serve.
   it("asks for S0, never F0", () => {

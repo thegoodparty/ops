@@ -168,13 +168,38 @@ export const createFoundry = ({
     accountName,
     resourceGroupName,
     location,
-    kind: "OpenAI",
+    // `AIServices` is a Microsoft Foundry resource; `OpenAI` is classic Azure
+    // OpenAI. The difference is not cosmetic: an `OpenAI` account deploys only
+    // the Azure OpenAI family, so every non-OpenAI model in §5.2's mapping is
+    // undeployable on it no matter what the catalogue lists. That is the whole
+    // reason for this upgrade — the portal's "upgrade your resource type"
+    // banner is the same flip, done ambiently, which is why the PR does it
+    // instead.
+    //
+    // In-place: no input on this resource is replace-on-change, so the account
+    // keeps its id, endpoint, custom domain and deployments, and the plan is an
+    // in-place update rather than a replacement. Microsoft's upgrade page lists
+    // the preserved state explicitly.
+    kind: "AIServices",
     // Standard, not Free. A Free (F0) account holds no deployable quota and
     // cannot be upgraded in place, so it would be a resource that can never
     // serve — and the subscription already carries a stray F0 account from the
     // portal that had to be deleted.
     sku: { name: "S0" },
+    // Required by the upgrade: `allowProjectManagement` is what lets the
+    // account hold Foundry *projects*, and the upgrade is documented as needing
+    // a managed identity on the resource. System-assigned, so its lifetime is
+    // the account's and there is no separate credential to rotate.
+    //
+    // The principal this produces is where every Foundry role goes, and those
+    // grants stay a human act (§12.4): this project must not be able to widen
+    // its own authority, which is the same argument as `iam:PassRole`.
+    identity: { type: "SystemAssigned" },
     properties: {
+      // Containers for access management, data isolation and cost inside the
+      // account. `false` would leave a Foundry resource that cannot hold a
+      // project, which is the state the upgrade exists to leave.
+      allowProjectManagement: true,
       // The API-key path, off. The credential is an Entra service principal
       // (§7.2), so a key that grants the whole account should not exist.
       disableLocalAuth: true,
@@ -225,5 +250,17 @@ export const createFoundry = ({
       )
     : [];
 
-  return { account, deployments };
+  /**
+   * The account's system-assigned identity, when Azure has assigned one.
+   *
+   * Exported so the runbook's role grants have a value to name and a test can
+   * assert the identity is declared at all. `undefined` before the first apply,
+   * because Azure assigns the principal; it is an Output, not a literal, so a
+   * caller cannot accidentally hardcode a directory object id.
+   */
+  const identityPrincipalId = account.identity.apply(
+    (identity) => identity?.principalId,
+  );
+
+  return { account, deployments, identityPrincipalId };
 };
