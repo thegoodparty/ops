@@ -850,6 +850,8 @@ to**, which for a federated token is the pool's project or the impersonated
 account's quota project. So the same pattern is mandatory:
 
 ```ts
+import * as pulumi from "@pulumi/pulumi";
+import * as gcp from "@pulumi/gcp";
 import { PROJECTS, isGcpStack } from "./projects";
 
 const config = new pulumi.Config();
@@ -1393,23 +1395,29 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    hardcoded `stack select`.
    The tree also has `deploy-gcp/projects.ts` — the stack-to-project table §2.2
    and §6.2 both read — which exists from step 2 precisely so the second stack is
-   a one-line change. The stack contains one export (the resolved project id) and
-   no resources.
+   two lines of YAML plus one table entry rather than a refactor. The stack contains **one resource** — the explicit
+   `gcp.Provider` — and one export, the provider itself. It creates nothing in
+   Google Cloud, which is the point; the provider resource is unavoidable and is
+   what makes the second dispatch, not the first, the no-op.
    **Prerequisite**: step 2a has run and 0b has written the condition it
-   selected. **Acceptance**: the workflow runs on `main`, exchanges the GitHub token,
-   logs in to the S3 backend, and `pulumi up` succeeds having created nothing. A
-   second run is a no-op, which also proves the environment subject in the AWS
-   trust is right (a missing one is an `AccessDenied` at the first assume, not a
-   Pulumi error). Both runs are `workflow_dispatch` (`gh workflow run
+   selected. **Acceptance**: the workflow runs on `main`, exchanges the GitHub
+   token, logs in to the S3 backend, and the first `pulumi up` creates **only
+   the stack and the explicit `gcp.Provider`** — nothing in Google Cloud, which
+   is what "an empty stack" means; a provider is a state resource and an
+   operator checking for a completely empty diff will see one and be unsure.
+   The **second** dispatch is the no-op, and that is also what proves the
+   environment subject in the AWS trust is right (a missing one is an
+   `AccessDenied` at the first assume, not a Pulumi error). Both runs are `workflow_dispatch` (`gh workflow run
    deploy-gcp.yml`), not empty commits: the workflow has a `paths` filter, so an
    empty commit triggers nothing and would be a test of the operator's patience.
    The run counts, recorded in the PR body:
 
    1. **first dispatch**: the token exchange succeeds against the condition 0b
       wrote (the `job_workflow_ref` form naming `deploy-gcp.yml`, unless 2a
-      proved otherwise), and `pulumi up` creates nothing. The exchange happening
-      at all depends on `token_format: access_token` in the workflow (§8.1) —
-      without it this run is green whether or not the condition is evaluated;
+      proved otherwise), and `pulumi up` creates only the stack and the explicit
+      `gcp.Provider` — nothing in Google Cloud. The exchange happening at all
+      depends on `token_format: access_token` in the workflow (§8.1) — without it
+      this run is green whether or not the condition is evaluated;
    2. **second dispatch**: no changes, which is the provider-idempotence half.
 
    **What the pin itself was proved by is step 2a, not this step.** The probe is
