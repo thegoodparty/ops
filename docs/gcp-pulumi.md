@@ -48,7 +48,7 @@ than defaults:
    `attribute.*` condition over it, and §5.2 makes that a thing to prove rather
    than assert. Phase 0a proves Google *accepts* the condition; **step 2 proves
    it binds**, by dispatching a probe twice against a matching and then a
-   non-matching value. Step 2's merge-triggered run only confirms the real
+   non-matching value. Step 3's merge-triggered run only confirms the real
    workflow satisfies what 0b wrote. If it is refused, the fallback is the main ref plus a GitHub
    environment subject, which is genuinely weaker than the AWS side (any workflow
    on `main` can then assume a write-capable identity). §5.2 and §12.2 record
@@ -138,7 +138,7 @@ deliberately cut along a different seam.
 `gcp` Pulumi project (`organization/gcp/<name>`). A new **Pulumi project**
 (`deploy-gcp-<something>/`) is reserved for a genuine blast-radius boundary —
 different operators, different review requirements, different lifetime — and is
-the same two human-owned PRs as steps 1 and 2 all over again.
+the same two human-owned PRs as steps 1 and 3 all over again.
 
 **Why the seam is there.** Every AWS-side grant this plan creates is scoped by
 Pulumi *project name*, not by stack:
@@ -719,7 +719,7 @@ at files the probe can actually be:
    condition rejection in the log.
 
 Success-then-failure with one variable changed is what shows the clause binds.
-Step 2's merge-triggered run then only has to confirm that the real
+Step 3's merge-triggered run then only has to confirm that the real
 `deploy-gcp.yml` satisfies the condition 0b wrote; if it does not, §9 step 3
 carries the fallback, which is a 0b runbook edit rather than a teardown.
 
@@ -1205,7 +1205,7 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
     workflow_dispatch:
   ```
 
-  **`workflow_dispatch` is load-bearing, not a convenience.** Step 2's first run
+  **`workflow_dispatch` is load-bearing, not a convenience.** Step 3's first run
   comes from the merge itself (its own paths match the filter), so every run
   *after* that — the no-op proof, and any re-run after a 0b condition edit — has
   to be dispatched, because an empty commit matches no path and the `push`
@@ -1258,9 +1258,9 @@ The shape is `deploy-infrastructure.yml`'s, with the GCP steps inserted:
   should not copy them.
 
   **`token_format: access_token` is load-bearing here for the same reason it is
-  in 2's probe, and the earlier draft missed it in exactly this place.**
+  in step 2's probe, and the earlier draft missed it in exactly this place.**
   Without it the action writes an external-account credentials file and the STS
-  exchange happens lazily, when something reads a Google API. Step 2's stack has
+  exchange happens lazily, when something reads a Google API. Step 3's stack has
   no resources, so nothing does — which means step 3's first run can go
   green with the `job_workflow_ref` condition never evaluated, and the mismatch
   would not surface until step 4, mixed in with the first real resource. Forcing
@@ -1545,7 +1545,7 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    intended and nothing downstream should proceed. If run 2 **succeeds**, the
    clause is inert, §5.2's preferred form is false, and the ref-plus-environment
    fallback (with its `assertion.repository` clause intact) is what 0b writes
-   instead. Either way the two dispatch logs go in step 3's PR body.
+   instead.
 
    **After every `update-oidc`, read the condition back before dispatching, and
    do not trust a single run-2 success.** These are the two ways the probe can
@@ -1586,8 +1586,14 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    0a originally wrote — because that is the file step 3 runs. Leaving the
    probe's value live means step 3 fails with an error that reads as "the pin
    does not work", which is the opposite of what happened. Record the restored
-   value with `describe` in the step 2 PR body alongside the two dispatch
-   logs.
+   value with `describe` — **and the two dispatch logs — as a comment on this
+   step's own PR, after the dispatches**. The timing is the reason it is a
+   comment rather than part of the PR body: `workflow_dispatch` only offers a
+   workflow that is on the default branch, so the probe cannot run until this PR
+   merges. The PR is therefore merged with its acceptance *pending*, the two
+   dispatches are recorded as a comment on it, and step 3's PR links that
+   comment. An operator who expects to tick the box before merging has misread
+   the ordering.
 
    **Rollback**: revert the probe's PR and delete 0a's probe account (0b does
    that anyway). A probe on `main` is a `main`-ref credential path for as long
