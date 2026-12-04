@@ -56,7 +56,7 @@ const TARGET_GROUP_ARNS = [
   // The `Data Engineers` group, the target of the `data-engineers-google` pair,
   // mirrored from `data_engineers@goodparty.org`. It approves the Databricks
   // break-glass roles. Created in the console like the two above.
-  "arn:aws:identitystore:::group/__DATA_ENGINEERS_GROUP_ID__",
+  "arn:aws:identitystore:::group/88914300-a061-70e5-aa91-132b0baa47f5",
 ];
 
 // The user id and the returned membership id do not exist when the policy is

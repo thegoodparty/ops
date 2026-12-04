@@ -26,7 +26,7 @@ const ENGINEERS_GROUP_ARN =
 // from the `approvers-google` pair in `deploy-infrastructure/group-sync`.
 const APPROVERS_GROUP_ARN =
   "arn:aws:identitystore:::group/e841e310-0051-7062-2ea4-9905d12f345e";
-const DATA_ENGINEERS_GROUP_ID = "__DATA_ENGINEERS_GROUP_ID__";
+const DATA_ENGINEERS_GROUP_ID = "88914300-a061-70e5-aa91-132b0baa47f5";
 const DATA_ENGINEERS_GROUP_ARN = `arn:aws:identitystore:::group/${DATA_ENGINEERS_GROUP_ID}`;
 
 const IDENTITY_STORE_ARN =

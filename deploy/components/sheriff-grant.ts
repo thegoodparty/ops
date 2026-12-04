@@ -53,7 +53,7 @@ const APPROVERS_GROUP_ARN =
 // checked live on every click, so `IsMemberInGroups` names it. Same literal
 // reason as above.
 const DATA_ENGINEERS_GROUP_ARN =
-  "arn:aws:identitystore:::group/__DATA_ENGINEERS_GROUP_ID__";
+  "arn:aws:identitystore:::group/88914300-a061-70e5-aa91-132b0baa47f5";
 
 // `DeleteGroupMembership` takes a `MembershipId` that does not exist when the
 // policy is written, so the membership resource has to be a wildcard. It is

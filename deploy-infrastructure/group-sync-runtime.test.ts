@@ -97,7 +97,7 @@ const ADMINS_GROUP_ID = "88c1b330-a001-707a-06ca-94e289013bf5";
 // grant, both pinned here so the three cannot drift.
 const APPROVERS_GROUP_ID = "e841e310-0051-7062-2ea4-9905d12f345e";
 // The `Data Engineers` group, the `data-engineers-google` pair's target.
-const DATA_ENGINEERS_GROUP_ID = "__DATA_ENGINEERS_GROUP_ID__";
+const DATA_ENGINEERS_GROUP_ID = "88914300-a061-70e5-aa91-132b0baa47f5";
 
 const pairById = (id: string) => {
   const found = SYNC_PAIRS.find((pair) => pair.id === id);
