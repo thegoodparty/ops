@@ -161,9 +161,10 @@ export const FOUNDRY_PENDING: FoundryPending[] = [
 /**
  * The deployment names the gateway's Azure key must carry.
  *
- * Exists so `config.json` and this module are compared rather than kept in
- * sync by hand. Ordering follows `FOUNDRY_DEPLOYMENTS` so a diff reads as a
- * list of deployments, not a sort artefact.
+ * Exists so that when step 5 adds that key, the two can be compared rather than
+ * kept in sync by hand; until then this is the list a reviewer reads. Ordering
+ * follows `FOUNDRY_DEPLOYMENTS` so a diff reads as a list of deployments, not a
+ * sort artefact.
  */
 export const foundryDeploymentNames = (): string[] =>
   FOUNDRY_DEPLOYMENTS.map(({ deployment }) => deployment);
