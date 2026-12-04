@@ -122,10 +122,10 @@ describe("the environment subject is opt-in", () => {
 
 describe("githubActionsAzureDeploy", () => {
   // Read-write on the `azure` project, read-only on `workbench`. Four write
-  // statements: bucket, objects, meta.yaml and the passphrase. The read-only
-  // pair that follows is the `StackReference` this workflow makes to
-  // `organization/workbench/main` for the NAT egress address, and it must never
-  // carry a write action - a `StackReference` only reads.
+  // statements: bucket, objects, meta.yaml and the passphrase. The single
+  // read-only statement after them is the `StackReference` this workflow makes
+  // to `organization/workbench/main` for the NAT egress address, and it must
+  // never carry a write action - a `StackReference` only reads.
   //
   // No `sts:AssumeRole` - unlike workbench and infrastructure, this workflow
   // reaches no second account - and no managed policy alongside.
