@@ -420,10 +420,11 @@ The three things a dedicated subscription buys (§3.2) are all traded away:
 - **Cost separability.** Cost views still filter by resource group, and §7.1
   item 3's tags carry the rest. This is the cheapest of the three to give up.
 
-The compensating control that remains is the narrowest one: `Cognitive Services
-Contributor` on `rg-foundry`, and nothing else. The deploy SP cannot create a
-resource group, cannot write a role assignment, and cannot reach another
-resource family. Against a *pipeline* mistake that is a real boundary; against a
+The compensating control that remains is `Cognitive Services Contributor` on
+`rg-foundry`, plus the two `roleAssignments` actions the account identity's own
+grant needs (§5.0). The deploy SP cannot create a resource group, cannot write
+a policy assignment, and cannot reach another resource family — but it **can**
+assign any role at that one scope, which is the residual §5.0 records. Against a *pipeline* mistake that is a real boundary; against a
 *human* with `Owner` on the subscription it is not, and §3.3 already says the
 answer there is audit rather than architecture.
 
@@ -706,15 +707,31 @@ projects and non-OpenAI deployments returns the resource to Azure OpenAI.
 
 The banner is a symptom to read, not a button to press.
 
-**The identity's role assignments stay a human act.** The deploy service
-principal holds `Cognitive Services Contributor` at `rg-foundry`, whose
-definition includes `Microsoft.CognitiveServices/*` — enough for the `kind`
-write — but only `Microsoft.Authorization/*/read`, which cannot create a role
-assignment. So enabling `allowProjectManagement` and granting the account's own
-identity its Foundry role are two different authorities, and the second is a
-human's (§12.4's rule, and the same shape as `iam:PassRole`). `deploy-azure`
-exports `foundryIdentityPrincipalId` so that grant names the id Azure actually
-assigned rather than one copied from a blade.
+**The identity's role assignment is the pipeline's — corrected 2026-12-04, and
+it was a human act for one commit.** The first version of this section said
+the grant had to stay manual because the deploy principal holds `Cognitive
+Services Contributor`, which cannot write a role assignment. That is still
+true of that role; what changed is the role. Step 5 grants
+`Microsoft.Authorization/roleAssignments/write` and `/delete` at
+`rg-foundry`, and `deploy-azure/foundry.ts` declares the assignment against
+`account.identity.principalId`.
+
+The argument for manual was reproducibility, and it cuts the other way: a
+runbook step is one a rebuild does not reproduce and Azure drift does not
+correct, and the identity that manages Foundry projects is the account's own,
+which makes the assignment a property of the account rather than a
+deploy-time decision.
+
+**The residual, stated rather than implied: an identity that can write a role
+assignment can assign a wider role than the one intended, and can assign one
+to itself.** That is what `roleAssignments/write` means, and it is accepted
+deliberately. It is bounded three ways: the scope is one resource group; the
+grant is two actions rather than `Microsoft.Authorization/*`, so the Policy
+assignments in §7.1 item 4 stay a human act and stay deferred; and the
+assignment this project writes is one reviewed resource in a deps diff rather
+than an unbounded capability. If it ever needs to be narrower, the mechanism
+is a custom role, or an ABAC condition on the assignment restricting which
+role definitions may be assigned — a follow-up, not part of this step.
 
 **What this does not change.** §4's residency decision (`GlobalStandard`, with
 processing in any Azure region where the model exists) is unaffected by the
@@ -1087,7 +1104,7 @@ the Policy assignments deliberately *outside* its authority.
 
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
-| Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments; cannot create role assignments; cannot touch other resource groups |
+| Deploy SP | `Cognitive Services Contributor`, plus `roleAssignments/write` and `/delete` at `rg-foundry` | the Foundry resource group | Creates the account, its deployments and the account identity's one role assignment. **Can assign any role at that scope, including to itself** — the accepted residual in §5.0. Cannot create a policy assignment (§7.1 item 4 stays a human act) and cannot touch another resource group |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
 | Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments and the two app registrations. Nothing standing. No row in this table is granted a billing-role action for the subscription itself — that is the human's pre-step act in §3.2, not part of this table |
@@ -2642,16 +2659,26 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
 3. **Which subscription, and who owns it?** §3.2 recommends a dedicated one; that
    is a billing and ownership decision, not an engineering one.
    **Blocks step 2.**
-4. **Do the Policy assignments stay a human act forever?** The *mechanics* are
-   settled: they are created by the human bootstrap identity when they are
-   created at all, because the deploy SP cannot create them without a
-   subscription-scope role it should not hold. They are deferred as of
-   2026-12-04 (§3.2a), which moves this question later without answering it. What is still open is whether that
-   is permanent: moving them into the pipeline later means granting
-   `Resource Policy Contributor` and accepting the residual recorded in §7.1,
-   that the identity applying a policy can remove it. Nothing blocks on the
-   answer today; it is recorded so the choice is not made by accident in a later
-   PR. **Not blocking.**
+4. **Do the Policy assignments stay a human act forever?** **Partly answered on
+   2026-12-04, and the two halves turned out to be different decisions.** The
+   *role assignment* half is settled: the account identity's Foundry role is
+   declared in Pulumi and granted by `roleAssignments/write` at `rg-foundry`
+   (§5.0), with the residual stated there. The *Policy assignment* half is
+   **still open and still manual**, for two reasons that did not apply to the
+   role assignment: a policy assignment needs `policyAssignments/write`, a
+   different action and a different grant; and a policy the pipeline can write is
+   a policy the pipeline can **delete** — a control over what anyone may create
+   at `rg-foundry`, not just over the pipeline's own identity. Granting it now
+   would be authority ahead of a control §7.1 item 4 deliberately defers. The
+   *mechanics* are settled: they are created by the human bootstrap identity when
+   they are created at all, because the deploy SP cannot create them without a
+   role it should not hold. They are deferred as of 2026-12-04 (§3.2a), which
+   moves this question later without answering it. Moving them into the pipeline
+   later still means granting `Resource Policy Contributor` and accepting the
+   residual recorded in §7.1, that the identity applying a policy can remove it.
+   Nothing blocks on the answer today; it is recorded so the choice is not made by
+   accident in a later PR. **Not blocking, and now visibly separate from the role
+   assignment, which is settled.**
 5. **Given §5, is a fallback that cannot serve the two classes the fleet uses
    most worth building at all?** Concretely: no Claude class, and the fleet's
    default model is unverified on Azure. The plan's answer is "yes, because it

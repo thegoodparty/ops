@@ -211,6 +211,39 @@ describe("the account is created with the properties that make it safe", () => {
     assert.match(INDEX_CODE, /foundryIdentityPrincipalId/);
   });
 
+  // §12.4, settled 2026-12-04: the identity's role assignment is the pipeline's.
+  // A runbook step is one a rebuild does not reproduce and Azure drift does not
+  // correct, and the identity that manages Foundry projects is the account's
+  // own - so the assignment is a property of the account, not a deploy-time
+  // decision.
+  it("declares the identity's role assignment rather than documenting it", () => {
+    assert.match(FOUNDRY_CODE, /new azure\.authorization\.RoleAssignment/);
+    assert.match(FOUNDRY_CODE, /roleDefinitionId:\s*FOUNDRY_OWNER_ROLE_ID/);
+    assert.match(FOUNDRY_CODE, /principalType:\s*"ServicePrincipal"/);
+    // Scoped to the resource group the account lives in, never the subscription:
+    // `WorkBench` is shared (§3.2a).
+    assert.match(FOUNDRY_CODE, /scope:\s*resourceGroupId/);
+    assert.equal(
+      /scope:\s*pulumi\.interpolate`\/subscriptions\/\$\{subscriptionId\}`/.test(FOUNDRY_CODE),
+      false,
+      "the assignment must not be subscription-scoped",
+    );
+  });
+
+  // The role id, not the name. Microsoft's Foundry RBAC page says so explicitly:
+  // the roles were recently renamed (Foundry Owner was Azure AI Owner) and "use
+  // the role definition ID (GUID) instead of the role name in your code". The
+  // earlier draft named `Azure AI Developer`, which the same page says is an
+  // Azure Machine Learning role.
+  it("names Foundry Owner by role definition id, not by name", () => {
+    assert.match(
+      FOUNDRY_CODE,
+      /FOUNDRY_OWNER_ROLE_ID =\s*"\/providers\/Microsoft\.Authorization\/roleDefinitions\/c883944f-8b7b-4483-af10-35834be79c4a"/,
+    );
+    assert.equal(/Azure AI Developer/.test(FOUNDRY_CODE), false);
+    assert.equal(/roleDefinitionName/.test(FOUNDRY_CODE), false);
+  });
+
   // Standard, not Free. An F0 account holds no deployable quota and cannot be
   // upgraded in place, so it is a resource that can never serve.
   it("asks for S0, never F0", () => {
