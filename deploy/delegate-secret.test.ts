@@ -30,6 +30,12 @@ describe("diffDelegateSecretKeys", () => {
     });
   });
 
+  it("declares the Fireworks key the child reads through agentEnv", () => {
+    assert.ok(
+      (DELEGATE_SECRET_KEYS as readonly string[]).includes("FIREWORKS_API_KEY")
+    );
+  });
+
   it("reports a live key that is not declared", () => {
     assert.deepEqual(
       diffDelegateSecretKeys([...DELEGATE_SECRET_KEYS, "LEFTOVER_KEY"]),

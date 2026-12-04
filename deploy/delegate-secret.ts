@@ -12,8 +12,13 @@
  * `index.ts` passes it to `createWorker`.
  */
 export const DELEGATE_SECRET_KEYS = [
-  // Anthropic
+  // Anthropic. Stays until the Bedrock cutover is complete (ENG-11805 task 12).
   "ANTHROPIC_API_KEY",
+
+  // Fireworks, the `delegate-reviewer` key. `delegate/review/run.ts` passes it
+  // to the child through `agentEnv`, so any agent can be pointed at
+  // `fireworks:<model>`. Nothing uses it until one is.
+  "FIREWORKS_API_KEY",
 
   // Verifies GitHub webhook deliveries in the Lambda.
   "GITHUB_WEBHOOK_SECRET",
