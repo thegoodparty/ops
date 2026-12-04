@@ -5,6 +5,7 @@
     "delegate/**/*.ts",
     "deploy/**/*.ts",
     "deploy-org/**/*.ts",
+    "deploy-azure/**/*.ts",
     "deploy-workbench/**/*.ts",
     "deploy-infrastructure/**/*.ts"
   ],
