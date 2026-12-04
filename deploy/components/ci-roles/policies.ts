@@ -587,6 +587,33 @@ export const githubActionsAzureDeployTrust = opsWorkflowTrust(
 // the grant that names it.
 export const AZURE_DEPLOY_ROLE_NAME = "github-actions-azure-deploy";
 
+// The management-account half of the Google Cloud deploy path, step 1 of
+// `docs/gcp-pulumi.md`. Pulumi state lives in S3, so the job needs an AWS
+// identity for the state and the passphrase and nothing else — exactly what
+// `pulumiBackendStatements("gcp")` grants, and no cross-account assume, because
+// there is no second AWS account to reach.
+//
+// The environment subject is registered here rather than added later, and that
+// is a correction the plan records: `deploy-gcp.yml` declares
+// `environment: gcp-deploy` unconditionally, and a job in an environment
+// presents `repo:thegoodparty/ops:environment:gcp-deploy` in `sub` *instead of*
+// the ref. A ref-only trust would therefore refuse the workflow's very first
+// `AssumeRoleWithWebIdentity` with an `AccessDenied` that reads like a code
+// bug. Registering both is also what keeps this artifact out of the Google-side
+// question in step 2: whichever condition the probe selects, this role needs no
+// further change.
+//
+// No protect: nothing can assume it until step 3 lands, and it should stay easy
+// to correct while that step is in flight.
+export const githubActionsGcpDeployTrust = opsWorkflowTrust("deploy-gcp.yml", {
+  environmentSubjects: [opsEnvironmentSubject("gcp-deploy")],
+});
+
+// The role name step 3's workflow assumes, and the name step 1's acceptance
+// check asks AWS for (`aws iam get-role --role-name github-actions-gcp-deploy`).
+// A constant for the same reason AZURE_DEPLOY_ROLE_NAME is one.
+export const GCP_DEPLOY_ROLE_NAME = "github-actions-gcp-deploy";
+
 // Main's replay results, cached per replay key. Production review records
 // under reviews/ are not writable. The condition requires If-None-Match, so S3
 // itself refuses to overwrite an entry. (Multipart uploads carry no such
@@ -758,6 +785,19 @@ const pulumiBackendStatements = (project: string): PolicyStatement[] => [
     Resource: "arn:aws:ssm:us-west-2:333022194791:parameter/pulumi-state-config-passphrase",
   },
 ];
+
+// Step 1 of `docs/gcp-pulumi.md`: the gcp Pulumi backend and nothing else.
+//
+// Note what is *not* here. No `sts:AssumeRole` (no second AWS account), no
+// managed policy alongside, and no path belonging to another project. The
+// Google identity is a Workload Identity Federation principal assumed through
+// `google-github-actions/auth`, not an AWS role, so nothing about Google
+// appears in this document at all — which is why step 1 can land before
+// anything exists in the console.
+export const githubActionsGcpDeploy: PolicyDocument = {
+  Version: "2012-10-17",
+  Statement: pulumiBackendStatements("gcp"),
+};
 
 /**
  * Read-only counterpart to `pulumiBackendStatements`, for the PR preview role.
