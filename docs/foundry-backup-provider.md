@@ -1862,14 +1862,16 @@ workflows" — and the consumer lands once it is applied.
    [`ci-roles/policies.ts`](../deploy/components/ci-roles/policies.ts).
    **Acceptance:** merged, `deploy.yml` applied, and
    `aws iam get-role --role-name <the new role>` shows the trust with both
-   subjects and the inline policy with exactly the azure state paths. Nothing
-   has run against it, because nothing can yet.
+   subjects and the inline policy with exactly the azure state paths — **and,
+   after step 4's indented amendment below, one more statement.** Nothing has run
+   against it, because nothing can yet.
 
    **Amended 2026-12-04:** this role gains one more statement later, in step 4
    and in its own PR — `s3:GetObject` on the workbench stack file, so the
    account's network ACL can name the NAT's live address instead of a copy in a
    repository variable. Grant first, consumer second, for the same
    nothing-orders-two-workflows reason this step exists.
+
    **Rollback:** delete the role. Nothing uses it.
 
 3. **The project and its workflow, now that the role exists.** `deploy-azure/`
