@@ -15,6 +15,7 @@ import {
   githubActionsWorkbenchDeployTrust,
   githubActionsInfrastructureDeploy,
   githubActionsInfrastructureDeployTrust,
+  DELEGATE_EVAL_SESSION_SECONDS,
   githubActionsDelegateEval,
   githubActionsDelegateEvalTrust,
   githubActionsDelegateEvalCachePush,
@@ -275,7 +276,7 @@ export const createCiRoles = () => {
     description:
       "Read-only eval runs for the delegate pr-reviewer. Assumed only by delegate-eval.yml on thegoodparty/ops main.",
     assumeRolePolicy: JSON.stringify(githubActionsDelegateEvalTrust),
-    maxSessionDuration: 3600,
+    maxSessionDuration: DELEGATE_EVAL_SESSION_SECONDS,
   });
 
   new aws.iam.RolePolicy("githubActionsDelegateEvalPolicy", {

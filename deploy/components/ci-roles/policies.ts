@@ -612,6 +612,18 @@ export const githubActionsDelegateEvalCachePush: PolicyDocument = {
 export const DELEGATE_BEDROCK_EVAL_ROLE_NAME = "delegate-bedrock-eval";
 export const DELEGATE_BEDROCK_EVAL_ROLE_ARN = `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/${DELEGATE_BEDROCK_EVAL_ROLE_NAME}`;
 
+// How long a `github-actions-delegate-eval` session lasts, and so the
+// `role-duration-seconds` delegate-eval.yml asks for. Two hours, because a
+// replay job runs up to its 90-minute timeout (expected-pr took 59 minutes on
+// 2026-11-18) and every review in it assumes `delegate-bedrock-eval` from this
+// session to mint its own Bedrock token. The chained session that mints is
+// still capped at one hour, but each review gets a fresh one; it is this base
+// session that has to outlive the job. delegate-eval.yml asks for this length
+// in its `role-duration-seconds` once the eval workflow change (ENG-11813)
+// lands, with `delegate/review/eval/workflow-bedrock.test.ts` pinning the two
+// together.
+export const DELEGATE_EVAL_SESSION_SECONDS = 7200;
+
 export const githubActionsDelegateEval: PolicyDocument = {
   Version: "2012-10-17",
   Statement: [
