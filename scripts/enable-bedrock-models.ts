@@ -1,7 +1,18 @@
 /**
- * Subscribes the workbench account to the models the coding sandbox uses, so
- * that the sandbox itself never needs permission to do it. Step 11 of
- * `docs/workbench-account.md`.
+ * Subscribes an account to the Bedrock models it invokes, so that the roles
+ * doing the invoking never need permission to do it. Written as step 11 of
+ * `docs/workbench-account.md` for the workbench account, whose coding sandbox
+ * is the case the rest of this header describes.
+ *
+ * Which account, and which models, comes from `TARGET`, looked up in
+ * `utils/bedrock-targets.ts`:
+ *
+ *   - `workbench` (the default, and what CI runs): `WORKBENCH_MODELS`.
+ *   - `infrastructure`: Opus 5.5 and Sonnet 5.5, delegate's reviewer and eval
+ *     models (ENG-11805). Subscribed there by hand on 2026-12-03, before this
+ *     target existed, so a run there should find nothing to create.
+ *
+ * Adding an account is an entry in that table, not a change here.
  *
  * This is not "enabling models" in the old sense. Bedrock enables every
  * foundation model by default and subscribes in the background the first time
@@ -42,7 +53,7 @@
  * Reports by default and changes nothing. Set `APPLY=1` to create the missing
  * agreements. The script runner takes no arguments, so this is an env var.
  *
- * Credentials, from either direction. Already inside the workbench account,
+ * Credentials, from either direction. Already inside the target account,
  * as a human with `AdministratorAccess`, the ambient credentials are used as
  * they are:
  *
@@ -50,10 +61,18 @@
  *   AWS_PROFILE=gp-admin npm run script enable-bedrock-models
  *   AWS_PROFILE=gp-admin APPLY=1 npm run script enable-bedrock-models
  *
- * Anywhere else, including as `github-actions-workbench-deploy` in CI, it
- * assumes `pulumi-deploy` the same way `deploy-workbench/index.ts`
- * configures its provider to. That grant is `AssumeWorkbenchDeployRole` in
- * `ci-roles/policies.ts`. Until step 10's cutover this assumed
+ *   AWS_PROFILE=gp-admin-infra TARGET=infrastructure npm run script enable-bedrock-models
+ *
+ * Anywhere else, it assumes the target's `deployRoleArn`. For the workbench,
+ * including as `github-actions-workbench-deploy` in CI, that is
+ * `pulumi-deploy`, the same way `deploy-workbench/index.ts` configures its
+ * provider to; the grant is `AssumeWorkbenchDeployRole` in
+ * `deploy/components/ci-roles/policies.ts`. The infrastructure target names
+ * that account's `pulumi-deploy`, which `deploy-infrastructure/index.ts`
+ * assumes on an apply and `AssumeInfrastructureDeployRole` grants to
+ * `github-actions-infrastructure-deploy`; no workflow runs this script as
+ * that role today. A target without a deploy role needs ambient credentials
+ * in its account and fails clearly otherwise. Until step 10's cutover this assumed
  * `OrganizationAccountAccessRole`, the Organizations-planted admin role; the
  * script moved with the provider, as this header always said it would.
  *
@@ -69,15 +88,8 @@ import {
 import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
 import { fromTemporaryCredentials } from "@aws-sdk/credential-providers";
 import type { AwsCredentialIdentityProvider } from "@aws-sdk/types";
-import { WORKBENCH_ACCOUNT_ID } from "../utils/accounts";
-import { WORKBENCH_MODELS } from "../utils/bedrock-models";
-
-/**
- * The same role `deploy-workbench/index.ts` has its provider assume: the way
- * into the account from CI credentials, administrator there by design
- * (step 10 — the trust policy, not the permission set, is the boundary).
- */
-const DEPLOY_ROLE_ARN = `arn:aws:iam::${WORKBENCH_ACCOUNT_ID}:role/pulumi-deploy`;
+import type { BedrockModel } from "../utils/bedrock-models";
+import { type BedrockTarget, selectBedrockTarget } from "../utils/bedrock-targets";
 
 /**
  * Every region a `us.` geo profile can route to, per the model cards.
@@ -108,17 +120,6 @@ const REGIONS = ["us-east-1", "us-east-2", "us-west-1", "us-west-2"];
  * next region-pinned model is a list edit rather than a code change.
  */
 const PINNED_REGIONS = ["us-west-2"];
-
-/**
- * Subscription is per foundation model, so this works from `id` rather than
- * the inference profile the sandbox selects: the prefix is routing, and asking
- * about a profile would be asking the wrong question. That is unchanged by the
- * 2026-11-04 move from `us.` to `global.` profiles.
- *
- * Models that are not cross-region only ever run where the sandbox points, so
- * they are handled separately below rather than walked across the profile set.
- */
-const MODELS = WORKBENCH_MODELS;
 
 type Outcome =
   | "already-entitled"
@@ -175,7 +176,7 @@ const looksLikeUseCaseForm = (err: unknown) => {
 
 async function enableInRegion(
   region: string,
-  models: typeof MODELS,
+  models: BedrockModel[],
   credentials: AwsCredentialIdentityProvider | undefined
 ) {
   const client = new BedrockClient({ region, credentials });
@@ -308,13 +309,14 @@ async function enableInRegion(
 }
 
 /**
- * Resolves credentials that act inside the workbench account, and fails once
+ * Resolves credentials that act inside the target account, and fails once
  * rather than producing one misleading error per model/region pair.
  *
- * Two callers, two paths. A human who has already logged in to the workbench
+ * Two callers, two paths. A human who has already logged in to the target
  * account keeps their ambient credentials. Anything else, CI included,
- * assumes into the account, which is what makes this runnable by
- * `github-actions-workbench-deploy` without a new grant.
+ * assumes the target's deploy role, which is what makes this runnable by
+ * `github-actions-workbench-deploy` without a new grant. A target with no
+ * deploy role has only the first path.
  *
  * Returns the provider to hand to each client, or undefined to mean the
  * default chain is already correct.
@@ -324,9 +326,13 @@ async function enableInRegion(
  * wrong. Acting on the management account would be a real mistake and the
  * error it produced would not say so.
  */
-async function resolveWorkbenchCredentials(): Promise<
-  AwsCredentialIdentityProvider | undefined
-> {
+async function resolveTargetCredentials(
+  name: string,
+  { accountId, deployRoleArn }: BedrockTarget
+): Promise<AwsCredentialIdentityProvider | undefined> {
+  const howToGetIn =
+    `Log in to the ${name} account ${accountId} with AdministratorAccess` +
+    (deployRoleArn ? `, or run this as a role that can assume ${deployRoleArn}.` : ".");
   let ambient;
   try {
     ambient = await new STSClient({ region: REGIONS[0] }).send(
@@ -334,26 +340,32 @@ async function resolveWorkbenchCredentials(): Promise<
     );
   } catch (err) {
     throw new Error(
-      "Could not resolve AWS credentials. Log in to the workbench account " +
-        `${WORKBENCH_ACCOUNT_ID} with AdministratorAccess, or run this as ` +
-        `a role that can assume ${DEPLOY_ROLE_ARN}. WorkbenchAccess cannot ` +
-        `do it: enabling models is a mutation it deliberately lacks.\n  ${
+      `Could not resolve AWS credentials. ${howToGetIn} WorkbenchAccess ` +
+        "cannot do it: enabling models is a mutation it deliberately lacks." +
+        `\n  ${
           (err as Error).message
         }`
     );
   }
 
-  if (ambient.Account === WORKBENCH_ACCOUNT_ID) {
+  if (ambient.Account === accountId) {
     console.log(`Account ${ambient.Account} as ${ambient.Arn}`);
     return undefined;
   }
 
-  // Session name shows up in the workbench account's CloudTrail, which is
+  if (!deployRoleArn) {
+    throw new Error(
+      `Credentials are in account ${ambient.Account} as ${ambient.Arn}, and ` +
+        `the ${name} target has no deploy role to assume. ${howToGetIn}`
+    );
+  }
+
+  // Session name shows up in the target account's CloudTrail, which is
   // worth setting for an assume this privileged: it separates this script
   // from a Pulumi apply and from a human who assumed the same role by hand.
   const credentials = fromTemporaryCredentials({
     params: {
-      RoleArn: DEPLOY_ROLE_ARN,
+      RoleArn: deployRoleArn,
       RoleSessionName: "enable-bedrock-models",
     },
   });
@@ -366,7 +378,7 @@ async function resolveWorkbenchCredentials(): Promise<
   } catch (err) {
     throw new Error(
       `Credentials are in account ${ambient.Account} as ${ambient.Arn}, and ` +
-        `assuming ${DEPLOY_ROLE_ARN} failed. Either those credentials are not ` +
+        `assuming ${deployRoleArn} failed. Either those credentials are not ` +
         "allowed to assume it, or you are in the wrong account entirely.\n" +
         `  ${(err as Error).message}`
     );
@@ -374,17 +386,23 @@ async function resolveWorkbenchCredentials(): Promise<
 
   // Belt and braces: the assume could in principle resolve somewhere
   // unexpected, and this script is about to create agreements.
-  if (assumed.Account !== WORKBENCH_ACCOUNT_ID) {
-    throw new Error(
-      `Assumed into ${assumed.Account}, expected ${WORKBENCH_ACCOUNT_ID}.`
-    );
+  if (assumed.Account !== accountId) {
+    throw new Error(`Assumed into ${assumed.Account}, expected ${accountId}.`);
   }
   console.log(`Assumed ${assumed.Arn} from ${ambient.Arn}`);
   return credentials;
 }
 
 export default async function main() {
-  const credentials = await resolveWorkbenchCredentials();
+  const { name, target } = selectBedrockTarget();
+  console.log(`Target ${name}: account ${target.accountId}`);
+  // Subscription is per foundation model, so this works from `id` rather than
+  // the inference profile a caller selects: the prefix is routing, and asking
+  // about a profile would be asking the wrong question. Models that are not
+  // cross-region only ever run where the caller points, so they are handled
+  // separately below rather than walked across the profile set.
+  const models = target.models;
+  const credentials = await resolveTargetCredentials(name, target);
   const applying = Boolean(process.env.APPLY);
   console.log(
     applying
@@ -392,8 +410,8 @@ export default async function main() {
       : "Reporting only. Set APPLY=1 to create missing agreements."
   );
 
-  const geoModels = MODELS.filter((m) => m.crossRegion);
-  const pinnedModels = MODELS.filter((m) => !m.crossRegion);
+  const geoModels = models.filter((m) => m.crossRegion);
+  const pinnedModels = models.filter((m) => !m.crossRegion);
 
   // `geoModels` is every entry in practice: `crossRegion` means "invoked through
   // an inference profile", and since 2026-11-04 every entry is a `global.` one.
@@ -418,7 +436,7 @@ export default async function main() {
     console.log(`  ${outcome.padEnd(19)} ${count}`);
   }
 
-  const notes = MODELS.filter((m) => m.note);
+  const notes = models.filter((m) => m.note);
   if (notes.length) {
     console.log("\nNotes");
     for (const m of notes) console.log(`  ${m.id}: ${m.note}`);
