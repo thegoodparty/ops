@@ -13,9 +13,9 @@
  * forget, and the failure it produces reads like an outage rather than a typo.
  *
  * Plan: docs/foundry-backup-provider.md, sections 5.2 and 5.5. The three lists
- * partition the served classes (see `config.test.ts`), so a served class is in
- * exactly one of: deployed here, a declared gap with a reason, or pending a
- * deployment of its own.
+ * partition the served classes (`deploy-azure/foundry.test.ts`), so a served
+ * class is in exactly one of: deployed here, a declared gap with a reason, or
+ * pending a deployment of its own.
  *
  * Step 4 creates exactly `FOUNDRY_DEPLOYMENTS` — one entry today, `gpt-6.2-sol`.
  * Each later promotion is its own PR that moves one class from
@@ -66,10 +66,12 @@ export type FoundryPending = {
  * deployable, and its deployment is what step 4's apply proves the project,
  * the credential chain and the account component all work.
  *
- * The deployment name is the wire id. `config.json`'s Azure key carries exactly
- * these names, and a test beside the class assertions holds the two together,
- * so renaming one is a red suite rather than a gateway that lists a deployment
- * that does not exist.
+ * The deployment name is the wire id. **Step 5** adds the `config.json` Azure
+ * key carrying exactly these names, and a test beside the class assertions holds
+ * the two together then; until that lands there is no gateway entry to compare
+ * against, which is why nothing here asserts one. Renaming a deployment after
+ * step 5 is a red suite rather than a gateway listing a deployment that does not
+ * exist.
  */
 export const FOUNDRY_DEPLOYMENTS: FoundryDeployment[] = [
   {
@@ -191,7 +193,9 @@ export const bedrockServedClasses = (): string[] =>
  *
  * Used by `deploy-azure/foundry.test.ts`, which requires the three lists to
  * partition the served classes: a class in two is a contradiction, a class in
- * none is an unrecorded loss. That test is also where the coverage half lives —
+ * none is an unrecorded loss. That test is also where the coverage half lives:
+ * it compares these three lists against `utils/bedrock-models.ts` and the
+ * gateway's `config.json`, in both directions.
  */
 export const foundryServedClasses = (): string[] => [
   ...FOUNDRY_DEPLOYMENTS.map(({ covers }) => covers).filter(
