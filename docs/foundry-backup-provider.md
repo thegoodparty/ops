@@ -298,11 +298,13 @@ That is the whole contract change. It is smaller than the comment it needs.
 
 ### 3.1 What is being encapsulated
 
-One `Microsoft.CognitiveServices/accounts` resource (a Foundry resource), the
-model deployments under it, a resource group, and the policy that constrains
-both. Nothing else. No networking, no storage, no Key Vault in step 4 — a key
-vault is a real option for the client secret (§7.2) and is deliberately not part
-of the first apply.
+One `Microsoft.CognitiveServices/accounts` resource (a Foundry resource) and the
+model deployments under it. Nothing else *in the stack*: the resource group is
+the human bootstrap identity's (§7.1 item 3) and the Policy assignments are
+deferred (§7.1 item 4, §3.2a), so neither is created by this project —
+**corrected 2026-12-04**, when both of those changed. No networking, no storage,
+no Key Vault in step 4 — a key vault is a real option for the client secret
+(§7.2) and is deliberately not part of the first apply.
 
 ### 3.2 Dedicated subscription or a resource group in an existing one
 
@@ -1000,8 +1002,9 @@ account and its deployments need.
 identity that applies a Policy assignment can also exclude or remove it, so a
 Policy is only a control against an identity that does not hold that authority.
 Keeping the assignments a human act (§7.1 item 4) is what makes them a boundary
-against the deploy identity rather than a promise it makes about itself, and it
-is why step 4 verifies them instead of owning them.
+against the deploy identity rather than a promise it makes about itself. Step 4
+does not create them (they are deferred, §3.2a); when they are created, a human
+creates them and the stack only verifies them.
 
 That decision has a cost worth naming: it is a manual step per environment, so a
 rebuild does not reproduce the guardrails without somebody following the
@@ -1353,8 +1356,7 @@ Every item names what it blocks. "Phase N" refers to §9.
    (b) permitted deployment SKUs, pinned to `GlobalStandard`; (c) optionally, the
    preview "approved Registry Models" definition with its API version pinned.
    *Where*: **`rg-foundry`, not the subscription.** *Who*: the human bootstrap
-   identity (§7.1), and the stack only verifies them. Moving them into the
-   pipeline is §12.4's open question.
+   identity (§7.1). Moving them into the pipeline is §12.4's open question.
 
    **Why deferred, and why the scope changed.** The original item put them at
    subscription scope, which was written for the dedicated Foundry subscription
@@ -2456,10 +2458,11 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
 3. **Which subscription, and who owns it?** §3.2 recommends a dedicated one; that
    is a billing and ownership decision, not an engineering one.
    **Blocks step 2.**
-4. **Do the Policy assignments stay a human act forever?** Step 4 decides the
-   *mechanics* — they are created by the human bootstrap identity and the stack
-   only verifies them — because the deploy SP cannot create them without a
-   subscription-scope role it should not hold. What is still open is whether that
+4. **Do the Policy assignments stay a human act forever?** The *mechanics* are
+   settled: they are created by the human bootstrap identity when they are
+   created at all, because the deploy SP cannot create them without a
+   subscription-scope role it should not hold. They are deferred as of
+   2026-12-04 (§3.2a), which moves this question later without answering it. What is still open is whether that
    is permanent: moving them into the pipeline later means granting
    `Resource Policy Contributor` and accepting the residual recorded in §7.1,
    that the identity applying a policy can remove it. Nothing blocks on the
