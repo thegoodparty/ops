@@ -63,9 +63,10 @@ const { NetworkRuleAction, PublicNetworkAccess, DeploymentModelVersionUpgradeOpt
  * `deploy-azure` now needs `organization/workbench/main` to have been applied
  * at least once. It does not wait for it and does not trigger it — Pulumi never
  * does across stacks — so a first-ever `deploy-azure` run against an unapplied
- * workbench stack fails on a missing output. The workflow header says so, and
- * `deploy-azure/deploy.sh` turns the missing value into a sentence rather than
- * a stack trace.
+ * workbench stack fails on a missing output, and `requireOutput` makes that
+ * failure name the output rather than surfacing `undefined` at the ARM call.
+ * `deploy.sh` has no check of its own any more; it stopped needing one when the
+ * value stopped arriving as environment.
  */
 export const WORKBENCH_STACK = "organization/workbench/main";
 
