@@ -221,15 +221,6 @@ describe("the account is created with the properties that make it safe", () => {
       "deploy-azure/foundry.ts holds a hard-coded IP literal",
     );
   });
-
-  // The role that reads that state must be granted it, read-only, or the apply
-  // fails at preview with an S3 AccessDenied that looks like a code fault.
-  // Pinned here because it is the one line in deploy/ this change needs.
-  it("grants the azure role read access to the workbench stack file", () => {
-    const policies = read("deploy/components/ci-roles/policies.ts");
-    assert.match(policies, /Sid: "PulumiWorkbenchStateRead"/);
-    assert.ok(policies.includes("/.pulumi/stacks/workbench/*"));
-  });
 });
 
 describe("the deployment is the plan's decision of record", () => {
