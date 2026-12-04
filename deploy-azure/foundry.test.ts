@@ -8,6 +8,7 @@ import {
   FOUNDRY_PENDING,
   foundryDeploymentNames,
   foundryServedClasses,
+  bedrockServedClasses,
 } from "../utils/foundry-models";
 import { NAT_EGRESS_IP, DEPLOYMENT_CAPACITY_TPM_THOUSANDS } from "./foundry";
 
@@ -28,6 +29,7 @@ const read = (relative: string): string =>
 
 const FOUNDRY = read("deploy-azure/foundry.ts");
 const INDEX = read("deploy-azure/index.ts");
+const DEPLOY_SH = read("deploy-azure/deploy.sh");
 
 /** Comment-stripped source, so prose about a property is not read as the property. */
 const codeOnly = (text: string): string =>
@@ -39,6 +41,7 @@ const codeOnly = (text: string): string =>
 
 const FOUNDRY_CODE = codeOnly(FOUNDRY);
 const INDEX_CODE = codeOnly(INDEX);
+const DEPLOY_SH_CODE = codeOnly(DEPLOY_SH);
 
 describe("the three Foundry lists partition the served classes", () => {
   // The lists overlap nowhere and cover each class once. A class moving between
@@ -49,8 +52,29 @@ describe("the three Foundry lists partition the served classes", () => {
     assert.deepEqual(
       [...classes].sort(),
       [...new Set(classes)].sort(),
-      "a served class appears in more than one of FOUNDRY_DEPLOYMENTS, FOUNDRY_GAPS and FOUNDRY_PENDING",
+      "a managed class appears in more than one of FOUNDRY_DEPLOYMENTS, FOUNDRY_GAPS and FOUNDRY_PENDING",
     );
+  });
+
+  // Coverage, not just uniqueness: every class `utils/bedrock-models.ts` serves
+  // has to appear in one of the three lists. The first review of this step found
+  // `amazon.ergo-1.0` served on Bedrock and absent here, which the duplicate
+  // check above would never have caught.
+  it("accounts for every Bedrock-served class", () => {
+    const served = bedrockServedClasses().sort();
+    const accounted = foundryServedClasses().sort();
+    assert.deepEqual(
+      accounted.filter((c) => served.includes(c)),
+      served,
+      `a class bedrocks serves has no Foundry verdict: ` +
+        served.filter((c) => !accounted.includes(c)).join(", "),
+    );
+    // And nothing is listed that Bedrock does not serve, except the Fireworks
+    // class, which is a gateway config id rather than a Bedrock model.
+    const extra = accounted.filter(
+      (c) => !served.includes(c) && !c.startsWith("accounts/fireworks/"),
+    );
+    assert.deepEqual(extra, [], `listed but not served: ${extra.join(", ")}`);
   });
 
   // Step 4 ships exactly one deployment. A second entry here before its
@@ -87,10 +111,10 @@ describe("the three Foundry lists partition the served classes", () => {
     assert.deepEqual(
       FOUNDRY_GAPS.map(({ covers }) => covers).sort(),
       [
+        "amazon.ergo-1.0",
         "anthropic.claude-haiku-5-5",
         "anthropic.claude-opus-5-5",
         "anthropic.claude-sonnet-5-5",
-        "zai.glm-5.3",
       ],
     );
     for (const gap of FOUNDRY_GAPS) {
@@ -127,12 +151,36 @@ describe("the account is created with the properties that make it safe", () => {
     assert.equal(/"F0"/.test(FOUNDRY_CODE), false);
   });
 
-  // The egress pin is a literal with a re-pin runbook step (§11). It is null
-  // rather than absent so a missing value fails loudly instead of opening the
-  // account to every source.
-  it("refuses to create an account with no egress IP", () => {
-    assert.equal(NAT_EGRESS_IP, null, "the NAT EIP was supplied; update the runbook pin check");
+  // The egress pin is a stack-config value with a re-pin runbook step (§11).
+  // It is deliberately not a literal in the program: this workflow applies on
+  // every push to main, so a placeholder committed here would be a red deploy
+  // on every merge.
+  it("reads the egress IP from config and refuses to create an account without it", () => {
+    assert.match(INDEX_CODE, /config\.get\(egressIpConfigKey\)/);
     assert.match(FOUNDRY_CODE, /if \(!allowedIp\) \{\s*throw new Error\(/);
+  });
+
+  // The deploy script is what publishes the value the program requires, so a
+  // workflow that set neither would fail with the program's error rather than
+  // the script's clearer one.
+  it("takes the egress IP from AZURE_NAT_EGRESS_IP, and fails without it", () => {
+    assert.match(DEPLOY_SH_CODE, /if \[ -z "\$AZURE_NAT_EGRESS_IP" \]/);
+    assert.match(DEPLOY_SH_CODE, /pulumi config set azure-native:egressIp "\$AZURE_NAT_EGRESS_IP"/);
+  });
+
+  // The address itself is read from the workbench stack's output, not copied
+  // into this repository as a literal. A literal would be a pin nobody re-reads
+  // when the NAT is recreated, which is the rotated-EIP risk §11 records.
+  it("obtains the address from the workbench stack, not from a literal", () => {
+    const network = read("deploy-workbench/network.ts");
+    const index = read("deploy-workbench/index.ts");
+    assert.match(network, /natEipPublicIp:\s*natEip\.publicIp/);
+    assert.match(index, /export const natEgressIp = network\.natEipPublicIp/);
+    assert.equal(
+      /"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"/.test(FOUNDRY_CODE),
+      false,
+      "deploy-azure/foundry.ts holds a hard-coded IP literal",
+    );
   });
 });
 

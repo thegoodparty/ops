@@ -502,6 +502,14 @@ export const createWorkbenchNetwork = (args: { provider: aws.Provider }) => {
     privateSubnetIds: privateSubnets.map((subnet) => subnet.id),
     internetGateway,
     natGateway,
+    // The NAT's elastic IP, as an output for the same reason the AZs are
+    // returned: it is a fact about the network that something outside this
+    // module needs and cannot derive. Today that is `deploy-azure/`, whose
+    // account network ACL allows exactly this address, and it is read from the
+    // other stack's output into `AZURE_NAT_EGRESS_IP` rather than copied as a
+    // literal — a literal would be a pin nobody re-reads when the NAT is
+    // recreated.
+    natEipPublicIp: natEip.publicIp,
     publicRouteTable,
     privateRouteTable,
     publicRouteTableAssociations,

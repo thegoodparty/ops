@@ -676,7 +676,8 @@ Bedrock allowlist and the same list the IAM policy is built from):
 | `global.openai.gpt-6.1-terra` | Bedrock | The Terra sibling the Sol entry replaced; still served |
 | `global.xai.grok-4.7` | Bedrock | Specialist/alternate frontier; "not sold through Marketplace, IAM only" ([`bedrock-models.ts:137-142`](../utils/bedrock-models.ts)) |
 | `global.moonshotai.kimi-k3.1` | Bedrock | Open-weight long-context reasoning, 1M context (`:101-113`) |
-| `global.zai.glm-5.3` | Bedrock | Long-tail class; the entry itself says access "is unverified when granted" (`:143-148`) |
+| `global.zai.glm-5.3` | Bedrock | **Retired 2026-12-01**, replaced by `amazon.ergo-1.0`. The list is §5.1's snapshot; the served set today is `utils/bedrock-models.ts` |
+| `global.amazon.ergo-1.0` | Bedrock | Amazon's own open-weight coding model, swapped in for GLM 5.3 on 2026-12-01. No Azure-sold destination (§5.2) |
 | `accounts/fireworks/routers/deepseek-v4p1-flash-1017-us` | Fireworks | **The fleet default.** `worker-default` and `coordinator-default` are aliases of it ([`config.json`](../deploy-workbench/bifrost/config.json), `config.test.ts:1005-1018`) |
 
 ### 5.2 The mapping
@@ -695,7 +696,8 @@ version column is the catalogue's, not an inference.
 | grok-4.7 | `grok-4.7` (version `1`) | **covered** | Listed under "SpaceXAI models sold by Azure" with tool calling and a 500K combined context. Note the contrast with Bedrock's note that Grok is not a Marketplace model: on Azure it is sold by Azure, so no partner terms apply |
 | kimi-k3.1 | `Kimi-K3.1-Pro` | **narrowed** | A named *Pro* SKU is a different release from the base `k3.1` the Bedrock profile names, so behaviour and cadence differ even where capability is comparable (1M input, 262K output, tool calling). It does not appear in the region-availability tables read, so its deployment type and regions are **portal** |
 | deepseek-v4p1-flash | `DeepSeek-V4.1-Flash` | **unverified** | Listed on the sold-by-Azure page as **Preview**, and *absent* from the region-availability tables, which carry V3.2 / V4-Flash / V4-Flash-0731 / V4-Pro instead. Preview status is itself a narrowing: no SLA, and a retirement date we do not control. **Portal** to confirm it can be deployed at all, in which region, and on which SKU |
-| glm-5.3 | — | **gap** | There is no Z.ai/GLM collection on the sold-by-Azure catalogue. It may exist as a partner model; that is §6's decision to make, not this one |
+| amazon.ergo-1.0 | — | **gap** | A first-party Amazon model; the Foundry catalogue sells no Amazon models. Added 2026-12-04: Ergo replaced GLM 5.3 on the Bedrock allowlist on 2026-12-01, and the first review of step 4 found the list still naming the retired class |
+| glm-5.3 | — | **gap** | Retired on the Bedrock side, so no longer a served class at all. There is no Z.ai/GLM collection on the sold-by-Azure catalogue either; that remains §6's decision for a partner model nobody serves |
 
 **Headline: 3 covered, 1 narrowed, 1 unverified, 4 gaps, of nine served
 classes — five mapped deployments in total, which is the figure §8's byte
@@ -739,8 +741,9 @@ degrades rather than substitutes:
   incident that made somebody reach for Azure would not have carried reviewer
   traffic in the first place. This is a correction to an earlier draft, which
   claimed the reviewer would stop reviewing.
-- **glm-5.3**: nothing selects it as a default; the loss is one long-tail
-  option.
+- **amazon.ergo-1.0**: a first-party Amazon model, so there is no Azure-sold
+  destination for it. Nothing selects it as a default on the gateway side; it
+  replaced GLM 5.3 as a Bedrock option.
 - **DeepSeek V4.1 Flash**: this is the one that matters, because it *is* the
   fleet's default and it *does* run through the gateway
   (`worker-default`/`coordinator-default`). If Azure cannot serve it, the

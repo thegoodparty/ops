@@ -63,9 +63,16 @@ const { NetworkRuleAction, PublicNetworkAccess, DeploymentModelVersionUpgradeOpt
  * with a re-pin runbook step, and why the plan calls this "a pin that needs a
  * re-pin step, not a constant".
  *
- * `null` until the address is supplied. A missing address fails the apply
- * loudly rather than opening the account to every source: the alternative
- * default — `defaultAction: Allow` — would be a security-relevant guess.
+ * `null` until the address is supplied, and **supplied as stack config rather
+ * than edited into this file** — see `egressIpConfigKey`. The reason is that a
+ * `push` to `main` applies automatically (`deploy-azure.yml`), so a placeholder
+ * committed here is a red deploy on every merge until somebody replaces it. The
+ * address arrives from `AZURE_NAT_EGRESS_IP` instead, and `deploy.sh` refuses to
+ * run without it.
+ *
+ * A missing address fails the apply loudly rather than opening the account to
+ * every source: the alternative default — `defaultAction: Allow` — would be a
+ * security-relevant guess.
  */
 export const NAT_EGRESS_IP: string | null = null;
 
@@ -94,6 +101,16 @@ export type FoundryAccountArgs = {
 };
 
 /**
+ * Where the egress address comes from.
+ *
+ * `azure-native:egressIp`, set by `deploy.sh` from `AZURE_NAT_EGRESS_IP`. Config
+ * rather than the constant above, because the constant cannot be filled until
+ * somebody reads the address from the workbench stack, and a merge that applies
+ * automatically must not carry a placeholder.
+ */
+export const egressIpConfigKey = "egressIp";
+
+/**
  * Creates the account and one deployment per `FOUNDRY_DEPLOYMENTS` entry.
  *
  * Returns the account so a caller can add outputs, and the deployments so a
@@ -108,8 +125,9 @@ export const createFoundry = ({
 }: FoundryAccountArgs) => {
   if (!allowedIp) {
     throw new Error(
-      "Foundry needs the NAT egress IP for its network ACL; set NAT_EGRESS_IP " +
-        "in deploy-azure/foundry.ts. An account with no ipRules and a Deny " +
+      "Foundry needs the NAT egress IP for its network ACL; set " +
+        "AZURE_NAT_EGRESS_IP so deploy.sh can publish azure-native:egressIp. " +
+        "An account with no ipRules and a Deny " +
         "default is unreachable, and one with an Allow default is open to " +
         "everything, which is not a default this stack may pick silently.",
     );

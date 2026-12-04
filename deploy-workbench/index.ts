@@ -514,6 +514,17 @@ const ingress = createBifrostIngress({
 /** The name harnesses and the certificate both use. */
 export const bifrostHostname = BIFROST_HOSTNAME;
 
+/**
+ * The workbench NAT's elastic IP.
+ *
+ * Exported for `deploy-azure/`: the Foundry account's `networkAcls` allows
+ * exactly this address and nothing else, and that project reads it from here
+ * into its own `egressIp` config rather than carrying a literal. The reason is
+ * §11's rotated-EIP risk: the address changes if the NAT is recreated, and a
+ * literal in another repository does not.
+ */
+export const natEgressIp = network.natEipPublicIp;
+
 /** The ALB's own DNS name, for a human debugging the alias. */
 export const bifrostAlbDnsName = ingress.loadBalancer.dnsName;
 

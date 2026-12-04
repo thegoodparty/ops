@@ -23,6 +23,8 @@
  * exists at all: a two-state test would be red on the commit that introduces it.
  */
 
+import { WORKBENCH_MODELS } from "./bedrock-models";
+
 /** A deployment this project creates. */
 export type FoundryDeployment = {
   /** The Azure deployment name. This is the wire id in `config.json`, not the model id. */
@@ -103,8 +105,12 @@ export const FOUNDRY_GAPS: FoundryGap[] = [
     why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
   },
   {
-    covers: "zai.glm-5.3",
-    why: "no Z.ai/GLM collection on the sold-by-Azure catalogue; it may exist as a partner model, which is §6's decision",
+    // Ergo replaced GLM 5.3 on the Bedrock side on 2026-12-01
+    // (`utils/bedrock-models.ts`), and it is Amazon's own model, so there is no
+    // Azure-sold destination for it. The class is a gap for the same reason the
+    // old entry was: nothing to deploy.
+    covers: "amazon.ergo-1.0",
+    why: "a first-party Amazon model; the Foundry catalogue sells no Amazon models",
   },
 ];
 
@@ -151,6 +157,24 @@ export const FOUNDRY_PENDING: FoundryPending[] = [
  */
 export const foundryDeploymentNames = (): string[] =>
   FOUNDRY_DEPLOYMENTS.map(({ deployment }) => deployment);
+
+/**
+ * Every class `utils/bedrock-models.ts` serves, which is what the three lists
+ * above have to account for.
+ *
+ * Imported rather than copied: the served set is the Bedrock allowlist, and a
+ * model added there without a Foundry verdict is exactly the drift the
+ * partition test exists to catch. That is how `amazon.ergo-1.0` was found to be
+ * missing from these lists on the first review of this step.
+ *
+ * The Fireworks class is served too, and is deliberately *not* here: it is a
+ * wire id in `deploy-workbench/bifrost/config.json` rather than an entry in the
+ * Bedrock allowlist, and importing the gateway's config into a Pulumi program
+ * would pull the whole workbench tree in to answer a question about one string.
+ * `foundry.test.ts` asserts that class's presence separately.
+ */
+export const bedrockServedClasses = (): string[] =>
+  WORKBENCH_MODELS.map(({ id }) => id);
 
 /**
  * Every served class this module accounts for, once.

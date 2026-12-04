@@ -39,7 +39,7 @@ const subscriptionId = config.require("subscriptionId");
 const location = config.get("location") ?? "westus3";
 const tenantId = config.get("tenantId");
 
-import { createFoundry, NAT_EGRESS_IP } from "./foundry";
+import { createFoundry, egressIpConfigKey, NAT_EGRESS_IP } from "./foundry";
 import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
 
 /**
@@ -57,7 +57,11 @@ const foundry = createFoundry({
   resourceGroupName,
   location,
   accountName,
-  allowedIp: NAT_EGRESS_IP ?? undefined,
+  // Config first, then the constant. The constant stays as the place to record
+  // an address once it is stable; config is what a merge can use, because
+  // `deploy-azure.yml` applies on every push and a placeholder here would be a
+  // red deploy until it was replaced.
+  allowedIp: config.get(egressIpConfigKey) ?? NAT_EGRESS_IP ?? undefined,
   tags: {
     Project: "foundry-backup",
     ManagedBy: "pulumi",
