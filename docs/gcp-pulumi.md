@@ -49,7 +49,8 @@ than defaults:
    than assert. Phase 0a proves Google *accepts* the condition; **step 2 proves
    it binds**, by dispatching a probe twice against a matching and then a
    non-matching value. Step 3's merge-triggered run only confirms the real
-   workflow satisfies what 0b wrote. If it is refused, the fallback is the main ref plus a GitHub
+   workflow satisfies what 0b wrote. If the clause is inert — §5.2's third case,
+   the only one that triggers this — the fallback is the main ref plus a GitHub
    environment subject, which is genuinely weaker than the AWS side (any workflow
    on `main` can then assume a write-capable identity). §5.2 and §12.2 record
    both, and say which is which.
@@ -655,9 +656,27 @@ because the alternative is knowingly weaker than the AWS side:
 >   && assertion.job_workflow_ref=='thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main'
 > ```
 >
-> If Google refuses the mapping or the condition, the fallback below is the
-> answer. If it accepts them, "Google has no `job_workflow_ref` equivalent" is
-> false and should not be repeated in a later plan.
+> If **step 2's probe** shows the clause is inert, the fallback below is the
+> answer. If it shows the clause binds, "Google has no `job_workflow_ref`
+> equivalent" is false and should not be repeated in a later plan.
+
+**"Google refuses it" has three distinct meanings, and only the last is the
+fallback trigger** — the other two are 0a stopping to be fixed, not 0a
+stopping to be designed around:
+
+1. **`create-oidc` rejects the command** — an unmapped claim, a malformed CEL
+   string, or an unsupported `attribute.*` name. That is 0a failing to be
+   *written*, and the fix is the mapping or the expression. If the refusal names
+   the mapping or the claim and cannot be resolved, the fallback condition needs
+   `attribute.environment` to exist as a custom attribute, which is itself
+   unproven; if custom attributes are refused outright, the plan stops and
+   §12.2 becomes moot.
+2. **The provider is created but step 2's control run fails** — the probe's own
+   file does not pass. That is a mapping, audience, binding or propagation
+   problem (§9 step 2's two guards), not a verdict on the clause.
+3. **The control succeeds and the negative run succeeds too** — the clause is
+   evaluated but does not bind. **This is the only case that selects the
+   fallback.**
 
 **Every claim the condition names is also mapped, and that is belt and
 braces rather than a guess.** Google's page on attribute conditions says
@@ -1684,18 +1703,36 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    this step only has to show that the real workflow satisfies it. Repeating the
    negative case here would be re-running 2 with more moving parts.
 
-   **If the merge run fails the token exchange**, that is a real finding and
-   there is a defined path — not a teardown. The probe succeeded against
-   `gcp-trust-probe.yml` and this failed against `deploy-gcp.yml`, so the
-   `job_workflow_ref` value for a non-probe workflow does not match what the
-   condition expects. Read the log first: a **condition rejection** means the
-   clause binds but the expected string is wrong (fix 0b's condition, re-dispatch
-   — no PR needed), while a **mapping or audience error** means the claim is
-   absent for this workflow and the ref-plus-environment fallback applies (0b
-   rewrites the condition, creates the `gcp-deploy` environment with a
-   `main`-only branch policy, and step 3 re-dispatches). Only a failure that
-   survives both readings — no log, no exchange, or 0b unreachable — is a
-   teardown.
+   **If the merge run fails the token exchange**, the log decides which of four
+   things happened, and **only one of them leads to the fallback**. The probe
+   already succeeded on the same pool, provider, mappings and default audience,
+   so a failure here is about something *only this workflow* has — and the
+   fallback fixes none of those. Getting this wrong downgrades the trust on
+   false evidence, which is the failure this whole step exists to prevent.
+
+   - **A condition rejection** — Google says the condition did not match. The
+     clause binds and the expected string is wrong: correct 0b's condition and
+     re-dispatch. The condition stays the `job_workflow_ref` form.
+   - **A mapping or audience error, an empty-variable error, or a
+     `workloadIdentityUser` denial from `generateAccessToken`** — the cause is
+     in this step, not in the condition: a wrong `GCP_WIF_PROVIDER` or
+     `GCP_DEPLOY_SA_MAIN`, a custom `audience:` set in `deploy-gcp.yml` that the
+     provider does not allow, or a missing binding on the deploy account. Fix
+     that thing and re-dispatch. **Do not touch the condition**, and do not
+     conclude the claim is absent: GitHub issues `job_workflow_ref` to every
+     Actions token, and step 2's control run proved the pool accepts it.
+   - **No log, no exchange, or an error in the workflow YAML itself** — fix the
+     workflow and re-dispatch; if the workflow cannot run at all, revert this
+     step's PR and return to 0b.
+   - **A condition rejection that survives correcting the string** — the only
+     case where §5.2's fallback applies: 0b writes the `environment` condition
+     and the `main`-only branch policy, and this step re-dispatches.
+
+   **Every re-dispatch is recorded as a comment on this PR**, with the run URL
+   and the log line that decided the case — including the ones that needed no
+   condition change, because the next reader's question is "was this ever a
+   condition problem", and the answer is only visible if the negative cases
+   are written down too.
    **Rollback**: revert step 3's PR (the stack directory, the workflow and the
    two config edits); **no Google resource is removed by that**, because step 3
    creates none. Undoing the pool, provider, service account and binding is a
@@ -1707,9 +1744,8 @@ out of a PR and is why §10's runbook item is "written and reviewed" rather than
    `gcp/*` prefix rather than a single stack. The other is that
    `PROJECTS`/`isGcpStack` reject an unknown stack and map each known one to a
    distinct id, because §2.2's "fails loudly before anything is selected" is a
-   claim about that module rather than about `deploy.sh`. It is the test that keeps "a second
-   project is a second stack" true, and §11 records why a later tightening would
-   otherwise break it silently.
+   claim about that module rather than about `deploy.sh`. It is the test that keeps "a second project is a second stack" true, and §11
+   records why a later tightening would otherwise break it silently.
 
 4. **The first real resource.** Blocked on §12.1a: the plan cannot name a
    resource class it has not been told. Whatever it is, the step is: enable its
@@ -1823,8 +1859,8 @@ sharper here because phase 0 is not a PR and cannot be reviewed.
 residual.** §5.2 targets it and says why the claim should be available.
 **Step 2 settles whether it binds**, by comparing a success against a failure
 with one variable changed; step 3's merge-triggered run only confirms the real
-workflow satisfies the chosen condition. If the pin is refused, the fallback is
-the ref-plus-environment form and the residual is real — but smaller than the
+workflow satisfies the chosen condition. If the probe finds the clause inert,
+the fallback is the ref-plus-environment form and the residual is real — but smaller than the
 first draft said, because the repository-scoped principal and the
 `assertion.repository` clause keep a sibling repository out either way (§5.1,
 §5.2). What the fallback actually costs is a workflow in *this* repository, on
@@ -1877,9 +1913,10 @@ without an answer.
    and whether the dedicated project is worth its cost (§3.2). **Blocks step 4
    only.** If the answer is "nothing yet", the right move is to stop after step 3
    and record that the credential is inert on purpose.
-2. **If Google refuses the `job_workflow_ref` condition, is the fallback
-   acceptable?** §5.2 makes the custom-attribute condition the target and the
-   ref-plus-environment form the fallback. What is genuinely the engineer's call
+2. **If step 2's probe finds the `job_workflow_ref` clause inert, is the
+   fallback acceptable?** §5.2 makes the custom-attribute condition the target and
+   the ref-plus-environment form the fallback, and distinguishes this case from a
+   provider-creation refusal. What is genuinely the engineer's call
    is whether the fallback is good enough — and the answer depends on a control
    the plan does not otherwise need:
 
