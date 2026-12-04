@@ -120,13 +120,17 @@ from review, not a preference:
    success, with a re-resolve. The zero/one/many-match rule is in "Resolve
    source emails to Identity Store users".
 7. **Group existence is not this job's business.** The target group is owned
-   by the identity-center program in `deploy/components/identity-center.ts`,
-   which records its id and its account assignments; the group itself is
-   created out of band today, as every Identity Center group in this repo is.
-   The Lambda only manages membership. It never creates or deletes a group.
-   It does create users (non-goal 3), but never deletes them (non-goal 1). If
-   the group is later brought under Pulumi as a resource, the config's
-   `targetGroupId` switches to an `Output` and nothing else changes.
+   by the identity-center program in `deploy/components/identity-center.ts`.
+   Older groups were created out of band in the console, and that file
+   records their ids and account assignments. Groups in `managedGroups` are
+   Pulumi resources: `Data Engineers` was created there, and `Approvers` was
+   made in the console and adopted with `import`. Pulumi owns such a group's
+   existence and name, never its members. Either way, the Lambda only manages membership. It never
+   creates or deletes a group. It does create users (non-goal 3), but never
+   deletes them (non-goal 1). The config's `targetGroupId` stays a literal
+   even for a group Pulumi creates: the group is in the `deploy/` stack and
+   the config in `deploy-infrastructure`, and an `Output` cannot cross
+   between them, so the id is copied in once the group exists.
 
 ## Architecture
 
@@ -387,6 +391,9 @@ assumed role scopes `CreateGroupMembership`, `DeleteGroupMembership` and
 `ListGroupMemberships` to the target group ARN, so a new group is not
 authorized until that ARN is in the policy. Adding a pair is:
 
+0. If the target group does not exist yet, add it to `managedGroups` in
+   `deploy/components/identity-center.ts` and merge that first. Read the new
+   group's id from the deploy, because the steps below name it as a literal.
 1. Add the `SyncPair` to `deploy-infrastructure/group-sync/config.ts`. The
    `deploy-infrastructure` apply writes the updated JSON to SSM, and the
    Lambda picks it up on its next run with no redeploy.
