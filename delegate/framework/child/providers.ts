@@ -75,9 +75,14 @@ const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => Language
   anthropic: (id) => createAnthropic()(id),
   // The ARN does not name the model, so the SDK cannot tell it is Claude from the
   // id; `modelFamily` says so, and without it the Anthropic request shaping
-  // (tools, structured output, caching) is skipped.
+  // (tools, structured output, caching) is skipped. The bearer token is read
+  // from the `env` given, so a caller holding its own token (the eval judge)
+  // need not put it in `process.env`; when it is absent the provider reads
+  // `process.env` itself, which is how the child gets it.
   bedrock: (id, env) =>
-    createAmazonBedrock({ region: BEDROCK_REGION })(profileArnFor(id, env), { modelFamily: "anthropic" }),
+    createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(profileArnFor(id, env), {
+      modelFamily: "anthropic",
+    }),
   fireworks: (id) =>
     createFireworks({ baseURL: FIREWORKS_US_BASE_URL })(`accounts/fireworks/routers/${id}`),
 };
