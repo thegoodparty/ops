@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { Finding } from "../schema";
-import { createAnthropicJudgeModel } from "./judge";
+import { mintBedrockToken } from "../../framework/bedrock-token";
+import { resolveModel } from "../../framework/child/providers";
+import { DEFAULT_JUDGE_MODEL, createAnthropicJudgeModel, createBedrockJudgeModel } from "./judge";
 import type { JudgeModel, JudgeTool } from "./judge";
 
 // A block case passes only when the review blocked for the reason the case
@@ -69,21 +71,73 @@ export const createApiBlockJudge = (model: JudgeModel): BlockJudge => async (rea
   return BlockJudgmentSchema.parse(toolInput);
 };
 
+// A minted token lasts the one-hour role chain. A scoring run can outlast that,
+// so the judge mints again once its token is this old.
+export const JUDGE_TOKEN_REFRESH_MS = 45 * 60 * 1000;
+
+export type JudgeProvider = "bedrock" | "anthropic";
+
+/**
+ * Bedrock when the eval role and profile map are both set, as they are where
+ * the replays mint their own tokens; Anthropic otherwise, until the last
+ * Anthropic-direct caller goes.
+ */
+export const judgeProvider = (env: NodeJS.ProcessEnv): JudgeProvider =>
+  env.DELEGATE_BEDROCK_ROLE_ARN && env.DELEGATE_BEDROCK_PROFILES ? "bedrock" : "anthropic";
+
+export type BlockJudgeDeps = {
+  mintToken?: typeof mintBedrockToken;
+  now?: () => number;
+};
+
+/**
+ * The judge model on Bedrock, built per call from a token the judge mints for
+ * itself from `DELEGATE_BEDROCK_ROLE_ARN` and re-mints when it is
+ * `JUDGE_TOKEN_REFRESH_MS` old. Concurrent calls share one mint.
+ */
+const bedrockJudgeModel = (env: NodeJS.ProcessEnv, roleArn: string, deps: BlockJudgeDeps): (() => Promise<JudgeModel>) => {
+  const now = deps.now ?? Date.now;
+  let minted: { at: number; token: Promise<string> } | undefined;
+  return async () => {
+    if (minted === undefined || now() - minted.at >= JUDGE_TOKEN_REFRESH_MS) {
+      const token = (deps.mintToken ?? mintBedrockToken)(roleArn, "eval-block-judge");
+      minted = { at: now(), token };
+      // A failed mint is not kept, so the next call tries again.
+      token.catch(() => {
+        if (minted?.token === token) minted = undefined;
+      });
+    }
+    const token = await minted.token;
+    const model = resolveModel(`bedrock:${DEFAULT_JUDGE_MODEL}`, { ...env, AWS_BEARER_TOKEN_BEDROCK: token });
+    return createBedrockJudgeModel({ model, tool: MATCH_TOOL });
+  };
+};
+
 // Three tries, then the error stands: a judge that cannot answer fails the
 // scoring step rather than counting as a miss.
 //
-// `ANTHROPIC_API_KEY` is the judge's only credential. A missing one is a
-// configuration error, so it is thrown once rather than retried: retrying cannot
-// conjure a key and the message is the same on every attempt.
-export const defaultBlockJudge = (env: NodeJS.ProcessEnv = process.env): BlockJudge => {
+// On the Anthropic path `ANTHROPIC_API_KEY` is the judge's only credential. A
+// missing one is a configuration error, so it is thrown once rather than
+// retried: retrying cannot conjure a key and the message is the same on every
+// attempt. On Bedrock a failed mint or an unmapped model is thrown the same
+// way, before the attempts start.
+export const defaultBlockJudge = (env: NodeJS.ProcessEnv = process.env, deps: BlockJudgeDeps = {}): BlockJudge => {
+  const roleArn = env.DELEGATE_BEDROCK_ROLE_ARN;
+  const bedrock = judgeProvider(env) === "bedrock" && roleArn ? bedrockJudgeModel(env, roleArn, deps) : undefined;
   const apiKey = env.ANTHROPIC_API_KEY;
   return async (reason, findings) => {
-    if (!apiKey) {
-      throw new Error(
-        "the block judge needs ANTHROPIC_API_KEY, and there is no login fallback",
-      );
+    let model: JudgeModel;
+    if (bedrock) {
+      model = await bedrock();
+    } else {
+      if (!apiKey) {
+        throw new Error(
+          "the block judge needs ANTHROPIC_API_KEY, or DELEGATE_BEDROCK_ROLE_ARN and DELEGATE_BEDROCK_PROFILES, and there is no login fallback",
+        );
+      }
+      model = createAnthropicJudgeModel({ apiKey, tool: MATCH_TOOL });
     }
-    const judge = createApiBlockJudge(createAnthropicJudgeModel({ apiKey, tool: MATCH_TOOL }));
+    const judge = createApiBlockJudge(model);
     for (let attempt = 1; ; attempt++) {
       try {
         const j = await judge(reason, findings);

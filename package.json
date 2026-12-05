@@ -16,7 +16,8 @@
     "review:expect": "tsx delegate/review/eval/expect.ts",
     "review:mine": "tsx delegate/review/eval/mine.ts",
     "review:from-pr": "tsx delegate/review/eval/from-pr.ts",
-    "review:arms": "tsx delegate/review/eval/arms.ts"
+    "review:arms": "tsx delegate/review/eval/arms.ts",
+    "review:rejudge": "tsx delegate/review/eval/rejudge.ts"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "4.0.221",

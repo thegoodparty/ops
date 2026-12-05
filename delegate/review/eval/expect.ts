@@ -14,7 +14,7 @@ import { runReplaySuite } from "./suite";
 // A small set of cases with a known right answer, scored on the outcome
 // alone: did it block what must be blocked, and approve what must be approved?
 
-const DEFAULT_MANIFEST = join(__dirname, "expected", "manifest.json");
+export const DEFAULT_MANIFEST = join(__dirname, "expected", "manifest.json");
 
 const ConsistencySchema = z.enum(["consistent", "inconsistent", "unclear"]);
 
@@ -259,7 +259,7 @@ const describeAnswer = (answer: string | undefined, expected: string): string =>
 
 // The findings of a run that blocked: a complete review with at least one
 // finding, whose gate, in a gated repo, did not approve. Undefined otherwise.
-const blockingFindings = (result: Result): Finding[] | undefined => {
+export const blockingFindings = (result: Result): Finding[] | undefined => {
   if (result.error || result.output?.status !== "complete") return undefined;
   if (result.output.findings.length === 0 || result.gating?.verdict === "approve") return undefined;
   return result.output.findings;
@@ -629,7 +629,7 @@ export const renderExpectReport = (
   return lines.join("\n");
 };
 
-const parseFlags = (args: string[]): Record<string, string> => {
+export const parseFlags = (args: string[]): Record<string, string> => {
   const flags: Record<string, string> = {};
   for (let i = 0; i < args.length; i += 2) {
     if (!args[i].startsWith("--") || args[i + 1] === undefined) {
@@ -640,13 +640,18 @@ const parseFlags = (args: string[]): Record<string, string> => {
   return flags;
 };
 
+export const judgeKey = (reason: string, findings: Finding[]): string =>
+  createHash("sha256").update(JSON.stringify([reason, findings])).digest("hex");
+
+export const judgeCachePath = (runFile: string): string => runFile.replace(/\.json$/, ".judge.json");
+
 // A block case's judgment is cached next to its run, keyed by the reason and
 // the findings, so score, gate and arms ask the judge once per run.
 const judgeRun = async (c: ExpectedCase, file: string, r: Result, judge: BlockJudge): Promise<BlockJudgment | undefined> => {
   const findings = blockingFindings(r);
   if (c.expect.verdict !== "block" || !findings) return undefined;
-  const key = createHash("sha256").update(JSON.stringify([c.expect.reason, findings])).digest("hex");
-  const cache = file.replace(/\.json$/, ".judge.json");
+  const key = judgeKey(c.expect.reason, findings);
+  const cache = judgeCachePath(file);
   try {
     const cached = JSON.parse(readFileSync(cache, "utf-8")) as { key?: unknown };
     if (cached.key === key) return BlockJudgmentSchema.parse(cached);
