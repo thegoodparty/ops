@@ -37,15 +37,15 @@ describe("delegate-eval.yml Bedrock and Fireworks wiring", () => {
     for (const arn of Object.values(evalProfiles())) assert.equal(prod.has(arn), false);
   });
 
-  it("mints from the eval Bedrock role in both replays and the access check", () => {
+  it("mints from the eval Bedrock role in both replays, the access check and the re-judge", () => {
     const arns = values("DELEGATE_BEDROCK_ROLE_ARN");
-    assert.equal(arns.length, 3);
+    assert.equal(arns.length, 4);
     for (const arn of arns) assert.equal(arn, DELEGATE_BEDROCK_EVAL_ROLE_ARN);
   });
 
-  it("asks for the session length the eval role allows, in both replay jobs", () => {
+  it("asks for the session length the eval role allows, in both replay jobs and the scoring job", () => {
     const durations = values("role-duration-seconds");
-    assert.equal(durations.length, 2);
+    assert.equal(durations.length, 3);
     for (const d of durations) assert.equal(Number(d), DELEGATE_EVAL_SESSION_SECONDS);
   });
 
