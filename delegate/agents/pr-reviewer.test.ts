@@ -9,6 +9,8 @@ import {
 } from "./pr-reviewer";
 import { prReviewerSubagents } from "./pr-reviewer-subagents";
 import { POSTMORTEM_SELECTOR } from "../review/postmortems";
+import { pricedModels } from "../pricing";
+import { DELEGATE_BEDROCK_PROD_PROFILES } from "../../deploy/components/worker";
 import {
   BundleSchema,
   FindingSchema,
@@ -584,5 +586,17 @@ describe("model keys", () => {
       },
     );
     assert.equal(POSTMORTEM_SELECTOR.model, "bedrock:claude-sonnet-5-5");
+  });
+
+  it("names only keys that have a price row and a prod Bedrock profile", () => {
+    // A bumped id would pass the test above and fail only in production: the
+    // spend cap refuses an unpriced key, and the child cannot resolve a name
+    // the worker's profile map lacks.
+    const keys = new Set([prReviewer.model, POSTMORTEM_SELECTOR.model, ...Object.values(prReviewerSubagents).map((s) => s.model)]);
+    const priced = new Set(pricedModels());
+    for (const key of keys) {
+      assert.ok(key !== undefined && priced.has(key), `no price row for ${key}`);
+      assert.ok(key.replace(/^bedrock:/, "") in DELEGATE_BEDROCK_PROD_PROFILES, `no prod profile for ${key}`);
+    }
   });
 });
