@@ -100,7 +100,7 @@ fi
   echo
   echo "# --- static ---"
   cat <<'EOF'
-AGENT_SWARM_VERSION=2.16.3
+AGENT_SWARM_VERSION=2.17.3
 NODE_ENV=production
 HARNESS_PROVIDER=pi
 # One model, Fireworks US-only. The provider id is `fireworks-us`, not the

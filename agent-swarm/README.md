@@ -3,7 +3,7 @@
 ## What this is
 
 The deployment of [agent-swarm](https://github.com/desplega-ai/agent-swarm)
-v2.16.3 that shows up in Slack as **Delegate** and serves its dashboard at
+v2.17.3 that shows up in Slack as **Delegate** and serves its dashboard at
 https://delegate-swarm.infra.goodparty.org. One EC2 host in the infrastructure
 account runs the whole stack in Docker Compose. This file is how to operate it.
 
@@ -20,9 +20,8 @@ hand-offs") is the contents of `/opt/agent-swarm/` on the host
 association runs `host/install.sh` on the instance whenever any file
 changed. `install.sh` copies the files in place, installs the systemd unit,
 and runs `up.sh`, which renders `.env` from the secret, rebuilds the
-dashboard if the version or login mode changed, builds the worker image if
-the version or `host/worker-patch/` changed (see "Upgrade agent-swarm"),
-runs `docker compose up -d`, with Google login on syncs the dashboard
+dashboard if the version or login mode changed, runs `docker compose up -d`,
+with Google login on syncs the dashboard
 users (below), and last runs `sync-agent-config.sh` (see "Swarm state this
 repo owns"). Compose
 only recreates the containers whose definition changed. `pulumi up` waits
