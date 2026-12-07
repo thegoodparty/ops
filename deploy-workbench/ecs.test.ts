@@ -1872,10 +1872,11 @@ describe("bifrost ecs", () => {
     // `docs/foundry-backup-provider.md` moved the parameter off the standard
     // tier's 4 KiB. Re-measured on 2026-12-01 after the Amazon Ergo swap and
     // again after the `framework.pricing` block that shortens the pricing sync
-    // interval: 4,503 bytes of headroom under the new ceiling, where the
-    // standard tier gave 407. The number is asserted rather than left to a
-    // comment, because the failure mode of getting it wrong is a rejected
-    // `PutParameter` in an apply that has already merged.
+    // interval, then on 2026-12-07 after both providers took a `network_config`:
+    // 4,121 bytes, 4,071 of headroom under the new ceiling, where the standard
+    // tier gave 407 before the Ergo swap. The number is asserted rather than
+    // left to a comment, because the failure mode of getting it wrong is a
+    // rejected `PutParameter` in an apply that has already merged.
     assert.equal(BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES, 4096);
     assert.equal(BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES, 8192);
     const bytes = Buffer.byteLength(BIFROST_CONFIG_SOURCE, "utf8");
@@ -1893,8 +1894,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      4503,
-      "the 4,503-byte headroom in the ecs.ts comment block must be the measured one",
+      4071,
+      "the 4,071-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 
