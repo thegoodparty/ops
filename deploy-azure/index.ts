@@ -83,6 +83,7 @@ const egressIp = workbench.requireOutput(WORKBENCH_EGRESS_OUTPUT) as pulumi.Outp
 
 const foundry = createFoundry({
   resourceGroupName,
+  subscriptionId,
   resourceGroupId,
   location,
   accountName,
@@ -124,12 +125,22 @@ export const foundryAccountId = foundry.account.id;
 /**
  * The account's system-assigned identity, as a directory object id.
  *
- * This is the principal every Foundry role assignment names, and it is the one
- * value the runbook cannot derive from anything else. Exported so a role grant
- * (or a `az role assignment create`) reads the id the account actually has
- * rather than one copied out of a portal blade three days ago.
+ * The principal the role assignment names, and the one value nothing else in
+ * this repository can derive. Exported so an operator running an `az` command
+ * reads the id the account actually has rather than one copied out of a portal
+ * blade three days ago.
  */
 export const foundryIdentityPrincipalId = foundry.identityPrincipalId;
+
+/**
+ * The identity's role assignment, as its Pulumi resource id.
+ *
+ * Exported so a reader can see in `pulumi stack output` that the assignment is
+ * a managed resource of this stack rather than something a runbook did. The
+ * grant itself is not an output: it is at `rg-foundry` scope and is named by
+ * the role assignment's own ARM name.
+ */
+export const foundryIdentityRoleAssignmentName = foundry.identityRoleAssignment.name;
 
 /**
  * The deployments that exist, by name.

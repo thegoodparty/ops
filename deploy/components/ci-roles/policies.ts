@@ -718,18 +718,6 @@ export const githubActionsPulumiPreviewTrust: TrustPolicyDocument = {
 // existing stacks, not to this one.
 const BUCKET = "arn:aws:s3:::goodparty-iac-state";
 
-/**
- * `rg-foundry`'s ARM id, for the one Azure grant below.
- *
- * A literal rather than a value read at runtime, for the reason
- * `utils/accounts.ts` gives for the AWS account ids: a resource group id is
- * immutable for the life of the group, and a lookup here would put an
- * `azure-native` read inside the AWS policy module. The subscription is
- * `WorkBench`, recorded in `docs/foundry-backup-provider.md` §3.2a.
- */
-const FOUNDRY_RESOURCE_GROUP_ID =
-  "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/resourceGroups/rg-foundry";
-
 const pulumiBackendStatements = (project: string): PolicyStatement[] => [
   // ListBucket is deliberately not prefix-conditioned. Pulumi enumerates
   // stacks by listing `.pulumi/stacks/`, so an s3:prefix condition tight
@@ -1118,35 +1106,6 @@ export const githubActionsAzureDeploy: PolicyDocument = {
       // have to work out why the azure role touches another project.
       Action: ["s3:GetObject"],
       Resource: `${BUCKET}/.pulumi/stacks/workbench/*`,
-    },
-    // `docs/foundry-backup-provider.md` §12.4, settled 2026-12-04: the Foundry
-    // account identity's role assignment is the pipeline's, not a human's.
-    //
-    // Why it moved. It was a runbook step, which means a rebuild does not
-    // reproduce it and Azure drift is silent. Declaring it makes the grant a
-    // reviewed diff and lets Pulumi correct it. The cost is real and is stated
-    // in the plan rather than implied: **an identity that can write a role
-    // assignment can assign a wider role than the one intended, and can assign
-    // one to itself.** That is what this grant is, deliberately, and it is the
-    // same residual §7.1 records for the Policy assignments — which stay
-    // deferred and human, because `policyAssignments` is a different action and
-    // a grant for a control that does not exist yet is authority ahead of its
-    // purpose.
-    //
-    // Two actions on one resource group, not the role by name: a `roleAssignment`
-    // resource writes one assignment and deletes it on replacement, and nothing
-    // here needs to read or update one.
-    {
-      Sid: "FoundryIdentityRoleAssignments",
-      Effect: "Allow",
-      Action: [
-        "Microsoft.Authorization/roleAssignments/write",
-        "Microsoft.Authorization/roleAssignments/delete",
-      ],
-      // The resource group, not the subscription. `rg-foundry` is the only scope
-      // this project writes at, and the subscription is shared (§3.2a), so a
-      // subscription-scope grant would reach other people's resources.
-      Resource: FOUNDRY_RESOURCE_GROUP_ID,
     },
   ],
 };

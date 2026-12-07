@@ -129,7 +129,7 @@ describe("githubActionsAzureDeploy", () => {
   //
   // No `sts:AssumeRole` - unlike workbench and infrastructure, this workflow
   // reaches no second account - and no managed policy alongside.
-  it("is the four write statements, the workbench read, and the Azure role grant", () => {
+  it("is the four write statements plus exactly one read-only one", () => {
     assert.deepEqual(
       githubActionsAzureDeploy.Statement.map((s) => s.Sid),
       [
@@ -138,7 +138,6 @@ describe("githubActionsAzureDeploy", () => {
         "PulumiStateMeta",
         "PulumiStatePassphrase",
         "PulumiWorkbenchStateRead",
-        "FoundryIdentityRoleAssignments",
       ],
     );
   });
@@ -147,40 +146,10 @@ describe("githubActionsAzureDeploy", () => {
   // workbench stack file alone. Anything wider would reach state this workflow
   // has no business reading.
   it("reads the workbench stack file and nothing more of it", () => {
-    const read = githubActionsAzureDeploy.Statement.find(
-      (s) => s.Sid === "PulumiWorkbenchStateRead",
-    );
-    assert.ok(read, "the workbench read is gone");
-    assert.deepEqual(read!.Action, ["s3:GetObject"]);
-    assert.equal(read!.Resource, "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/workbench/*");
-  });
-
-  // §12.4, settled 2026-12-04. Two actions on one resource group: a
-  // `roleAssignment` writes one assignment and deletes it on replacement. Not
-  // `Microsoft.Authorization/*`, which would carry policy assignments - those
-  // stay deferred and human (§7.1 item 4) - and not the role by name.
-  it("grants role-assignment write on rg-foundry, and nothing wider", () => {
-    const grant = githubActionsAzureDeploy.Statement.find(
-      (s) => s.Sid === "FoundryIdentityRoleAssignments",
-    );
-    assert.ok(grant, "the Foundry role grant is gone");
-    assert.deepEqual(asList(grant!.Action).sort(), [
-      "Microsoft.Authorization/roleAssignments/delete",
-      "Microsoft.Authorization/roleAssignments/write",
-    ]);
-    // Resource group, never the subscription: `WorkBench` is shared (§3.2a), so
-    // a subscription-scope grant would reach other people's resources.
-    assert.equal(
-      grant!.Resource,
-      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/resourceGroups/rg-foundry",
-    );
-    for (const action of asList(grant!.Action)) {
-      assert.equal(
-        /policyAssignments|\*/.test(action),
-        false,
-        `${action} reaches beyond role assignments`,
-      );
-    }
+    const statements = githubActionsAzureDeploy.Statement;
+    const read = statements[statements.length - 1];
+    assert.deepEqual(read.Action, ["s3:GetObject"]);
+    assert.equal(read.Resource, "arn:aws:s3:::goodparty-iac-state/.pulumi/stacks/workbench/*");
   });
 
   // The write statements stay scoped to `azure`. `workbench` paths would
@@ -211,9 +180,9 @@ describe("githubActionsAzureDeploy", () => {
     }
   });
 
-  it("grants nothing beyond the Pulumi backend and the one Azure grant", () => {
+  it("grants nothing beyond the Pulumi backend", () => {
     const allowed =
-      /^(s3:(ListBucket|GetBucketLocation|GetObject|PutObject|DeleteObject)$|ssm:GetParameter$|Microsoft\.Authorization\/roleAssignments\/(write|delete)$)/;
+      /^(s3:(ListBucket|GetBucketLocation|GetObject|PutObject|DeleteObject)$|ssm:GetParameter$)/;
     for (const s of githubActionsAzureDeploy.Statement) {
       assert.equal(s.Effect, "Allow");
       for (const action of asList(s.Action)) {
@@ -223,9 +192,35 @@ describe("githubActionsAzureDeploy", () => {
     assert.equal(actions().includes("sts:AssumeRole"), false);
   });
 
-  it("names only this bucket, the passphrase, the workbench stack it reads, and rg-foundry", () => {
+  // This role is an **AWS** IAM role policy: `ci-roles.ts` passes it through
+  // `JSON.stringify` into `aws.iam.RolePolicy`. IAM requires every action to be
+  // `service:action` and every resource to be an ARN or `*`, so an Azure
+  // action (a slash-separated ARM operation like
+  // `Microsoft.Authorization/roleAssignments/write`) or an ARM resource id is not
+  // a grant Azure sees and is not valid IAM either - `PutRolePolicy` refuses
+  // the document. Asserted as a shape rather than as a list of strings so the
+  // next person who tries to put an Azure permission here fails the suite
+  // instead of the ci-roles apply.
+  it("holds only IAM-shaped actions and ARN resources", () => {
+    for (const s of githubActionsAzureDeploy.Statement) {
+      for (const action of asList(s.Action)) {
+        assert.match(
+          action,
+          /^[a-z0-9-]+:[A-Za-z0-9*]+$/,
+          `${action} is not service:action, so it is not an IAM action`,
+        );
+      }
+      for (const resource of asList(s.Resource)) {
+        assert.ok(
+          resource === "*" || /^arn:aws[a-z-]*:/.test(resource),
+          `${resource} is not an ARN, so IAM rejects it as a resource`,
+        );
+      }
+    }
+  });
+
+  it("names only this bucket, the passphrase, and the workbench stack it reads", () => {
     assert.deepEqual(resources().sort(), [
-      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/resourceGroups/rg-foundry",
       "arn:aws:s3:::goodparty-iac-state",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/backups/azure/*",
       "arn:aws:s3:::goodparty-iac-state/.pulumi/history/azure/*",

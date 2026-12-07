@@ -104,8 +104,29 @@ export const createDeploymentsConfigKey = "createDeployments";
  * use the Foundry User or Foundry Owner roles instead"). This is the correct one
  * for an account identity and it is the narrowest that does the job.
  */
-export const FOUNDRY_OWNER_ROLE_ID =
-  "/providers/Microsoft.Authorization/roleDefinitions/c883944f-8b7b-4483-af10-35834be79c4a";
+export const FOUNDRY_OWNER_ROLE_GUID = "c883944f-8b7b-4483-af10-35834be79c4a";
+
+/**
+ * The Foundry Owner role definition id, in **subscription scope**.
+ *
+ * The id above identifies a built-in role, which Azure publishes at the
+ * tenant root as `/providers/Microsoft.Authorization/roleDefinitions/<guid>`.
+ * A role assignment created with that form reads back subscription-scoped,
+ * `/subscriptions/<sub>/providers/Microsoft.Authorization/roleDefinitions/<guid>`,
+ * because that is how ARM stores a built-in assignment's `roleDefinitionId`.
+ * Passing the tenant-root form as the input therefore never matches what is
+ * read back, and `roleDefinitionId` is not an updatable property of a role
+ * assignment: Pulumi plans a delete-and-create on every later apply instead of
+ * reporting no changes.
+ *
+ * So the id is built in the same scope the resource is written at, from the
+ * subscription this stack already requires. Pinning the guid separately keeps
+ * the "by id, not by name" decision visible: renaming this back to a role name
+ * is a change to a constant with a Microsoft citation on it, not an edit to a
+ * string nobody looks at twice.
+ */
+export const foundryOwnerRoleId = (subscriptionId: pulumi.Input<string>) =>
+  pulumi.interpolate`/subscriptions/${subscriptionId}/providers/Microsoft.Authorization/roleDefinitions/${FOUNDRY_OWNER_ROLE_GUID}`;
 
 /**
  * TPM allocated to each deployment.
@@ -122,6 +143,15 @@ export const DEPLOYMENT_CAPACITY_TPM_THOUSANDS = 1;
 
 export type FoundryAccountArgs = {
   resourceGroupName: string;
+  /**
+   * The subscription the account and its role assignment live in.
+   *
+   * Needed beside `resourceGroupName` because the role assignment's
+   * `roleDefinitionId` has to be subscription-scoped to match what Azure reads
+   * back (see `foundryOwnerRoleId`), and this stack's config is the only place
+   * that value comes from.
+   */
+  subscriptionId: pulumi.Input<string>;
   /**
    * The resource group's ARM id, which is the scope the identity's role
    * assignment is written at.
@@ -157,6 +187,7 @@ export type FoundryAccountArgs = {
  */
 export const createFoundry = ({
   resourceGroupName,
+  subscriptionId,
   resourceGroupId,
   location,
   accountName,
@@ -221,9 +252,11 @@ export const createFoundry = ({
     // a managed identity on the resource. System-assigned, so its lifetime is
     // the account's and there is no separate credential to rotate.
     //
-    // The principal this produces is where every Foundry role goes, and those
-    // grants stay a human act (§12.4): this project must not be able to widen
-    // its own authority, which is the same argument as `iam:PassRole`.
+    // The principal this produces is where every Foundry role goes. The one
+    // role the pipeline assigns is the account's own Foundry Owner (§5.0), and
+    // anything wider stays a human act: the deploy SP's Azure grant is
+    // conditioned to that one role definition, so this project cannot widen its
+    // own authority. Same argument as `iam:PassRole`.
     identity: { type: "SystemAssigned" },
     properties: {
       // Containers for access management, data isolation and cost inside the
@@ -283,10 +316,11 @@ export const createFoundry = ({
   /**
    * The account's system-assigned identity, when Azure has assigned one.
    *
-   * Exported so the runbook's role grants have a value to name and a test can
-   * assert the identity is declared at all. `undefined` before the first apply,
-   * because Azure assigns the principal; it is an Output, not a literal, so a
-   * caller cannot accidentally hardcode a directory object id.
+   * Exported so a test can assert the identity is declared at all, and so an
+   * operator has an output to compare against the portal's Identity blade.
+   * `undefined` before the first apply, because Azure assigns the principal; it
+   * is an Output, not a literal, so a caller cannot accidentally hardcode a
+   * directory object id.
    */
   const identityPrincipalId = account.identity.apply(
     (identity) => identity?.principalId,
@@ -310,6 +344,12 @@ export const createFoundry = ({
    * **The scope is the resource group**, which is the narrowest scope that
    * covers the account and its projects, and it is the same scope the deploy
    * service principal is limited to. The subscription is shared (§3.2a).
+   *
+   * **The deploy principal needs an Azure grant to write it**, which is a
+   * human bootstrap step, not a CI permission: `Role Based Access Control
+   * Administrator` at `rg-foundry`, ABAC-conditioned to this one role
+   * definition. Without it the apply fails closed with `AuthorizationFailed`.
+   * The command is in `docs/foundry-backup-provider.md` §7.1.
    */
   const identityRoleAssignment = new azure.authorization.RoleAssignment(
     "foundryIdentityOwner",
@@ -326,7 +366,8 @@ export const createFoundry = ({
         return id;
       }),
       principalType: "ServicePrincipal",
-      roleDefinitionId: FOUNDRY_OWNER_ROLE_ID,
+      // Subscription-scoped, not the tenant-root form: see `foundryOwnerRoleId`.
+      roleDefinitionId: foundryOwnerRoleId(subscriptionId),
       // The resource group's id, assembled from the values this stack already
       // has rather than read with a `get`: the group is the human's (§7.1 item
       // 3), so a read would be a second authority this project does not need.
