@@ -2180,6 +2180,15 @@ workflows" — and the consumer lands once it is applied.
    Added 2026-12-04, after step 4 applied, and it is the smallest step in this
    plan with the largest effect on what the account can do.
 
+   **Amended 2026-12-04: this step's original text forbade what the last two
+   paragraphs now do, deliberately.** It said "a human grants the account
+   identity its Foundry role afterwards … The PR does not and must not do
+   this". That is reversed here, and the reversal is the point of the amendment:
+   the assignment is now a declared resource of the stack, and the human act
+   moved to the deploy SP's conditional grant, which is a different grant made
+   once rather than a step per rebuild. §5.0 carries the argument and §12.4
+   records the decision.
+
    Three Pulumi inputs in `deploy-azure/foundry.ts`, all in place:
    `kind: "AIServices"`, `identity: { type: "SystemAssigned" }`, and
    `properties.allowProjectManagement: true`. §5.0 carries the reasoning, the
