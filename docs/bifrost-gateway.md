@@ -1581,18 +1581,31 @@ OSS over Enterprise clustering.
   the Bifrost list, or a new admin who cannot get in. The list is the control,
   and its owner is named above.
 - **Replayed reasoning on Amazon Ergo.** `global.amazon.ergo-1.0` returns a bare
-  `400 The provided request is not valid` when a client replays a reasoning
-  block the upstream will not accept, which is what a client's own compaction
-  produces: compaction rewrites history and orphans the encrypted block that was
-  bound to the old prefix. Bifrost has a fail-soft path for exactly this
-  ("retrying once without it"), and it cannot fire for Ergo. The path is gated
-  on the 400 naming a reasoning token — `encrypted`, `reasoning`, `thinking` or
-  `thought` (`core/encryptedreasoning.go`, `shouldStripReasoningAfterClientError`)
-  — and Ergo's verdict sentence names none of them. Claude models get the retry
-  because Bedrock words their refusal as `Invalid signature in thinking block`.
-  Until this is fixed upstream, an Ergo session that compacts will hit the 400,
-  and the choice on our side is to drop Ergo from the served set or to take it
-  once upstream matches on status alone.
+  `400 The provided request is not valid` when a client replays an encrypted
+  reasoning block, which is what any multi-turn Ergo session accumulates: the
+  model mints a `reasoning.encrypted` detail on every reasoning turn and the
+  client sends it straight back. The same history answers **200** on
+  `/anthropic/v1/messages` and **400** on `/v1/chat/completions`, so this is a
+  translation bug in the chat path, not a property of the model. On the chat
+  path `converseReasoningShape` falls back to `BedrockReasoningShapeText`
+  because ergo is not an Anthropic model, and the text branch drops a detail
+  that carries no signature (`converseRequiresSignedReasoning` is likewise false
+  for ergo). The encrypted block is discarded rather than replayed as
+  `redactedContent`, and Bedrock rejects the turn. Claude models are spared by
+  the name check that Ergo misses.
+
+  Bifrost's fail-soft path ("retrying once without it") does not cover it
+  either, for a second and independent reason: it is gated on the 400 naming a
+  reasoning token — `encrypted`, `reasoning`, `thinking` or `thought`
+  (`core/encryptedreasoning.go`, `shouldStripReasoningAfterClientError`) — and
+  Ergo's verdict sentence names none of them. Verified against the failing
+  history: stripping `reasoning_details` by hand returns 200.
+
+  The fix belongs upstream and is small (give Ergo the redacted reasoning shape
+  and signed-reasoning requirement, or publish it in the datasheet caps). Until
+  it lands, an Ergo session that carries a reasoning block fails on the chat
+  endpoint, and the choice on our side is to serve Ergo over the Anthropic
+  shape or to drop it from the served set.
 - **The mint path holds an admin-level credential.** The per-user key Lambda
   and the janitor
   ([`bifrost-virtual-keys.md`](./bifrost-virtual-keys.md)) both read the setup
