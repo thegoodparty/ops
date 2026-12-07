@@ -10,7 +10,7 @@ import {
   foundryServedClasses,
   bedrockServedClasses,
 } from "../utils/foundry-models";
-import { DEPLOYMENT_CAPACITY_TPM_THOUSANDS } from "./foundry";
+import { DEPLOYMENT_CAPACITY_TPM_THOUSANDS, foundryOwnerRoleId } from "./foundry";
 
 /**
  * Step 4 of `docs/foundry-backup-provider.md`: the Foundry account and its
@@ -204,11 +204,85 @@ describe("the account is created with the properties that make it safe", () => {
     assert.match(FOUNDRY_CODE, /allowProjectManagement:\s*true/);
   });
 
-  // Exported, because the runbook's role grants name this principal and it is
+  // Exported, because the role assignment names this principal and it is
   // the one value nothing else can derive.
   it("exports the identity principal for the role grants", () => {
     assert.match(FOUNDRY_CODE, /principalId/);
     assert.match(INDEX_CODE, /foundryIdentityPrincipalId/);
+  });
+
+  // §12.4, settled 2026-12-04: the identity's role assignment is the pipeline's.
+  // A runbook step is one a rebuild does not reproduce and Azure drift does not
+  // correct, and the identity that manages Foundry projects is the account's
+  // own - so the assignment is a property of the account, not a deploy-time
+  // decision.
+  it("declares the identity's role assignment rather than documenting it", () => {
+    assert.match(FOUNDRY_CODE, /new azure\.authorization\.RoleAssignment/);
+    assert.match(FOUNDRY_CODE, /roleDefinitionId:\s*foundryOwnerRoleId\(subscriptionId\)/);
+    assert.match(FOUNDRY_CODE, /principalType:\s*"ServicePrincipal"/);
+    // Scoped to the resource group the account lives in, never the subscription:
+    // `WorkBench` is shared (§3.2a).
+    assert.match(FOUNDRY_CODE, /scope:\s*resourceGroupId/);
+    assert.equal(
+      /scope:\s*pulumi\.interpolate`\/subscriptions\/\$\{subscriptionId\}`/.test(FOUNDRY_CODE),
+      false,
+      "the assignment must not be subscription-scoped",
+    );
+  });
+
+  // The role id, not the name. Microsoft's Foundry RBAC page says so explicitly:
+  // the roles were recently renamed (Foundry Owner was Azure AI Owner) and "use
+  // the role definition ID (GUID) instead of the role name in your code". The
+  // earlier draft named `Azure AI Developer`, which the same page says is an
+  // Azure Machine Learning role.
+  it("names Foundry Owner by role definition id, not by name", () => {
+    assert.match(FOUNDRY_CODE, /FOUNDRY_OWNER_ROLE_GUID = "c883944f-8b7b-4483-af10-35834be79c4a"/);
+    assert.equal(/Azure AI Developer/.test(FOUNDRY_CODE), false);
+    assert.equal(/roleDefinitionName/.test(FOUNDRY_CODE), false);
+  });
+
+  // The id Azure reads back for a built-in role assignment is
+  // subscription-scoped, so the tenant-root form never matches and Pulumi
+  // plans a delete-and-create on every later apply. Pinned as source text here
+  // because the build is an `interpolate`, and as a resolved value below.
+  it("builds the role definition id in subscription scope", () => {
+    assert.match(
+      FOUNDRY_CODE,
+      /foundryOwnerRoleId = \(subscriptionId: pulumi\.Input<string>\) =>\s*pulumi\.interpolate`\/subscriptions\/\$\{subscriptionId\}\/providers\/Microsoft\.Authorization\/roleDefinitions\/\$\{FOUNDRY_OWNER_ROLE_GUID\}`/,
+    );
+    // The tenant-root literal must not survive anywhere as the value handed to
+    // the resource.
+    assert.equal(
+      /"\/providers\/Microsoft\.Authorization\/roleDefinitions\//.test(FOUNDRY_CODE),
+      false,
+      "the tenant-root role definition id is the form Azure does not read back",
+    );
+  });
+
+  it("resolves the role definition id against the subscription", async () => {
+    // Resolved rather than asserted as source, because the scope is what breaks
+    // the read-back and a source match would pass for any interpolated form.
+    const resolved = await new Promise<string>((resolve) => {
+      foundryOwnerRoleId("5a6b3a19-c607-4789-86ea-3c07d751956d").apply(resolve);
+    });
+    assert.equal(
+      resolved,
+      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/providers/Microsoft.Authorization/roleDefinitions/c883944f-8b7b-4483-af10-35834be79c4a",
+    );
+  });
+
+  // The subscription reaches the role id the same way it reaches everything
+  // else: from stack config, threaded through `index.ts`. A copy in this file
+  // would be a second authority.
+  it("takes the subscription from the stack rather than a literal", () => {
+    assert.match(FOUNDRY_CODE, /subscriptionId: pulumi\.Input<string>/);
+    assert.match(INDEX_CODE, /subscriptionId,\n\s+resourceGroupId,/);
+    assert.equal(
+      /5a6b3a19-c607-4789-86ea-3c07d751956d/.test(FOUNDRY_CODE),
+      false,
+      "the subscription id belongs in config, not in the program",
+    );
+    assert.equal(/5a6b3a19-c607-4789-86ea-3c07d751956d/.test(INDEX_CODE), false);
   });
 
   // Standard, not Free. An F0 account holds no deployable quota and cannot be

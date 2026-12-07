@@ -192,6 +192,33 @@ describe("githubActionsAzureDeploy", () => {
     assert.equal(actions().includes("sts:AssumeRole"), false);
   });
 
+  // This role is an **AWS** IAM role policy: `ci-roles.ts` passes it through
+  // `JSON.stringify` into `aws.iam.RolePolicy`. IAM requires every action to be
+  // `service:action` and every resource to be an ARN or `*`, so an Azure
+  // action (a slash-separated ARM operation like
+  // `Microsoft.Authorization/roleAssignments/write`) or an ARM resource id is not
+  // a grant Azure sees and is not valid IAM either - `PutRolePolicy` refuses
+  // the document. Asserted as a shape rather than as a list of strings so the
+  // next person who tries to put an Azure permission here fails the suite
+  // instead of the ci-roles apply.
+  it("holds only IAM-shaped actions and ARN resources", () => {
+    for (const s of githubActionsAzureDeploy.Statement) {
+      for (const action of asList(s.Action)) {
+        assert.match(
+          action,
+          /^[a-z0-9-]+:[A-Za-z0-9*]+$/,
+          `${action} is not service:action, so it is not an IAM action`,
+        );
+      }
+      for (const resource of asList(s.Resource)) {
+        assert.ok(
+          resource === "*" || /^arn:aws[a-z-]*:/.test(resource),
+          `${resource} is not an ARN, so IAM rejects it as a resource`,
+        );
+      }
+    }
+  });
+
   it("names only this bucket, the passphrase, and the workbench stack it reads", () => {
     assert.deepEqual(resources().sort(), [
       "arn:aws:s3:::goodparty-iac-state",
