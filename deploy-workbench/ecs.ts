@@ -742,7 +742,7 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * commit; the file has since grown to 3,689, so the real figures are higher and
  * the conclusion is unchanged. Only a single deployment fit, at 4,061 with 35
  * bytes to spare, and §5.4 says a one-model fallback is not a fallback. The
- * file is 3,689 bytes today, so there are **4,503 bytes** of headroom under the
+ * file is 4,121 bytes today, so there are **4,071 bytes** of headroom under the
  * new ceiling rather than the 407 the standard tier left. The tier changes none
  * of the name, the type or the value, and no boot-only leaf moves with it, so
  * the change does not replace the task definition.
@@ -752,9 +752,10 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * ceiling, until the three Fireworks alias descriptions moved into
  * `docs/bifrost-fireworks-model-metadata.md` on 2026-11-10; the swap of
  * `global.zai.glm-5.3` for the slightly longer `global.amazon.ergo-1.0` took
- * four of the remaining bytes on 2026-12-01, and the `framework.pricing` block
- * that shortens the pricing sync interval to an hour took 81 more. Every
- * addition is still counted. `BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES`
+ * four of the remaining bytes on 2026-12-01, the `framework.pricing` block
+ * that shortens the pricing sync interval to an hour took 81 more, and the
+ * `network_config` timeouts both providers now carry took 432 on 2026-12-07.
+ * Every addition is still counted. `BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES`
  * below pins the ceiling and `ecs.test.ts` fails the suite before the file
  * crosses it. Past 8 KiB the answer is not another tier but a different store
  * (option B in §8.2 of the plan), because `PutParameter` rejects an over-limit
@@ -794,7 +795,7 @@ export const BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES = 4096;
  * The Advanced tier's content limit for `/bifrost/config`, in bytes.
  *
  * Named rather than written into a comment because `bifrost/config.json` is
- * 3,689 bytes today, which leaves 4,503 bytes of headroom: the margin is
+ * 4,121 bytes today, which leaves 4,071 bytes of headroom: the margin is
  * measured, so the suite fails when it is crossed rather than a reviewer. An
  * over-limit value is rejected by `PutParameter` rather than truncated, so the
  * apply fails loudly, but only after a merge. 8 KiB is the tier's own fixed

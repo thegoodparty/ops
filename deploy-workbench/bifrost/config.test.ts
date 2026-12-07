@@ -70,7 +70,14 @@ type ProviderKey = {
 
 type ProviderConfig = {
   keys: ProviderKey[];
-  network_config?: { base_url?: string };
+  network_config?: {
+    base_url?: string;
+    default_request_timeout_in_seconds?: number;
+    stream_idle_timeout_in_seconds?: number;
+    max_retries?: number;
+    retry_backoff_initial?: number;
+    retry_backoff_max?: number;
+  };
   prompt_cache?: {
     auto_inject?: boolean;
     ttl?: string;
@@ -527,6 +534,57 @@ describe("bifrost config.json", () => {
       assert.ok(
         configured.network_config?.base_url === undefined,
         `${name} carries a base_url override; only the Fireworks endpoint is a reviewed decision`,
+      );
+    }
+  });
+
+  it("waits longer than a thinking model takes to answer, and retries a transient failure", () => {
+    const config = loadConfig();
+
+    // The provider default is 120s of silence on a stream, and on 2026-12-07 that
+    // default was what returned 475 `500`s in a week: every one of them sat at
+    // 120.6s on an Anthropic-shaped request that had simply not started talking
+    // yet, logged against `stream idle timeout: no data received within
+    // configured window`. A reasoning model at high effort routinely thinks for
+    // longer than two minutes. The ALB already waits an hour for the first byte
+    // (`ALB_IDLE_TIMEOUT_SECONDS`), so the gateway's own budget was the binding
+    // constraint and the one thing sized wrong.
+    //
+    // This is a timeout, not a fix for a slow model: 300s is chosen to clear the
+    // observed distribution (the failures clustered at exactly 120s) without
+    // letting a genuinely dead stream hold an ECS task slot for the full ALB
+    // budget. `default_request_timeout_in_seconds` is the non-streaming bound and
+    // the wait for response headers, so it is the more generous of the two.
+    //
+    // `max_retries` was absent outright, which made every transient upstream
+    // fault a user-visible error even when the same request would have succeeded
+    // a second later. Two attempts with a bounded backoff is the smallest change
+    // that stops a blip from costing a turn.
+    for (const name of ["bedrock", "fireworks"]) {
+      const network = provider(config, name).network_config;
+      assert.ok(network, `${name} carries no network_config, so it takes the 120s stream default`);
+
+      assert.ok(
+        (network.stream_idle_timeout_in_seconds ?? 120) >= 300,
+        `${name} allows ${network.stream_idle_timeout_in_seconds ?? 120}s of stream silence; a reasoning model can exceed that before its first token`,
+      );
+      // The upstream schema caps this at 3600, so the header wait can never be
+      // longer than the ALB's own idle timeout and must not be shorter than the
+      // stream budget it fronts.
+      assert.ok(
+        (network.default_request_timeout_in_seconds ?? 0) >= network.stream_idle_timeout_in_seconds!,
+        `${name} waits less for response headers than for stream silence, which inverts the order the two cover`,
+      );
+      assert.ok(
+        (network.default_request_timeout_in_seconds ?? 0) <= 3600,
+        `${name} asks for a header wait past the ALB's idle timeout, so the load balancer would answer first`,
+      );
+      // Zero is a valid value and it means no retry, which is the state this test
+      // exists to prevent.
+      assert.ok((network.max_retries ?? 0) >= 1, `${name} does not retry a transient upstream failure`);
+      assert.ok(
+        network.retry_backoff_initial! >= 100 && network.retry_backoff_max! > network.retry_backoff_initial!,
+        `${name} has an unbounded or inverted retry backoff`,
       );
     }
   });

@@ -57,7 +57,12 @@
   "providers": {
     "fireworks": {
       "network_config": {
-        "base_url": "https://us.api.fireworks.ai/inference"
+        "base_url": "https://us.api.fireworks.ai/inference",
+        "default_request_timeout_in_seconds": 900,
+        "stream_idle_timeout_in_seconds": 300,
+        "max_retries": 2,
+        "retry_backoff_initial": 1000,
+        "retry_backoff_max": 15000
       },
       "keys": [
         {
@@ -87,6 +92,13 @@
       ]
     },
     "bedrock": {
+      "network_config": {
+        "default_request_timeout_in_seconds": 900,
+        "stream_idle_timeout_in_seconds": 300,
+        "max_retries": 2,
+        "retry_backoff_initial": 1000,
+        "retry_backoff_max": 15000
+      },
       "keys": [
         {
           "name": "bedrock-task-role",

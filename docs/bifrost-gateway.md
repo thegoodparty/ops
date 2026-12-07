@@ -801,6 +801,23 @@ are referenced by name, never written down here or in git.
   between Fireworks and Bedrock is a configuration choice; it is the main
   reliability argument for the gateway, and it should be turned on
   deliberately with a model mapping rather than left to a default.
+- **Both providers set `network_config`, and the stream timeout is the one that
+  matters.** The provider default closes a stream after 120s of silence. A
+  reasoning model at high effort routinely thinks for longer than that before
+  its first token, so the default was returning `500`s on requests that had
+  simply not started talking yet: 475 of them in the week to 2026-12-07, every
+  one at 120.6s on an Anthropic-shaped request, logged against `stream idle
+  timeout: no data received within configured window`. The load balancer was
+  already waiting an hour (`ALB_IDLE_TIMEOUT_SECONDS`), so the gateway's own
+  budget was the binding constraint and the only thing sized wrong. Both
+  providers now wait 300s per stream chunk and 900s for response headers, with
+  `max_retries: 2`, which was absent outright and made every transient upstream
+  fault a user-visible error. `config.test.ts` asserts both, so neither can be
+  dropped back to the default by a later edit.
+
+  This is a timeout, not a fix for a slow model. It does not cover the separate
+  case of a client replaying reasoning content the upstream will not accept;
+  see "Replayed reasoning on Amazon Ergo" under Risks.
 
 ### Inference residency
 
@@ -1563,6 +1580,32 @@ OSS over Enterprise clustering.
   most likely incident is an admin who was removed from `Admins` but not from
   the Bifrost list, or a new admin who cannot get in. The list is the control,
   and its owner is named above.
+- **Replayed reasoning on Amazon Ergo.** `global.amazon.ergo-1.0` returns a bare
+  `400 The provided request is not valid` when a client replays an encrypted
+  reasoning block, which is what any multi-turn Ergo session accumulates: the
+  model mints a `reasoning.encrypted` detail on every reasoning turn and the
+  client sends it straight back. The same history answers **200** on
+  `/anthropic/v1/messages` and **400** on `/v1/chat/completions`, so this is a
+  translation bug in the chat path, not a property of the model. On the chat
+  path `converseReasoningShape` falls back to `BedrockReasoningShapeText`
+  because ergo is not an Anthropic model, and the text branch drops a detail
+  that carries no signature (`converseRequiresSignedReasoning` is likewise false
+  for ergo). The encrypted block is discarded rather than replayed as
+  `redactedContent`, and Bedrock rejects the turn. Claude models are spared by
+  the name check that Ergo misses.
+
+  Bifrost's fail-soft path ("retrying once without it") does not cover it
+  either, for a second and independent reason: it is gated on the 400 naming a
+  reasoning token — `encrypted`, `reasoning`, `thinking` or `thought`
+  (`core/encryptedreasoning.go`, `shouldStripReasoningAfterClientError`) — and
+  Ergo's verdict sentence names none of them. Verified against the failing
+  history: stripping `reasoning_details` by hand returns 200.
+
+  The fix belongs upstream and is small (give Ergo the redacted reasoning shape
+  and signed-reasoning requirement, or publish it in the datasheet caps). Until
+  it lands, an Ergo session that carries a reasoning block fails on the chat
+  endpoint, and the choice on our side is to serve Ergo over the Anthropic
+  shape or to drop it from the served set.
 - **The mint path holds an admin-level credential.** The per-user key Lambda
   and the janitor
   ([`bifrost-virtual-keys.md`](./bifrost-virtual-keys.md)) both read the setup
