@@ -26,8 +26,9 @@ env:
   # name an agent config uses. The prod map is DELEGATE_BEDROCK_PROD_PROFILES
   # in deploy/components/worker.ts; both come from the 2026-12-02 apply of
   # deploy-infrastructure/delegate-bedrock.ts. Not a secret, and inert without
-  # a token: only the replay steps below set DELEGATE_BEDROCK_ROLE_ARN, which
-  # is what makes reviewPass mint one. delegate/review/eval/workflow-bedrock.test.ts
+  # a token: only the replay steps and the re-judge step below set
+  # DELEGATE_BEDROCK_ROLE_ARN, which is what makes reviewPass (and the judge)
+  # mint one. delegate/review/eval/workflow-bedrock.test.ts
   # pins it.
   DELEGATE_BEDROCK_PROFILES: '{"claude-opus-5-5":"arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/0r70drfm0b03","claude-sonnet-5-5":"arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/rpqojuzfmvfb"}'
 
@@ -382,13 +383,15 @@ jobs:
           path: ./eval-expected/
 
   # Scores and gates with main's code, so a PR cannot change the cases or the
-  # scoring it is graded on. No AWS credentials: it reads main's results and the
-  # PR's from artifacts. One pass, one verdict: every expected-result case is a
+  # scoring it is graded on. It reads main's results and the PR's from
+  # artifacts. The gate judges on Anthropic; the eval role is here only for the
+  # report-only re-judge on Bedrock, which runs after it. One pass, one verdict: every expected-result case is a
   # hard assertion, so a single wrong, errored or missing candidate run fails
   # the gate. Main's own failures are reported as context, never as a waiver.
   expected-score:
     permissions:
       contents: read
+      id-token: write
       issues: write
       pull-requests: write
     needs: [prepare, expected-main, expected-pr]
@@ -444,6 +447,46 @@ jobs:
             --baseline-variant main-${{ needs.prepare.outputs.main_sha7 }} \
             --base ./eval-expected-main \
             --out ./eval-expected > /dev/null
+
+      # Only the report-only re-judge below needs these, so a failure here
+      # must not stop the gate's comment from posting.
+      - name: Configure AWS credentials
+        id: aws
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
+          aws-region: us-west-2
+          # The same session length as the replay jobs
+          # (DELEGATE_EVAL_SESSION_SECONDS). The judge mints its own Bedrock
+          # token from this session and mints again after 45 minutes.
+          role-duration-seconds: 7200
+
+      # Report only, until Stage B reads it (ENG-11814). Re-judges main's
+      # stored block runs on Bedrock, reusing the Anthropic verdicts the gate
+      # step above just cached next to them, so the reviewer's output is held
+      # fixed and only the judge's route changes. Holdout cases appear only as a
+      # count. Exits non-zero when more than one case flips, which keeps the
+      # Anthropic judge for Stage B; it never fails the job. The gate step does
+      # not set DELEGATE_BEDROCK_ROLE_ARN, so it stays on Anthropic. Its own
+      # timeout keeps a slow Bedrock endpoint from using up the job's 30
+      # minutes before the comment step runs.
+      - name: Re-judge main's block verdicts on Bedrock
+        if: steps.aws.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DELEGATE_BEDROCK_ROLE_ARN: arn:aws:iam::394495727159:role/delegate-bedrock-eval
+        run: |
+          mkdir -p ./eval-expected
+          status=0
+          npm run -s review:rejudge -- \
+            --runs 3 \
+            --base ./eval-expected-main \
+            --out ./eval-expected/rejudge.md || status=$?
+          if [ -f ./eval-expected/rejudge.md ]; then cat ./eval-expected/rejudge.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
 
       - name: Post or update PR comment
         env:
