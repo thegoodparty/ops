@@ -1359,7 +1359,7 @@ substitutes for the other:
 because the pipeline owning it is the merged decision (§12.4); the flag decides
 only which apply creates it, and `deploy-azure/foundry.test.ts` pins both the
 gate and the warning so neither can be removed quietly. What the flag does
-*not* do is leave the account able to manage its projects: until step 3, the
+*not* do is leave the account able to manage its projects: until act 3, the
 Foundry identity holds no `Foundry Owner` at `rg-foundry`, and anything that
 needs it fails — which is the honest state, stated here rather than hidden.
 
