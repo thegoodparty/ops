@@ -55,6 +55,15 @@ describe("delegate-eval.yml Bedrock and Fireworks wiring", () => {
     for (const k of keys) assert.equal(k, "${{ secrets.FIREWORKS_API_KEY }}");
   });
 
+  it("gives the scoring job no Anthropic key, so its block judge cannot leave Bedrock", () => {
+    const start = workflow.indexOf("\n  expected-score:");
+    assert.notEqual(start, -1);
+    const next = workflow.slice(start + 1).search(/\n  [a-z][a-z-]*:\n/);
+    const job = next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
+    assert.match(job, /DELEGATE_BEDROCK_ROLE_ARN: /);
+    assert.doesNotMatch(job, /^\s+ANTHROPIC_API_KEY:/m);
+  });
+
   it("stores no Bedrock token: each review mints its own", () => {
     assert.equal(workflow.includes("AWS_BEARER_TOKEN_BEDROCK"), false);
   });
