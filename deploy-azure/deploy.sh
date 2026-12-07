@@ -79,6 +79,18 @@ export PULUMI_CONFIG_PASSPHRASE
     pulumi config set azure-native:createDeployments false
   fi
 
+  # Whether the account identity's Foundry Owner role assignment is created.
+  # Off until §7.1's bootstrap grant exists: `Role Based Access Control
+  # Administrator` at rg-foundry is a human act in Azure, and until it is made
+  # the apply fails closed with `AuthorizationFailed`. Kept as its own switch so
+  # an unrelated push to this project does not re-plan a write the deploy SP
+  # cannot perform; flipping it is the deliberate act that follows the grant.
+  if [ "$AZURE_CREATE_ROLE_ASSIGNMENT" = "1" ]; then
+    pulumi config set azure-native:createRoleAssignment true
+  else
+    pulumi config set azure-native:createRoleAssignment false
+  fi
+
   # Configuration, not a resource: both are recorded on the account step 4
   # creates, and a wrong one is a recreate rather than a rename.
   pulumi config set azure-native:location "${AZURE_LOCATION:-westus3}"

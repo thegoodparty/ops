@@ -88,6 +88,37 @@ export const WORKBENCH_EGRESS_OUTPUT = "natEgressIp";
 export const createDeploymentsConfigKey = "createDeployments";
 
 /**
+ * Whether the account identity's Foundry Owner role assignment is created.
+ *
+ * `azure-native:createRoleAssignment`, **false** until §7.1's bootstrap grant
+ * exists. `Role Based Access Control Administrator` at `rg-foundry` is a human
+ * act in Azure: no Pulumi resource in this repository can create it, and no AWS
+ * role can reach it (§5.0). **It has not been made.** The first `main` apply
+ * after the assignment landed (run 47875998173, 2026-12-07, commit 55da4c7)
+ * failed with `AuthorizationFailed` on `roleAssignments/write` at `rg-foundry`
+ * for the deploy service principal's object id, which is exactly what §7.1 said
+ * a skipped bootstrap would do.
+ *
+ * **The assignment stays declared.** Deleting it to get a green run would
+ * reverse the merged decision that the pipeline owns it (§12.4), so the flag
+ * decides only whether *this apply* creates it. The precedent is
+ * `createDeploymentsConfigKey`: a resource whose creation depends on a human act
+ * outside this repository does not belong in the default apply of a workflow
+ * that runs on every push to `main`, because a red run for a reason no code
+ * change can fix is a red run people learn to ignore.
+ *
+ * The gate is deliberately **not** silent: `createFoundry` logs a warning on
+ * every apply it skips, naming this flag and §7.1, so a green run says what it
+ * did not do.
+ *
+ * **Turning it on creates one resource and deletes nothing. Turning it off
+ * again deletes the assignment**, which would leave the account unable to manage
+ * its own projects. Flip it once, in the same change that records the grant, and
+ * leave it on.
+ */
+export const createRoleAssignmentConfigKey = "createRoleAssignment";
+
+/**
  * **Foundry Owner**, by role definition id rather than by name.
  *
  * Microsoft's Foundry RBAC page says so explicitly: these roles were recently
@@ -176,6 +207,14 @@ export type FoundryAccountArgs = {
    * `main` red on every merge for a reason no code change could fix (§3.2b).
    */
   createDeployments: boolean;
+  /**
+   * Whether to create the identity's Foundry Owner role assignment.
+   *
+   * `false` leaves the assignment out of the apply, which is the honest state
+   * until the deploy service principal holds the Azure grant that lets it write
+   * one (§7.1). See `createRoleAssignmentConfigKey`.
+   */
+  createRoleAssignment: boolean;
   tags?: Record<string, string>;
 };
 
@@ -193,6 +232,7 @@ export const createFoundry = ({
   accountName,
   allowedIp,
   createDeployments,
+  createRoleAssignment,
   tags,
 }: FoundryAccountArgs) => {
   if (allowedIp === undefined) {
@@ -356,30 +396,49 @@ export const createFoundry = ({
    * Administrator` at `rg-foundry`, ABAC-conditioned to this one role
    * definition. Without it the apply fails closed with `AuthorizationFailed`.
    * The command is in `docs/foundry-backup-provider.md` §7.1.
+   *
+   * **That grant does not exist yet, so creation is gated** on
+   * `createRoleAssignmentConfigKey`, which the workflow pins to `0` until §7.1's
+   * bootstrap is run. The resource is still declared: see that constant for why
+   * the gate is the honest answer rather than deleting it, and what happened on
+   * 2026-12-07 when it was not gated.
    */
-  const identityRoleAssignment = new azure.authorization.RoleAssignment(
-    "foundryIdentityOwner",
-    {
-      principalId: identityPrincipalId.apply((id) => {
-        if (!id) {
-          throw new Error(
-            "The Foundry account has no system-assigned identity to grant a " +
-              "role to. §5.0 makes the identity part of the resource type " +
-              "upgrade; an account without one is an account that cannot hold " +
-              "a project.",
-          );
-        }
-        return id;
-      }),
-      principalType: "ServicePrincipal",
-      // Subscription-scoped, not the tenant-root form: see `foundryOwnerRoleId`.
-      roleDefinitionId: foundryOwnerRoleId(subscriptionId),
-      // The resource group's id, assembled from the values this stack already
-      // has rather than read with a `get`: the group is the human's (§7.1 item
-      // 3), so a read would be a second authority this project does not need.
-      scope: resourceGroupId,
-    },
-  );
+  const identityRoleAssignment = createRoleAssignment
+    ? new azure.authorization.RoleAssignment("foundryIdentityOwner", {
+        principalId: identityPrincipalId.apply((id) => {
+          if (!id) {
+            throw new Error(
+              "The Foundry account has no system-assigned identity to grant a " +
+                "role to. §5.0 makes the identity part of the resource type " +
+                "upgrade; an account without one is an account that cannot hold " +
+                "a project.",
+            );
+          }
+          return id;
+        }),
+        principalType: "ServicePrincipal",
+        // Subscription-scoped, not the tenant-root form: see `foundryOwnerRoleId`.
+        roleDefinitionId: foundryOwnerRoleId(subscriptionId),
+        // The resource group's id, assembled from the values this stack already
+        // has rather than read with a `get`: the group is the human's (§7.1 item
+        // 3), so a read would be a second authority this project does not need.
+        scope: resourceGroupId,
+      })
+    : undefined;
+
+  if (!createRoleAssignment) {
+    // A warning rather than silence: the apply is green when the assignment is
+    // skipped, so the run itself has to say what it did not create and what
+    // would make it create it.
+    void pulumi.log.warn(
+      "The Foundry account identity's Foundry Owner role assignment was not " +
+        `created: azure-native:${createRoleAssignmentConfigKey} is false. ` +
+        "It needs the deploy service principal's 'Role Based Access Control " +
+        "Administrator' grant at rg-foundry, which only a human with Owner on " +
+        "the subscription can make: see docs/foundry-backup-provider.md §7.1. " +
+        "Then set the flag to true.",
+    );
+  }
 
   return {
     account,

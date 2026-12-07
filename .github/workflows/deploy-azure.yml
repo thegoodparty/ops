@@ -154,4 +154,12 @@ jobs:
           # automatically. Turning it on is a deliberate commit once the tier
           # moves, not a repository setting somebody can flip.
           AZURE_CREATE_DEPLOYMENTS: "0"
+          # Whether the account identity's Foundry Owner role assignment is created.
+          # `0` until §7.1's human bootstrap grant exists — `Role Based Access
+          # Control Administrator` at rg-foundry for this service principal. The
+          # apply that ran with this at `1` failed with `AuthorizationFailed`
+          # (run 47875998173, 2026-12-07). A commit sets this to `1` immediately
+          # after the grant, which is a deliberate act rather than a repository
+          # setting somebody can flip.
+          AZURE_CREATE_ROLE_ASSIGNMENT: "0"
         run: ./deploy.sh

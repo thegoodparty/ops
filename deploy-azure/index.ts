@@ -42,6 +42,7 @@ const tenantId = config.get("tenantId");
 import {
   createDeploymentsConfigKey,
   createFoundry,
+  createRoleAssignmentConfigKey,
   WORKBENCH_EGRESS_OUTPUT,
   WORKBENCH_STACK,
 } from "./foundry";
@@ -95,6 +96,11 @@ const foundry = createFoundry({
   // applies automatically, so the default has to be the one that cannot turn
   // `main` red.
   createDeployments: config.getBoolean(createDeploymentsConfigKey) ?? false,
+  // Off until a human has made the deploy service principal's Azure grant
+  // (§7.1). `deploy-azure.yml` pins it to `0`, so a push to this project no
+  // longer plans a role assignment the deploy SP cannot write — that plan is
+  // what failed run 47875998173 on 2026-12-07.
+  createRoleAssignment: config.getBoolean(createRoleAssignmentConfigKey) ?? false,
   tags: {
     Project: "foundry-backup",
     ManagedBy: "pulumi",
@@ -139,8 +145,14 @@ export const foundryIdentityPrincipalId = foundry.identityPrincipalId;
  * a managed resource of this stack rather than something a runbook did. The
  * grant itself is not an output: it is at `rg-foundry` scope and is named by
  * the role assignment's own ARM name.
+ *
+ * Empty when `azure-native:createRoleAssignment` is false, which is the state
+ * until §7.1's bootstrap grant exists. An empty output is the honest answer to
+ * "does the stack own this assignment": it does not, yet.
  */
-export const foundryIdentityRoleAssignmentName = foundry.identityRoleAssignment.name;
+export const foundryIdentityRoleAssignmentName = foundry.identityRoleAssignment
+  ? foundry.identityRoleAssignment.name
+  : pulumi.output("");
 
 /**
  * The deployments that exist, by name.

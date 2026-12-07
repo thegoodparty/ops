@@ -216,6 +216,13 @@ describe("the account is created with the properties that make it safe", () => {
   // correct, and the identity that manages Foundry projects is the account's
   // own - so the assignment is a property of the account, not a deploy-time
   // decision.
+  //
+  // It is declared and gated, not deleted, after 2026-12-07. `main` applied it
+  // unconditionally and failed with `AuthorizationFailed`: §7.1's bootstrap
+  // grant had not been made, and it is a human act in Azure that no code change
+  // can substitute. Deleting the resource would reverse the decision above, so
+  // the gate is the answer - and it has to stay visible, which is what the
+  // warning assertion pins.
   it("declares the identity's role assignment rather than documenting it", () => {
     assert.match(FOUNDRY_CODE, /new azure\.authorization\.RoleAssignment/);
     assert.match(FOUNDRY_CODE, /roleDefinitionId:\s*foundryOwnerRoleId\(subscriptionId\)/);
@@ -228,6 +235,32 @@ describe("the account is created with the properties that make it safe", () => {
       false,
       "the assignment must not be subscription-scoped",
     );
+  });
+
+  // The gate, and the reason it exists rather than a deletion. `0` in the
+  // workflow and `false` in the program until §7.1's grant is made: an apply
+  // that plans a write the deploy SP cannot perform leaves `main` red for a
+  // reason no code change fixes, which is the failure run 47875998173 recorded.
+  it("gates creation on a flag that defaults off", () => {
+    assert.match(FOUNDRY_CODE, /createRoleAssignmentConfigKey = "createRoleAssignment"/);
+    assert.match(FOUNDRY_CODE, /const identityRoleAssignment = createRoleAssignment\s*\?/);
+    assert.match(
+      INDEX_CODE,
+      /config\.getBoolean\(createRoleAssignmentConfigKey\) \?\? false/
+    );
+    assert.match(WORKFLOW_CODE, /AZURE_CREATE_ROLE_ASSIGNMENT: "0"/);
+    assert.match(
+      DEPLOY_SH_CODE,
+      /pulumi config set azure-native:createRoleAssignment false/,
+    );
+  });
+
+  // A skipped resource has to say so in the run, or a green apply reads as "the
+  // assignment exists". The warning names the grant and the plan section.
+  it("warns on every apply that skips the assignment", () => {
+    assert.match(FOUNDRY_CODE, /pulumi\.log\.warn\(/);
+    assert.match(FOUNDRY_CODE, /Role Based Access Control/);
+    assert.match(FOUNDRY_CODE, /docs\/foundry-backup-provider\.md/);
   });
 
   // The role id, not the name. Microsoft's Foundry RBAC page says so explicitly:
