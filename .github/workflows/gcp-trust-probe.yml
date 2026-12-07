@@ -1,0 +1,68 @@
+# GCP trust probe
+#
+# Step 2 of docs/gcp-pulumi.md. Temporary: it exists for two or three
+# dispatches and is reverted afterwards, because a probe on main is a
+# main-ref credential path for as long as it lives.
+#
+# The filename is load bearing. Run 1's attribute condition names
+# `thegoodparty/ops/.github/workflows/gcp-trust-probe.yml@refs/heads/main`,
+# so renaming this file turns the control run into a failure.
+#
+# Dispatch-only, on purpose. A `push` trigger without a `paths` filter fires on
+# every push to main for as long as this file exists, and one with a filter
+# could only be re-run with a dummy commit.
+#
+# No `environment:`. The probe must present the ref subject and this file's
+# own `job_workflow_ref`, which is what the condition is being tested against.
+#
+# The pool path and the probe account are literals rather than repository
+# variables: they belong to phase 0a's probe-only objects, which are deleted in
+# 0b, so a variable would outlive its subject. GCP_WIF_PROVIDER is the deploy
+# workflow's and is not read here.
+#
+# The probe account holds no role, so a successful exchange can do nothing.
+
+name: GCP trust probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gcp-trust-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Pinned by commit SHA: a job that holds a cloud credential must not run
+      # a third-party action by moving tag (see pulumi-preview.yml).
+      #
+      # `token_format: access_token` is not optional. Without it the action only
+      # writes an external-account credentials file, the STS exchange happens
+      # lazily, and with nothing reading a Google API the run goes green without
+      # the attribute condition ever being evaluated (docs/gcp-pulumi.md §9
+      # step 2). No `audience:`: the provider is created without
+      # --allowed-audiences and accepts the default.
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL_ID/providers/github
+          service_account: PROBE_SA@PROJECT_ID.iam.gserviceaccount.com
+          token_format: access_token
+
+      # Consume the credential, so a success means Google issued a token for
+      # the probe account. tokeninfo prints the account and expiry, never the
+      # token, and the action masks the token in logs.
+      - name: Confirm the token belongs to the probe account
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          curl -fsS --data-urlencode "access_token=${ACCESS_TOKEN}" \
+            https://oauth2.googleapis.com/tokeninfo \
+            | jq '{email, azp, expires_in}'
