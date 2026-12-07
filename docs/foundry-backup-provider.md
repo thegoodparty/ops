@@ -773,20 +773,28 @@ the scope:
 - **the assignment itself** is one reviewed resource in a Pulumi diff rather
   than an unbounded capability.
 
-**What the condition does not pin, and why.** It constrains the principal
-*type*, not the principal *id*. The deploy SP could therefore grant Foundry
-Owner at `rg-foundry` to a service principal other than the Foundry account's —
-including another app registration, or the deploy SP's own. A `PrincipalId`
-clause naming `foundryIdentityPrincipalId` would close that, and it cannot be
-used for the bootstrap: the identity does not exist until the first apply
-creates the account, so a condition naming its object id could never be
-created. The alternatives are a follow-up run of `az role assignment create`
-that adds the clause once `pulumi stack output foundryIdentityPrincipalId`
-prints a value, or an Activity Log alert on `roleAssignments/write` by this
-principal. Neither is part of this step, and what is *not* true is that the
-grant lets the SP assign an arbitrary role to an arbitrary principal at
-`rg-foundry` — arguments to the contrary in an earlier draft of this section
-were wrong about the principal half.
+**What the condition does not pin, and when it gets pinned.** It constrains the
+principal *type*, not the principal *id*. The deploy SP could therefore grant
+Foundry Owner at `rg-foundry` to a service principal other than the Foundry
+account's — including another app registration, or the deploy SP's own. A
+`PrincipalId` clause naming `foundryIdentityPrincipalId` would close that, and
+it cannot be used for the initial bootstrap: the identity does not exist until
+the first apply creates the account, so a condition naming its object id could
+never be created.
+
+**So the closing re-run is an acceptance item of step 4b, not an optional
+follow-up.** As soon as `pulumi stack output foundryIdentityPrincipalId` prints
+a value, the bootstrap is re-run with a `PrincipalId` clause naming it, and the
+grant stops being `(Foundry Owner, any service principal)` and becomes
+`(Foundry Owner, that one principal)`. Until that re-run the residual is live
+and this section, §7.1's table and step 4b all say so. An Activity Log alert on
+`roleAssignments/write` by this principal is the fallback if the re-run is
+deferred, and it is the weaker of the two.
+
+What is *not* true is that the grant lets the SP assign an arbitrary role to an
+arbitrary principal at `rg-foundry`: the role is pinned, and the recipient type
+is pinned. What is true is that the recipient *id* is not, for the bootstrap
+window, and no sentence here reads as though it were.
 
 What remains is that the pipeline may delete this one assignment and recreate
 it, which is what keeping a declared resource means. Narrowing it further would
@@ -1180,7 +1188,7 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments. Cannot create a role assignment, cannot touch another resource group |
-| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write the account identity's role assignment (§5.0). Two clauses bound it: only assignments of `Foundry Owner` at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the Foundry identity's own object id, so the SP could still grant Foundry Owner to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). Adding a `PrincipalId` clause pinned to `foundryIdentityPrincipalId` is possible once the identity exists, and §5.0 says why it is not relied on |
+| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write the account identity's role assignment (§5.0). Two clauses bound it: only assignments of `Foundry Owner` at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the Foundry identity's own object id, so the SP could still grant Foundry Owner to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). **The bootstrap is then re-run with a `PrincipalId` clause** once `foundryIdentityPrincipalId` exists — §5.0 and step 4b make that an acceptance item, not an option |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
 | Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments, the two app registrations, **and the deploy SP's one conditional `Role Based Access Control Administrator` grant** (§7.1's command). Nothing standing. No row in this table is granted a billing-role action for the subscription itself — that is the human's pre-step act in §3.2, not part of this table |
@@ -2291,6 +2299,20 @@ workflows" — and the consumer lands once it is applied.
      resource. Running `deploy.yml` cannot substitute: that policy is an AWS IAM
      document and AWS IAM grants no Azure permission (§5.0).
 
+   **The one control this step does not close, and it is an acceptance item
+   rather than a note.** The bootstrap condition pins the role definition and the
+   recipient *type*, not the recipient *id*, so the deploy SP can still grant
+   Foundry Owner at `rg-foundry` to another service principal, including itself
+   (§5.0). **Closing it is part of this step, not a maybe-later:** after the
+   apply, once `pulumi stack output foundryIdentityPrincipalId` prints a value,
+   re-run the bootstrap with a `PrincipalId` clause naming that id — Microsoft's
+   "constrain roles and specific principals" template — so the grant is
+   `(Foundry Owner, that one principal)` and no longer `(Foundry Owner, any
+   service principal)`. Until that re-run, the SP holds a wider grant than this
+   step's intent, and the second acceptance bullet below says so. An Activity
+   Log alert on `roleAssignments/write` by this principal is the fallback if the
+   re-run is deferred, and it is a weaker control.
+
    **What this does not do:** no deployments. Quota is zero on this subscription
    as of 2026-12-04, so `createDeployments` stays false and the catalogue sweep
    that picks the narrow set is a follow-up with the account at `AIServices` —
@@ -2855,8 +2877,12 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
    2026-12-04, and the two halves turned out to be different decisions.** The
    *role assignment* half is settled: the account identity's Foundry role is
    declared in Pulumi, and the deploy SP holds one ABAC-conditioned Azure grant
-   that lets it write exactly that assignment and no other (§5.0, §7.1). The
-   *Policy assignment* half is
+   that lets it write that assignment — the Foundry Owner role definition, to a
+   service-principal recipient (§5.0, §7.1). **It is not pinned to that
+   assignment only**: the condition has no `PrincipalId` clause, so the SP can
+   grant Foundry Owner at `rg-foundry` to another service principal, itself
+   included. That is stated in §5.0 rather than glossed, and the follow-up that
+   closes it is an acceptance item of step 4b. The *Policy assignment* half is
    **still open and still manual**, for two reasons that did not apply to the
    role assignment: a policy assignment needs `policyAssignments/write`, a
    different action and a different grant; and a policy the pipeline can write is

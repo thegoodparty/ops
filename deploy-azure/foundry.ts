@@ -253,10 +253,16 @@ export const createFoundry = ({
     // the account's and there is no separate credential to rotate.
     //
     // The principal this produces is where every Foundry role goes. The one
-    // role the pipeline assigns is the account's own Foundry Owner (§5.0), and
-    // anything wider stays a human act: the deploy SP's Azure grant is
-    // conditioned to that one role definition, so this project cannot widen its
-    // own authority. Same argument as `iam:PassRole`.
+    // role the pipeline assigns is the account's own Foundry Owner (§5.0).
+    //
+    // What bounds the pipeline here is narrower than "this project cannot widen
+    // its own authority", so do not read that sentence into it. The deploy SP's
+    // Azure grant is conditioned to the Foundry Owner role definition and to
+    // service-principal recipients, but **not to this principal's id**: until
+    // §5.0's follow-up pins `PrincipalId`, the SP can grant Foundry Owner at
+    // `rg-foundry` to itself or to another service principal. That residual is
+    // accepted and tracked in §5.0, not absent. What *is* ruled out is granting
+    // any role other than Foundry Owner, or granting it to a user or group.
     identity: { type: "SystemAssigned" },
     properties: {
       // Containers for access management, data isolation and cost inside the
