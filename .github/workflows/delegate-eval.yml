@@ -448,7 +448,11 @@ jobs:
             --base ./eval-expected-main \
             --out ./eval-expected > /dev/null
 
+      # Only the report-only re-judge below needs these, so a failure here
+      # must not stop the gate's comment from posting.
       - name: Configure AWS credentials
+        id: aws
+        continue-on-error: true
         uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
@@ -464,9 +468,13 @@ jobs:
       # fixed and only the judge's route changes. Holdout cases appear only as a
       # count. Exits non-zero when more than one case flips, which keeps the
       # Anthropic judge for Stage B; it never fails the job. The gate step does
-      # not set DELEGATE_BEDROCK_ROLE_ARN, so it stays on Anthropic.
+      # not set DELEGATE_BEDROCK_ROLE_ARN, so it stays on Anthropic. Its own
+      # timeout keeps a slow Bedrock endpoint from using up the job's 30
+      # minutes before the comment step runs.
       - name: Re-judge main's block verdicts on Bedrock
+        if: steps.aws.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 10
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DELEGATE_BEDROCK_ROLE_ARN: arn:aws:iam::394495727159:role/delegate-bedrock-eval
