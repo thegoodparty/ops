@@ -428,12 +428,12 @@ The three things a dedicated subscription buys (§3.2) are all traded away:
 The compensating control that remains is `Cognitive Services Contributor` on
 `rg-foundry`, plus the one conditional Azure grant the account identity's own
 role assignment needs (§5.0, §7.1): `Role Based Access Control Administrator` at
-the same group, ABAC-conditioned to the Foundry Owner role definition. The
-deploy SP cannot create a resource group, cannot write a policy assignment,
-cannot assign any role other than that one, and cannot reach another resource
-family. Against a *pipeline* mistake that is a real boundary; against a *human*
-with `Owner` on the subscription it is not, and §3.3 already says the answer
-there is audit rather than architecture.
+the same group, ABAC-conditioned to the Foundry Owner role definition and to
+service-principal recipients. The deploy SP cannot create a resource group,
+cannot write a policy assignment, cannot assign any role other than that one,
+and cannot assign it to a user or a group. Against a *pipeline* mistake that is
+a real boundary; against a *human* with `Owner` on the subscription it is not,
+and §3.3 already says the answer there is audit rather than architecture.
 
 ### 3.2b The quota tier is a prerequisite, not a parameter
 
@@ -721,7 +721,8 @@ Services Contributor`, which cannot write a role assignment. That is still true
 of that role. What makes the assignment the pipeline's is a **separate Azure
 grant to the deploy service principal**, made once by a human and recorded in
 §7.1: `Role Based Access Control Administrator` at `rg-foundry`, with an ABAC
-condition limiting it to the Foundry Owner role definition. With that in place
+condition limiting it to the Foundry Owner role definition *and to
+service-principal recipients*. With that in place
 `deploy-azure/foundry.ts` declares the assignment against
 `account.identity.principalId`, and Pulumi keeps it.
 
@@ -754,23 +755,58 @@ deploy-time decision.
 
 **The residual, stated rather than implied: an identity that can write a role
 assignment can assign a wider role than the one intended, and can assign one
-to itself.** That is what an unconditional `roleAssignments/write` means. It is
-accepted deliberately and it is bounded by the assignment in §7.1 rather than
-by a follow-up:
+to itself.** That is what `roleAssignments/write` means. It is accepted
+deliberately, and it is bounded — by the bootstrap grant in §7.1, whose ABAC
+condition constrains *both* the role definition and the principal type, and by
+the scope:
 
-- **the ABAC condition** restricts the deploy SP to writing and deleting
-  assignments of *this one role definition*. An attempt to assign anything
-  else — including `Owner`, or a wider Foundry role — fails at the Azure API,
-  not at review;
+- **the ABAC condition's first clause** restricts the deploy SP to writing and
+  deleting assignments of *this one role definition*, so `Owner`, `Contributor`,
+  `User Access Administrator` and anything policy-shaped are refused at the
+  Azure API rather than caught at review;
+- **the condition's second clause** restricts the recipient to
+  `ServicePrincipal`, so the SP cannot grant Foundry Owner to a human user or a
+  group;
 - **the scope** is one resource group, so nothing outside `rg-foundry` is
   reachable, and `policyAssignments` is a different action on a different role,
   so the Policy assignments in §7.1 item 4 stay a human act and stay deferred;
 - **the assignment itself** is one reviewed resource in a Pulumi diff rather
   than an unbounded capability.
 
+**What the condition does not pin, and why.** It constrains the principal
+*type*, not the principal *id*. The deploy SP could therefore grant Foundry
+Owner at `rg-foundry` to a service principal other than the Foundry account's —
+including another app registration, or the deploy SP's own. A `PrincipalId`
+clause naming `foundryIdentityPrincipalId` would close that, and it cannot be
+used for the bootstrap: the identity does not exist until the first apply
+creates the account, so a condition naming its object id could never be
+created. The alternatives are a follow-up run of `az role assignment create`
+that adds the clause once `pulumi stack output foundryIdentityPrincipalId`
+prints a value, or an Activity Log alert on `roleAssignments/write` by this
+principal. Neither is part of this step, and what is *not* true is that the
+grant lets the SP assign an arbitrary role to an arbitrary principal at
+`rg-foundry` — arguments to the contrary in an earlier draft of this section
+were wrong about the principal half.
+
 What remains is that the pipeline may delete this one assignment and recreate
 it, which is what keeping a declared resource means. Narrowing it further would
 take a custom role, and nothing here needs one.
+
+**What Foundry Owner itself carries, since the roles it may assign are part of
+the bound rather than outside it.** Microsoft's built-in-role page for
+`c883944f-8b7b-4483-af10-35834be79c4a` (read 2026-12-04) lists
+`Microsoft.Authorization/roleAssignments/write` and `/delete` among its actions,
+with a condition — the definition ships its own ABAC clause — limiting them to
+four role definitions: Foundry User, Container Registry Contributor and Data
+Access Configuration Administrator, Container Registry Repository Writer, and
+Log Analytics Reader. So **the account's identity can itself grant those four at
+`rg-foundry`, and nothing else**; it cannot grant Owner, Contributor, or a role
+outside that list. That is a property of the role Microsoft publishes, not
+something this stack chose, and it is recorded here so the answer does not have
+to be re-derived from the role page in a later review. It is also the reason
+"the pipeline identity could escalate arbitrarily" is the wrong frame: the
+ceiling on what the *identity* can do is a conditioned write, and the ceiling on
+what the *deploy SP* can do is the conditioned write in §7.1.
 
 **What this does not change.** §4's residency decision (`GlobalStandard`, with
 processing in any Azure region where the model exists) is unaffected by the
@@ -1144,7 +1180,7 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments. Cannot create a role assignment, cannot touch another resource group |
-| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to the Foundry Owner role definition** | the Foundry resource group | The one grant that lets the pipeline write the account identity's role assignment (§5.0). The condition is what bounds it: the SP may create and delete assignments of `Foundry Owner` at `rg-foundry` and nothing else — not `Owner`, not a policy assignment, not another role. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below) |
+| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write the account identity's role assignment (§5.0). Two clauses bound it: only assignments of `Foundry Owner` at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the Foundry identity's own object id, so the SP could still grant Foundry Owner to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). Adding a `PrincipalId` clause pinned to `foundryIdentityPrincipalId` is possible once the identity exists, and §5.0 says why it is not relied on |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
 | Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments, the two app registrations, **and the deploy SP's one conditional `Role Based Access Control Administrator` grant** (§7.1's command). Nothing standing. No row in this table is granted a billing-role action for the subscription itself — that is the human's pre-step act in §3.2, not part of this table |
@@ -1172,10 +1208,26 @@ DEPLOY_SP_OBJECT_ID='<the azure-deploy app registration's service principal obje
 FOUNDRY_OWNER_ID=c883944f-8b7b-4483-af10-35834be79c4a
 
 # Role Based Access Control Administrator, constrained to the one role
-# definition the pipeline may assign. Both actions need their own clause: the
-# attribute source is Request for write and Resource for delete, and Microsoft
-# documents that the two cannot share one expression.
-CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID}))"
+# definition the pipeline may assign, and to service-principal recipients.
+#
+# Three things about this string, each of them load bearing:
+#   - both actions need their own clause: the attribute source is Request for
+#     write and Resource for delete, and Microsoft documents that the two cannot
+#     share one expression;
+#   - RoleDefinitionId is what stops the SP granting Owner, Contributor or a
+#     policy-related role;
+#   - PrincipalType {'ServicePrincipal'} is what stops it granting Foundry
+#     Owner to a user or a group. Without this clause the condition constrains
+#     only *which* role may be assigned, not *to whom*, and the deploy SP could
+#     hand Foundry Owner to any principal in the tenant — including an app
+#     registration outside this project. Microsoft's "constrain roles and
+#     principal types" template is the source for it.
+#
+# It is deliberately NOT pinned to foundryIdentityPrincipalId: the identity does
+# not exist until the first apply creates the account, and a PrincipalId clause
+# naming an id that does not exist yet would make the bootstrap unrunnable. See
+# §5.0 for the residual that leaves.
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
 
 az role assignment create \
   --assignee-object-id "$DEPLOY_SP_OBJECT_ID" \
@@ -1184,14 +1236,15 @@ az role assignment create \
   --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG" \
   --condition "$CONDITION" \
   --condition-version "2.0" \
-  --description "azure-deploy may assign Foundry Owner at rg-foundry, nothing else"
+  --description "azure-deploy may assign Foundry Owner at rg-foundry to service principals"
 ```
 
-The condition text is Microsoft's "constrain roles" template
+The condition text is Microsoft's "constrain roles and principal types" template
 ([delegate role assignments with
 conditions](https://learn.microsoft.com/en-us/azure/role-based-access-control/delegate-role-assignments-examples),
-read 2026-12-04), with the role set narrowed to the one guid. `Role Based
-Access Control Administrator` is the role Microsoft designed for this: it holds
+read 2026-12-04), with the role set narrowed to the one guid and the principal
+type set to `ServicePrincipal`. `Role Based Access Control Administrator` is the
+role Microsoft designed for this: it holds
 `Microsoft.Authorization/roleAssignments/write` and `/delete` and `*/read`, and
 unlike `User Access Administrator` it holds no `Microsoft.Authorization/*`, so
 it cannot touch policy assignments. The one thing it *can* do beyond this
@@ -1630,11 +1683,12 @@ Every item names what it blocks. "Phase N" refers to §9.
 8. **RBAC**: `Cognitive Services Contributor` for the deploy SP on `rg-foundry`;
    `Reader` for the preview SP (§7.1's table). **Plus one conditional grant for
    the deploy SP**: `Role Based Access Control Administrator` at `rg-foundry`,
-   ABAC-conditioned to the Foundry Owner role definition, which is what lets the
-   stack write the account identity's assignment (§5.0). It is a **one-time human
-   bootstrap and a prerequisite of that merge**, not something the PR performs;
-   the exact `az role assignment create` command is in §7.1. *Blocks*: step 4,
-   and specifically step 4b's `RoleAssignment` resource — without it that apply
+   ABAC-conditioned to the Foundry Owner role definition and to
+   `ServicePrincipal` recipients, which is what lets the stack write the account
+   identity's assignment (§5.0). It is a **one-time human bootstrap and a
+   prerequisite of that merge**, not something the PR performs; the exact `az
+   role assignment create` command is in §7.1. *Blocks*: step 4, and
+   specifically step 4b's `RoleAssignment` resource — without it that apply
    fails closed with `AuthorizationFailed`.
 9. **Preview app registration + federated credential**, subject
    `repo:thegoodparty/ops:pull_request`, if PR previews are wanted — **and the
@@ -2229,8 +2283,9 @@ workflows" — and the consumer lands once it is applied.
      `Cognitive Services Contributor` covers the `kind` write but holds only
      `Microsoft.Authorization/*/read`, so the `RoleAssignment` needs its own
      grant: `Role Based Access Control Administrator` at `rg-foundry`,
-     ABAC-conditioned to the Foundry Owner role definition (§7.1 has the exact
-     `az role assignment create`). **The PR does not perform it, and cannot** —
+     ABAC-conditioned to the Foundry Owner role definition and to
+     `ServicePrincipal` recipients (§7.1 has the exact `az role assignment
+     create`). **The PR does not perform it, and cannot** —
      it is a human bootstrap, and if it is skipped the apply fails closed with
      `AuthorizationFailed` on `roleAssignments/write` rather than skipping the
      resource. Running `deploy.yml` cannot substitute: that policy is an AWS IAM
