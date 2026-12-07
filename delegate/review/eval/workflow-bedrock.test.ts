@@ -37,7 +37,7 @@ describe("delegate-eval.yml Bedrock and Fireworks wiring", () => {
     for (const arn of Object.values(evalProfiles())) assert.equal(prod.has(arn), false);
   });
 
-  it("mints from the eval Bedrock role in both replays, the access check and the re-judge", () => {
+  it("mints from the eval Bedrock role in both replays, the access check and the scoring gate", () => {
     const arns = values("DELEGATE_BEDROCK_ROLE_ARN");
     assert.equal(arns.length, 4);
     for (const arn of arns) assert.equal(arn, DELEGATE_BEDROCK_EVAL_ROLE_ARN);

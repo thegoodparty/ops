@@ -56,7 +56,7 @@ Comment `delegate eval` on any ops PR, with nothing after it. The workflow:
 
 - Variable `DELEGATE_EVAL_APP_ID`: the app ID of a GitHub App with `contents:read` on the repos being reviewed (used to clone target repos during replay).
 - Secret `DELEGATE_EVAL_APP_PRIVATE_KEY`: the private key for that GitHub App.
-- Secret `ANTHROPIC_API_KEY`: standard Anthropic API key for agent replay and judging.
+- Secret `ANTHROPIC_API_KEY`: standard Anthropic API key for agent replay. The scoring job does not get it: its block judge runs on Bedrock under the eval role.
 
 The workflow only runs for comments from users with `OWNER`, `MEMBER`, or `COLLABORATOR` association on the repository, and only on PRs whose branch is in this repo. It runs the PR's code with live credentials, so a fork PR is refused.
 

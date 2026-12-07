@@ -26,9 +26,9 @@ env:
   # name an agent config uses. The prod map is DELEGATE_BEDROCK_PROD_PROFILES
   # in deploy/components/worker.ts; both come from the 2026-12-02 apply of
   # deploy-infrastructure/delegate-bedrock.ts. Not a secret, and inert without
-  # a token: only the replay steps and the re-judge step below set
-  # DELEGATE_BEDROCK_ROLE_ARN, which is what makes reviewPass (and the judge)
-  # mint one. delegate/review/eval/workflow-bedrock.test.ts
+  # a token: only the replay steps, the access check and the scoring step
+  # below set DELEGATE_BEDROCK_ROLE_ARN, which is what makes reviewPass (and
+  # the block judge) mint one. delegate/review/eval/workflow-bedrock.test.ts
   # pins it.
   DELEGATE_BEDROCK_PROFILES: '{"claude-opus-5-5":"arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/0r70drfm0b03","claude-sonnet-5-5":"arn:aws:bedrock:us-west-2:394495727159:application-inference-profile/rpqojuzfmvfb"}'
 
@@ -384,8 +384,8 @@ jobs:
 
   # Scores and gates with main's code, so a PR cannot change the cases or the
   # scoring it is graded on. It reads main's results and the PR's from
-  # artifacts. The gate judges on Anthropic; the eval role is here only for the
-  # report-only re-judge on Bedrock, which runs after it. One pass, one verdict: every expected-result case is a
+  # artifacts. The block judge runs on Bedrock under the eval role, the same
+  # read-only role the replay jobs assume. One pass, one verdict: every expected-result case is a
   # hard assertion, so a single wrong, errored or missing candidate run fails
   # the gate. Main's own failures are reported as context, never as a waiver.
   expected-score:
@@ -430,29 +430,10 @@ jobs:
           name: delegate-eval-expected-pr-${{ needs.prepare.outputs.sha7 }}
           path: ./eval-expected
 
-      # Writes gate.json and replaces report.md with the gate report, which
-      # shows holdout cases only as an aggregate. Exits non-zero when the gate
-      # fails; the job goes red after the comment is posted.
-      - name: Score and gate against main's expectations
-        id: gate
-        continue-on-error: true
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          rm -f ./eval-expected/gate.json ./eval-expected/report.md
-          npm run -s review:expect -- \
-            --mode gate \
-            --runs 3 \
-            --variant pr-${{ needs.prepare.outputs.sha7 }} \
-            --baseline-variant main-${{ needs.prepare.outputs.main_sha7 }} \
-            --base ./eval-expected-main \
-            --out ./eval-expected > /dev/null
-
-      # Only the report-only re-judge below needs these, so a failure here
-      # must not stop the gate's comment from posting.
+      # The block judge's only credential. Not continue-on-error: without it
+      # the gate cannot judge, and the replay jobs above already needed the
+      # same role to get this far.
       - name: Configure AWS credentials
-        id: aws
-        continue-on-error: true
         uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-delegate-eval
@@ -462,31 +443,28 @@ jobs:
           # token from this session and mints again after 45 minutes.
           role-duration-seconds: 7200
 
-      # Report only, until Stage B reads it (ENG-11814). Re-judges main's
-      # stored block runs on Bedrock, reusing the Anthropic verdicts the gate
-      # step above just cached next to them, so the reviewer's output is held
-      # fixed and only the judge's route changes. Holdout cases appear only as a
-      # count. Exits non-zero when more than one case flips, which keeps the
-      # Anthropic judge for Stage B; it never fails the job. The gate step does
-      # not set DELEGATE_BEDROCK_ROLE_ARN, so it stays on Anthropic. Its own
-      # timeout keeps a slow Bedrock endpoint from using up the job's 30
-      # minutes before the comment step runs.
-      - name: Re-judge main's block verdicts on Bedrock
-        if: steps.aws.outcome == 'success'
+      # Writes gate.json and replaces report.md with the gate report, which
+      # shows holdout cases only as an aggregate. Exits non-zero when the gate
+      # fails; the job goes red after the comment is posted. The block judge
+      # runs on Bedrock: it mints its own token from DELEGATE_BEDROCK_ROLE_ARN
+      # and calls the eval Sonnet profile. No ANTHROPIC_API_KEY here, so it
+      # cannot fall back to Anthropic. ENG-11814's re-judge (run 47877562152)
+      # flipped 1 of 27 block cases against the Anthropic judge, inside the
+      # one-case rule.
+      - name: Score and gate against main's expectations
+        id: gate
         continue-on-error: true
-        timeout-minutes: 10
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DELEGATE_BEDROCK_ROLE_ARN: arn:aws:iam::394495727159:role/delegate-bedrock-eval
         run: |
-          mkdir -p ./eval-expected
-          status=0
-          npm run -s review:rejudge -- \
+          rm -f ./eval-expected/gate.json ./eval-expected/report.md
+          npm run -s review:expect -- \
+            --mode gate \
             --runs 3 \
+            --variant pr-${{ needs.prepare.outputs.sha7 }} \
+            --baseline-variant main-${{ needs.prepare.outputs.main_sha7 }} \
             --base ./eval-expected-main \
-            --out ./eval-expected/rejudge.md || status=$?
-          if [ -f ./eval-expected/rejudge.md ]; then cat ./eval-expected/rejudge.md >> "$GITHUB_STEP_SUMMARY"; fi
-          exit "$status"
+            --out ./eval-expected > /dev/null
 
       - name: Post or update PR comment
         env:
