@@ -1,0 +1,143 @@
+name: Deploy GCP
+
+# The filename is load bearing. github-actions-gcp-deploy pins
+# token.actions.githubusercontent.com:job_workflow_ref to
+# `thegoodparty/ops/.github/workflows/deploy-gcp.yml@refs/heads/main`
+# (`deploy/components/ci-roles/policies.ts`), and the workload identity
+# provider's attribute condition names the same string, so renaming this file
+# fails at the token exchange with an error that reads like a trust bug.
+#
+# A separate workflow rather than a job in deploy.yml, for the same reason the
+# other deploy-*.yml files are separate: path filters are per workflow, and a
+# Google Cloud change must not queue behind the delegate image build.
+#
+# No pull_request trigger, and there cannot be one. Both trusts are main
+# subjects: the AWS role's `sub` and the Google provider's `assertion.ref`
+# clause. A pull_request run presents `refs/pull/N/merge` and the exchange
+# fails. Review is the gate before merge; the apply happens after.
+#
+# Step 3 of docs/gcp-pulumi.md. The stack contains one resource -- the explicit
+# provider -- and creates nothing in Google Cloud. Step 4 adds the first real
+# resource once the plan's §12.1a names the resource class.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "deploy-gcp/**"
+      - ".github/workflows/deploy-gcp.yml"
+  # Load-bearing, not a convenience. Step 3's first run comes from the merge
+  # itself, so every run after it -- the no-op proof, and any re-run after a
+  # console edit to the provider's condition -- has to be dispatched: an empty
+  # commit matches no path, and the push filter would skip it. Without this the
+  # operator's only way to re-run is another commit that touches the thing
+  # under test.
+  workflow_dispatch:
+
+# Its own group: a different stack with a different S3 lock, so there is
+# nothing to serialize between this and the other deploy workflows.
+# cancel-in-progress is false for the same reason as the others: cancelling
+# mid-apply orphans the state lock.
+concurrency:
+  group: deploy-gcp-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-west-2
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # This stack creates one provider and, in step 4, a handful of resources.
+    # 20 minutes is well above the expected runtime and far below the six hour
+    # default that would let a wedged run hold the lock all day.
+    timeout-minutes: 20
+    strategy:
+      # One broken project must not hide the others' results. Today the matrix
+      # has one entry; the shape is what makes a second Google Cloud project two
+      # lines here rather than a workflow rewrite (plan §2.2 item 3).
+      fail-fast: false
+      matrix:
+        # One entry per Google Cloud project: the stack name AND the
+        # service-account variable, so a stack cannot be added without both.
+        # Plus one entry in deploy-gcp/projects.ts. The project id is NOT
+        # duplicated here -- deploy.sh reads it from that table.
+        include:
+          - stack: main
+            # A repository variable, not a secret: a service-account address is
+            # not sensitive, and a secret would hide it from review.
+            service_account: ${{ vars.GCP_DEPLOY_SA_MAIN }}
+    # The environment is a credential value, not an approval convenience, and it
+    # is declared unconditionally. A job that declares an environment presents
+    # `repo:thegoodparty/ops:environment:gcp-deploy` in `sub` instead of the
+    # main ref, which is why the AWS role's trust registers both subjects
+    # (deploy/components/ci-roles/policies.ts, step 1). Its deployment branch
+    # policy admits `main` only, which is defence in depth on top of the
+    # provider's own `assertion.ref` clause, not the control itself.
+    environment: gcp-deploy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # Install BEFORE either credential is assumed. `npm ci` runs dependency
+      # install scripts, and everything after this point can reach a Google
+      # access token and an AWS role. Nothing else here needs a build: Pulumi
+      # compiles index.ts itself.
+      - run: npm ci
+
+      # Also before the credentials, for the same reason: a third-party action
+      # must not execute while a Google access token and an AWS role are both
+      # live. Pinned by commit SHA for the same reason -- this is a new workflow
+      # holding a new credential, and the deploy workflows' plain `@v6` is not a
+      # precedent to copy here.
+      - name: Install Pulumi
+        uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6
+        with:
+          pulumi-version: "^3"
+
+      # The GitHub OIDC token is exchanged for a federated token, and the
+      # federated token for the deploy service account's access token, right
+      # here -- not lazily when something first reads a Google API.
+      #
+      # `token_format: access_token` is load-bearing. Without it the action only
+      # writes an external-account credentials file, and because this stack has
+      # no resources that call Google, the STS exchange could go unevaluated
+      # while the run goes green. Forcing it makes the token exchange part of
+      # every run, which is what makes a green run mean the provider's attribute
+      # condition was satisfied.
+      #
+      # No `audience:`: the provider is created without `--allowed-audiences`,
+      # so it accepts the default audience this action requests when the input
+      # is unset. Setting one here means setting the matching value on the
+      # provider, and a mismatch reads as a condition rejection.
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ matrix.service_account }}
+          token_format: access_token
+
+      # The only AWS credential this job holds. It reads the Pulumi state and
+      # its passphrase and nothing else: no cross-account assume, no other
+      # project's state paths.
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
+        with:
+          role-to-assume: arn:aws:iam::333022194791:role/github-actions-gcp-deploy
+          aws-region: us-west-2
+
+      - name: Deploy
+        working-directory: deploy-gcp
+        env:
+          GCP_STACK: ${{ matrix.stack }}
+        run: ./deploy.sh

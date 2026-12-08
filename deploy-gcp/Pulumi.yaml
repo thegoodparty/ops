@@ -1,0 +1,3 @@
+name: gcp
+runtime: nodejs
+description: Contents of the GoodParty Google Cloud project managed by Pulumi
