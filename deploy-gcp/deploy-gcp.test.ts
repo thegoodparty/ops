@@ -365,18 +365,80 @@ describe("deploy-gcp.yml is the workflow both credentials name", () => {
   });
 });
 
-describe("step 3 creates no Google Cloud resource", () => {
-  // The empty stack is the point: step 4 adds the first resource once §12.1a
-  // names the resource class, and a resource here would need a role the deploy
-  // account does not have until then.
-  it("declares only the provider", () => {
+describe("step 4's resources are the DDHQ identity and nothing more", () => {
+  const DDHQ_CODE = codeOnlyTs(read("deploy-gcp/databricks-ddhq.ts"));
+
+  // Resources live in component files; index.ts wires them through the one
+  // provider, so the only `new gcp.*` there is still the provider.
+  it("declares only the provider in index.ts", () => {
     const resources = INDEX_CODE.match(/new\s+gcp\s*\.\s*(\w+)/g) ?? [];
     assert.deepEqual(resources, ["new gcp.Provider"]);
   });
 
-  it("exports the provider and nothing else", () => {
-    const exports = INDEX_CODE.match(/^export const/gm) ?? [];
-    assert.equal(exports.length, 1, "index.ts exports more than the provider");
+  it("exports the provider and the ingest account's email", () => {
+    const exports = [...INDEX_CODE.matchAll(/^export const (\w+)/gm)].map((m) => m[1]);
+    assert.deepEqual(exports, ["provider", "databricksDdhqIngestEmail"]);
+  });
+
+  it("creates the Drive API enablement and one service account", () => {
+    const resources = DDHQ_CODE.match(/new\s+gcp\s*\.\s*[\w.]+/g) ?? [];
+    assert.deepEqual(resources, [
+      "new gcp.projects.Service",
+      "new gcp.serviceaccount.Account",
+    ]);
+    assert.match(DDHQ_CODE, /service: "drive\.googleapis\.com"/);
+    assert.match(DDHQ_CODE, /accountId: DATABRICKS_DDHQ_ACCOUNT_ID/);
+    assert.match(DDHQ_CODE, /DATABRICKS_DDHQ_ACCOUNT_ID = "databricks-ddhq-ingest"/);
+  });
+
+  // Removing the resource from code must not turn the API off for the rest of
+  // the project (§9 step 4: `disableOnDestroy: false`).
+  it("never disables the Drive API on destroy", () => {
+    assert.match(DDHQ_CODE, /disableOnDestroy: false/);
+    assert.match(DDHQ_CODE, /disableDependentServices: false/);
+  });
+
+  // The private key would land in state under the shared passphrase; it is
+  // minted by hand and goes straight into Databricks.
+  it("does not create a key for the account", () => {
+    assert.equal(/serviceaccount\s*\.\s*Key\b/.test(DDHQ_CODE), false);
+    assert.equal(/serviceaccount\s*\.\s*Key\b/.test(INDEX_CODE), false);
+  });
+
+  // Its reach is what is shared with it in Drive. A project or account IAM
+  // grant here would widen that to Google Cloud, which it has no use for.
+  it("grants the account no IAM role", () => {
+    assert.equal(/IAM(Member|Binding|Policy)/.test(DDHQ_CODE), false);
+    assert.equal(/roles\//.test(DDHQ_CODE), false);
+  });
+
+  it("puts every resource on the stack's provider", () => {
+    const declarations = DDHQ_CODE.match(/new\s+gcp\s*\.[\s\S]*?\{ provider[ ,}]/g) ?? [];
+    assert.equal(declarations.length, 2, "a resource does not pass { provider }");
+  });
+});
+
+describe("a resource naming another project is refused", () => {
+  // §6.2's third guard, which step 4 adds: the default provider is disabled,
+  // but a resource can still pass its own `project:`.
+  it("registers a resource transform that checks project against projects.ts", () => {
+    const transform = INDEX_CODE.slice(
+      INDEX_CODE.indexOf("registerResourceTransform"),
+      INDEX_CODE.indexOf("new gcp.Provider"),
+    );
+    assert.notEqual(INDEX_CODE.indexOf("registerResourceTransform"), -1);
+    assert.match(transform, /args\.props\.project/);
+    assert.match(transform, /!== PROJECTS\[stack\]/);
+    assert.match(transform, /throw new Error\(/);
+  });
+
+  // A transform registered after a resource does not see it.
+  it("is registered before any resource is declared", () => {
+    const transform = INDEX_CODE.indexOf("registerResourceTransform");
+    const provider = INDEX_CODE.indexOf("new gcp.Provider");
+    const ddhq = INDEX_CODE.indexOf("databricksDdhq({");
+    assert.ok(transform < provider, "the transform is registered after the provider");
+    assert.ok(transform < ddhq, "the transform is registered after the DDHQ resources");
   });
 });
 

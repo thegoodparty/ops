@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as gcp from "@pulumi/gcp";
 import { PROJECTS, isGcpStack } from "./projects";
+import { databricksDdhq } from "./databricks-ddhq";
 
 /**
  * The Google Cloud project.
@@ -14,11 +15,10 @@ import { PROJECTS, isGcpStack } from "./projects";
  * the provider's attribute condition names it as well, so a rename fails at the
  * token exchange rather than somewhere quieter.
  *
- * Step 3 of [`docs/gcp-pulumi.md`](../docs/gcp-pulumi.md): the project, the
- * stack and the credential chain, and **no Google Cloud resource at all**. The
- * one resource below is the provider itself, which is unavoidable and is what
- * makes the second run, not the first, the no-op. Step 4 adds the first real
- * resource once §12.1a names the resource class.
+ * Step 3 of [`docs/gcp-pulumi.md`](../docs/gcp-pulumi.md) added the project,
+ * the stack and the credential chain. Step 4 adds the first real resource, the
+ * Databricks DDHQ ingest identity (`databricks-ddhq.ts`), and the stack
+ * transform below that refuses any resource naming another project.
  *
  * The hand-made half of this stack's preconditions — the pool, the provider, the
  * service account, its binding and the two repository variables — is
@@ -54,6 +54,26 @@ if (project !== PROJECTS[stack]) {
   );
 }
 
+// §6.2's third guard, added with step 4's first resource. `deploy.sh` disables
+// the default provider, so every resource goes through the one below; but a
+// resource can still pass its own `project:` argument and land elsewhere. This
+// refuses that at preview. An Output-valued `project` is not a string here and
+// is not checked: nothing in this program computes one, and the provider
+// default is what an omitted `project` resolves to.
+pulumi.runtime.registerResourceTransform((args) => {
+  const named = args.props.project;
+  if (
+    args.type.startsWith("gcp:") &&
+    typeof named === "string" &&
+    named !== PROJECTS[stack]
+  ) {
+    throw new Error(
+      `${args.type} ${args.name} names project ${named}, but stack ${stack} manages only ${PROJECTS[stack]}`,
+    );
+  }
+  return undefined;
+});
+
 export const provider = new gcp.Provider("gcp", {
   project,
   region: config.get("gcpRegion") ?? "us-central1",
@@ -78,3 +98,7 @@ export const provider = new gcp.Provider("gcp", {
     managed_by: "pulumi",
   },
 });
+
+// The address to share the DDHQ Drive folder and the DDHQ Elections Sheet
+// with, and the account whose JSON key goes into the Databricks connection.
+export const databricksDdhqIngestEmail = databricksDdhq({ provider }).email;
