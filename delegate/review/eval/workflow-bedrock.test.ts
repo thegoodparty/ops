@@ -37,7 +37,7 @@ describe("delegate-eval.yml Bedrock and Fireworks wiring", () => {
     for (const arn of Object.values(evalProfiles())) assert.equal(prod.has(arn), false);
   });
 
-  it("mints from the eval Bedrock role in both replays, the access check and the re-judge", () => {
+  it("mints from the eval Bedrock role in both replays, the access check and the scoring gate", () => {
     const arns = values("DELEGATE_BEDROCK_ROLE_ARN");
     assert.equal(arns.length, 4);
     for (const arn of arns) assert.equal(arn, DELEGATE_BEDROCK_EVAL_ROLE_ARN);
@@ -53,6 +53,15 @@ describe("delegate-eval.yml Bedrock and Fireworks wiring", () => {
     const keys = values("FIREWORKS_API_KEY");
     assert.equal(keys.length, 2);
     for (const k of keys) assert.equal(k, "${{ secrets.FIREWORKS_API_KEY }}");
+  });
+
+  it("gives the scoring job no Anthropic key, so its block judge cannot leave Bedrock", () => {
+    const start = workflow.indexOf("\n  expected-score:");
+    assert.notEqual(start, -1);
+    const next = workflow.slice(start + 1).search(/\n  [a-z][a-z-]*:\n/);
+    const job = next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
+    assert.match(job, /DELEGATE_BEDROCK_ROLE_ARN: /);
+    assert.doesNotMatch(job, /^\s+ANTHROPIC_API_KEY:/m);
   });
 
   it("stores no Bedrock token: each review mints its own", () => {
