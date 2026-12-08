@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import ts from "typescript";
 import {
   githubActionsGcpDeploy,
   githubActionsGcpDeployTrust,
@@ -395,6 +396,57 @@ describe("the workflow is reachable from npm test and tsc", () => {
       include: string[];
     };
     assert.ok(tsconfig.include.includes("deploy-gcp/**/*.ts"));
+  });
+
+  // The root tsconfig above is not the config Pulumi uses. `pulumi up` runs
+  // ts-node from `deploy-gcp/` and reads a tsconfig *there*
+  // (`@pulumi/pulumi/cmd/run/run.js:240-244`); with none it skips project
+  // options and imposes `target: ES2020` with no `lib`, so `lib` falls back to
+  // ES2020 and any ES2022 library API stops compiling. That is exactly how
+  // `main` broke at run 48108599683: `projects.ts` uses `Object.hasOwn`, the
+  // root check passed on its implied ES2022 `lib`, and the apply failed with
+  // TS2550 before Pulumi planned anything.
+  //
+  // So this asserts the outcome rather than the JSON: it compiles the program
+  // under Pulumi's fallback with this project's config merged over it, and
+  // requires a clean result. Deleting the file, or drifting it off a library
+  // that carries ES2022, fails here in the unit suite every PR runs, instead of
+  // on `main` after merge.
+  it("compiles under Pulumi's loader, not just the root check", () => {
+    const configPath = path.join("deploy-gcp", "tsconfig.json");
+    assert.ok(
+      fs.existsSync(path.join(REPO_ROOT, configPath)),
+      "deploy-gcp/tsconfig.json is missing, so Pulumi will not use one",
+    );
+
+    const config = ts.readConfigFile(path.join(REPO_ROOT, configPath), ts.sys.readFile);
+    assert.equal(
+      config.error,
+      undefined,
+      config.error && ts.flattenDiagnosticMessageText(config.error.messageText, " "),
+    );
+    const parsed = ts.parseJsonConfigFileContent(
+      config.config,
+      ts.sys,
+      path.join(REPO_ROOT, "deploy-gcp"),
+    );
+
+    // Pulumi's defaults when a project has no tsconfig of its own, then this
+    // project's options over them, which is the order `run.js:353-358` uses.
+    const program = ts.createProgram([
+      path.join(REPO_ROOT, "deploy-gcp", "index.ts"),
+    ], { target: ts.ScriptTarget.ES2020, ...parsed.options });
+
+    const errors = ts
+      .getPreEmitDiagnostics(program)
+      .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
+    assert.deepEqual(
+      errors.map((diagnostic) =>
+        ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+      ),
+      [],
+      "deploy-gcp does not compile the way Pulumi will load it",
+    );
   });
 
   // §7.3: a devDependency, so `npm ci --omit=dev` in the worker image does not
