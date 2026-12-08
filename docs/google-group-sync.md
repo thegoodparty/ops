@@ -621,7 +621,8 @@ audit event with counts and duration, and the heartbeat. On abort, emit
 `sync.aborted` with the reason, the class derived from it (`abortClass`) and
 the `Aborted` metric, and do not emit the heartbeat — the heartbeat's absence
 is the dead-man's switch, and an aborted run is exactly what it is for. The
-class is what the two abort alarms filter on; see "The two abort alarms".
+class is carried for whoever reads the log; the two abort alarms filter on the
+`reason`, generated from the same classification. See "The two abort alarms".
 
 ### 9. Name who was removed
 
