@@ -631,6 +631,67 @@ export const githubActionsDelegateEvalCachePush: PolicyDocument = {
   ],
 };
 
+// gp-data-platform's image push, for the container its Airflow DAGs run inside
+// the gp-master-api VPC (`vpc-jobs-container.yml`). An exception to "one
+// deploy role, one pull-request role" (docs/deploy-role-trust.md): the shared
+// deploy role carries AdministratorAccess, and widening its trust to a data
+// repository's main would hand that repository admin for one ECR push. This
+// role is trusted by one workflow file on one branch, and can push to one
+// repository, which gp-terraform-dataplatform owns (`vpc_ecs_jobs.tf`).
+export const DATA_PLATFORM_ECR_PUSH_ROLE_NAME = "github-actions-data-platform-ecr-push";
+export const DATA_PLATFORM_ECR_REPOSITORY_ARN =
+  "arn:aws:ecr:us-west-2:333022194791:repository/data-platform-jobs";
+
+export const githubActionsDataPlatformEcrPushTrust: TrustPolicyDocument = {
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Effect: "Allow",
+      Principal: {
+        Federated: "arn:aws:iam::333022194791:oidc-provider/token.actions.githubusercontent.com",
+      },
+      Action: "sts:AssumeRoleWithWebIdentity",
+      Condition: {
+        StringEquals: {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub":
+            "repo:thegoodparty/gp-data-platform:ref:refs/heads/main",
+          // `sub` is the same for every workflow on main; this pins the file.
+          "token.actions.githubusercontent.com:job_workflow_ref":
+            "thegoodparty/gp-data-platform/.github/workflows/vpc-jobs-container.yml@refs/heads/main",
+        },
+      },
+    },
+  ],
+};
+
+// Push only. No delete, and no repository or lifecycle policy changes: the
+// repository's tags are immutable, so a pushed sha cannot be replaced.
+export const githubActionsDataPlatformEcrPush: PolicyDocument = {
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Sid: "EcrLogin",
+      Effect: "Allow",
+      Action: "ecr:GetAuthorizationToken",
+      Resource: "*",
+    },
+    {
+      Sid: "EcrPushDataPlatformJobs",
+      Effect: "Allow",
+      Action: [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+      ],
+      Resource: DATA_PLATFORM_ECR_REPOSITORY_ARN,
+    },
+  ],
+};
+
 // The role in the infrastructure account that can invoke only delegate's eval
 // Bedrock profiles (`deploy-infrastructure/delegate-bedrock.ts`). Defined here,
 // beside the grant, because this file is human-owned: a de-owned module naming

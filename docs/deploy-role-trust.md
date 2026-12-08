@@ -65,6 +65,19 @@ two. None is consolidated yet; each is its own change.
 - `github-actions-delegate-eval-cache-push`: ops
   `delegate-eval-cache-push.yml`.
 
+Exceptions made after the rule, each argued where it was made:
+
+- `github-actions-data-platform-ecr-push`: gp-data-platform's
+  `vpc-jobs-container.yml` on `main` only, allowed to push to the one ECR
+  repository `data-platform-jobs` and nothing else. Its image runs Airflow
+  steps inside the gp-master-api VPC. Following the rule would mean
+  trusting gp-data-platform's `main` on the deploy role, which carries
+  `AdministratorAccess`, so every workflow on that branch could assume admin
+  for the sake of one image push. Its policy and trust are in
+  `deploy/components/ci-roles/policies.ts` and pinned by
+  `deploy/ci-roles-data-platform-ecr-push.test.ts`. Fold it in if the deploy
+  role ever stops being admin.
+
 ### Folding omni's E2E, judge and ECR Public login roles
 
 omni also assumed two roles this repo does not define, `web-app-e2e-tests`
