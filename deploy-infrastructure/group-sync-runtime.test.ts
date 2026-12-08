@@ -16,6 +16,7 @@ import {
 } from "@aws-sdk/client-identitystore";
 
 import {
+  ABORT_REASON_CLASS,
   POLL_INTERVAL_SECONDS,
   RESERVED_TARGET_GROUP_IDS,
   SYNC_CONFIG,
@@ -68,6 +69,10 @@ import {
   parseOverride,
 } from "./group-sync/handler";
 import {
+  ABORT_ALARM_SPECS,
+  ABORT_CLASSES,
+  abortFilterPattern,
+  ABORT_CLASS_METRICS,
   GROUP_SYNC_ALERT_TOPIC_ARN,
   GROUP_SYNC_ALERT_TOPIC_NAME,
   GROUP_SYNC_ROLE_NAME,
@@ -2099,5 +2104,328 @@ describe("logging", () => {
     assert.equal(ref, emailRef("alice@goodparty.org"));
     assert.ok(!ref.includes("alice"));
     assert.ok(!ref.includes("goodparty"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The abort split: one transient failure is not a page, and two in a row is.
+//
+// The requirement is "a single transient error should not page, provided the
+// next run converges", and the principle behind it is that an abort you can
+// retry is not the same event as an abort you cannot. These tests pin both
+// halves: the classification itself, and the window that turns it into an
+// alarm state. The window is asserted against CloudWatch's M-of-N rule rather
+// than by restating `evaluationPeriods`, because the M is the part that would
+// be wrong if it were left implicit (`AlarmThatSendsEmail`'s "M out of N"
+// section, and the `datapointsToAlarm` API docs).
+// ---------------------------------------------------------------------------
+
+describe("abort classification", () => {
+  it("sorts every reason into exactly one class, with no leftovers", () => {
+    // The map is `satisfies Record<SyncAbortReason, AbortClass>`, so tsc catches
+    // a missing or invented key. This is the runtime half: the two lists the
+    // alarms are built from must be disjoint and cover the union.
+    const reasons = Object.keys(ABORT_REASON_CLASS);
+    assert.equal(new Set(reasons).size, reasons.length);
+    for (const reason of reasons) {
+      const value = ABORT_REASON_CLASS[reason as keyof typeof ABORT_REASON_CLASS];
+      assert.ok(
+        value === "non-transient" || value === "transient",
+        `${reason} has class ${String(value)}`,
+      );
+    }
+    const transient = reasons.filter(
+      (reason) => ABORT_REASON_CLASS[reason as keyof typeof ABORT_REASON_CLASS] === "transient",
+    );
+    const nonTransient = reasons.filter(
+      (reason) => ABORT_REASON_CLASS[reason as keyof typeof ABORT_REASON_CLASS] === "non-transient",
+    );
+    assert.deepEqual([...transient].sort(), [
+      "ambiguous-user",
+      "apply-failed",
+      "identity-read-failed",
+      "source-read-failed",
+    ]);
+    assert.deepEqual([...nonTransient].sort(), [
+      "domain-wide-membership",
+      "invalid-config",
+      "removal-cap",
+      "reserved-target",
+    ]);
+  });
+
+  it("puts each reason in the class the requirement names, and says why for ambiguous-user", () => {
+    // The two that are decisions rather than judgement calls. `removal-cap`
+    // stays loud on the first occurrence and keeps its own alarm; it is never
+    // quieted by being put in the slower class.
+    assert.equal(ABORT_REASON_CLASS["removal-cap"], "non-transient");
+    assert.equal(ABORT_REASON_CLASS["invalid-config"], "non-transient");
+    assert.equal(ABORT_REASON_CLASS["reserved-target"], "non-transient");
+    assert.equal(
+      ABORT_REASON_CLASS["domain-wide-membership"],
+      "non-transient",
+    );
+    assert.equal(ABORT_REASON_CLASS["source-read-failed"], "transient");
+    assert.equal(ABORT_REASON_CLASS["identity-read-failed"], "transient");
+    assert.equal(ABORT_REASON_CLASS["apply-failed"], "transient");
+    // `ambiguous-user` is a deliberate conflict, not eventual consistency. It is
+    // classified transient on the narrow ground that a genuine duplicate fails
+    // every run and so still reaches an alarm on the second one, while a
+    // just-created user the identity store has not indexed yet would clear. The
+    // comment beside the map records that; this pins the decision.
+    assert.equal(ABORT_REASON_CLASS["ambiguous-user"], "transient");
+  });
+
+  it("stamps the class on every sync.aborted line the run can emit", async () => {
+    const abortReasons = [
+      "source-read-failed",
+      "removal-cap",
+      "reserved-target",
+    ] as const;
+    for (const reason of abortReasons) {
+      const log = memoryLogger();
+      const metrics = memoryMetrics();
+      const pairFor = pair({
+        ...(reason === "removal-cap"
+          ? { mode: "apply" as const }
+          : {}),
+        ...(reason === "reserved-target"
+          ? { targetGroupId: ADMINS_GROUP_ID }
+          : {}),
+      });
+      const calls: string[] = [];
+      await runSync({
+        config: { pollIntervalSeconds: 900, pairs: [pairFor] },
+        directory: fakeDirectory({
+          pages:
+            reason === "source-read-failed"
+              ? [new Error("500 backendError")]
+              : [
+                  {
+                    members: Array.from({ length: 3 }, (_, i) =>
+                      member(`gone-${i}@goodparty.org`, "USER"),
+                    ),
+                  },
+                ],
+        }),
+        identityFor: () =>
+          fakeIdentity({
+            memberships: Array.from({ length: 20 }, (_, i) => ({
+              userId: `u-gone-${i}`,
+              membershipId: `m-gone-${i}`,
+            })),
+            calls,
+          }),
+        metrics: metrics.metrics,
+        notify: noopNotifier,
+        log: log.log,
+        now: () => 0,
+      });
+
+      const aborted = log.events.find((entry) => entry.event === "sync.aborted");
+      assert.equal(aborted?.fields.reason, reason);
+      assert.equal(
+        aborted?.fields.abortClass,
+        ABORT_REASON_CLASS[reason],
+        `${reason} must carry its class on the log line`,
+      );
+    }
+  });
+
+  it("stamps the class on a pair-skipping abort too, not only a pair that ran", async () => {
+    // `recordAbort` is a separate path from `finish()`; both have to carry the
+    // field or the filter silently misses the class one of them emits.
+    const log = memoryLogger();
+    const outcomes = await runSync({
+      config: {
+        pollIntervalSeconds: 900,
+        pairs: [pair({ id: "broken", sourceGroupEmail: "nope" })],
+      },
+      directory: fakeDirectory({ pages: [{ members: [] }] }),
+      identityFor: () => fakeIdentity({ memberships: [], calls: [] }),
+      metrics: memoryMetrics().metrics,
+      notify: noopNotifier,
+      log: log.log,
+      now: () => 0,
+    });
+    assert.equal(outcomes[0].aborted?.reason, "invalid-config");
+    const aborted = log.events.find((entry) => entry.event === "sync.aborted");
+    assert.equal(aborted?.fields.abortClass, "non-transient");
+  });
+});
+
+describe("the two abort alarms", () => {
+  it("pages the non-transient class on the first occurrence, one period", () => {
+    const spec = ABORT_ALARM_SPECS["non-transient"];
+    assert.equal(spec.evaluationPeriods, 1);
+    assert.equal(spec.datapointsToAlarm, 1);
+    // The whole point of the class: no waiting.
+    assert.equal(spec.evaluationPeriods - spec.datapointsToAlarm, 0);
+  });
+
+  it("requires two consecutive transient aborts, both periods breaching", () => {
+    const spec = ABORT_ALARM_SPECS.transient;
+    assert.equal(spec.evaluationPeriods, 2);
+    // Not optional. CloudWatch's M-of-N default is M = 1, so `evaluationPeriods:
+    // 2` on its own fires on either period; both numbers are explicit for that
+    // reason. `evaluationPeriods - datapointsToAlarm === 0` is exactly "no quiet
+    // period is tolerated in the window", which is what "two in a row" means.
+    assert.equal(spec.datapointsToAlarm, 2);
+    assert.equal(spec.evaluationPeriods - spec.datapointsToAlarm, 0);
+  });
+
+  it("does not alarm on a single abort followed by a normal run", () => {
+    // The check the requirement asks for, computed with CloudWatch's evaluation
+    // rule rather than asserted from the config: an M-of-N alarm is ALARM when
+    // at least M of the N most recent periods breach, and NOT when fewer than
+    // M do. Two intervals, one abort, one success, in both orders.
+    const { evaluationPeriods: n, datapointsToAlarm: m } =
+      ABORT_ALARM_SPECS.transient;
+    const alarms = (breaching: number): boolean => breaching >= m;
+
+    assert.equal(alarms(1), false, "abort then converged must not alarm");
+    assert.equal(alarms(0), false, "two clean runs must not alarm");
+    // `1, 0` and `0, 1` are both one breaching datapoint out of two, so
+    // neither is "two consecutive" whatever order the runs came in.
+    for (const window of [
+      [1, 0],
+      [0, 1],
+    ]) {
+      const breaching = window.filter((value) => value >= 1).length;
+      assert.ok(
+        breaching < m,
+        `window ${window.join(",")} has ${breaching} of ${n} breaching`,
+      );
+      assert.equal(alarms(breaching), false, `window ${window.join(",")}`);
+    }
+    assert.equal(n, 2);
+    // Two in a row does, and that is the event the alarm exists for.
+    assert.equal(alarms(2), true);
+  });
+
+  it("names the reasons it covers in its own description, in the voice of the others", () => {
+    // A description that does not say what it means is how an operator learns to
+    // ignore the mail. Both name their class's reasons and what to do.
+    assert.match(ABORT_ALARM_SPECS["non-transient"].description, /retry cannot fix/);
+    assert.match(ABORT_ALARM_SPECS["non-transient"].description, /invalid-config/);
+    assert.match(ABORT_ALARM_SPECS["non-transient"].description, /removal-cap/);
+    assert.match(ABORT_ALARM_SPECS["non-transient"].description, /pages on the first occurrence/);
+    assert.match(ABORT_ALARM_SPECS.transient.description, /two consecutive runs/);
+    assert.match(ABORT_ALARM_SPECS.transient.description, /source-read-failed/);
+    assert.match(ABORT_ALARM_SPECS.transient.description, /not converging/);
+    // The backstop is named, because it is why one transient failure can be
+    // quiet: a run that stops happening at all still pages.
+    assert.match(ABORT_ALARM_SPECS.transient.description, /heartbeat/);
+  });
+
+  it("gives each class its own filter and its own metric, and neither is deleted", () => {
+    assert.deepEqual(
+      ABORT_CLASSES.map((entry) => entry.abortClass),
+      ["non-transient", "transient"],
+    );
+    // The non-transient class keeps the existing `Aborted` name, so a dashboard
+    // or saved query on `Aborted` still sees what it did before.
+    assert.equal(ABORT_CLASS_METRICS["non-transient"], "Aborted");
+    assert.equal(ABORT_CLASS_METRICS.transient, "AbortedTransient");
+    // Two resources of each kind, so no alarm lost its action and none was
+    // dropped to make room.
+    assert.equal(ABORT_CLASSES.length, 2);
+  });
+
+  it("publishes both abort alarms, and the removal-cap and heartbeat ones, to the topic", () => {
+    // The count of things that reach the topic must not shrink. Read the source
+    // rather than standing up Pulumi, the way the sheriff and grant tests do.
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "group-sync-lambda.ts"),
+      "utf8",
+    );
+    const alarmActions = source.match(/alarmActions: \[alertTopic\.arn\]/g) ?? [];
+    // The two abort alarms, the removal-cap alarm, per-pair removals and
+    // per-pair heartbeats. The two abort ones replaced one, so the total grew.
+    assert.ok(
+      alarmActions.length >= 3,
+      `expected at least the abort pair, the cap and the pair loops; got ${alarmActions.length}`,
+    );
+    // Both filters write `1` with a `defaultValue`, or a quiet interval would be
+    // a hole rather than a zero and the transient window would mean nothing.
+    // Read the whole filter block, up to the removal-cap filter, and assert on
+    // each of the two in it.
+    const filterBlock = source.slice(
+      source.indexOf("const nonTransientFilter"),
+      source.indexOf("groupSyncRemovalCapFilter"),
+    );
+    assert.equal(
+      (filterBlock.match(/defaultValue: "0"/g) ?? []).length,
+      2,
+      "both abort filters need a default value",
+    );
+    assert.match(filterBlock, /abortFilterPattern\("non-transient"\)/);
+    assert.match(filterBlock, /abortFilterPattern\("transient"\)/);
+    // The non-transient pair keeps the names it had, so the alarm that already
+    // paged is not deleted and recreated by this change.
+    assert.match(source, /"groupSyncAbortedFilter",/);
+    assert.match(source, /name: `\$\{NAME\}-aborted`,/);
+    assert.match(source, /"groupSyncAbortedAlarm",/);
+  });
+
+  it("keeps the heartbeat exactly as it was, as the backstop", () => {
+    // The transient class is quiet on the first occurrence *because* this alarm
+    // fires on two silent intervals regardless of reason. A change here would
+    // remove the safety net the quieter abort alarm leans on.
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "group-sync-lambda.ts"),
+      "utf8",
+    );
+    const heartbeat = source.slice(source.indexOf("groupSyncHeartbeat-"));
+    assert.match(heartbeat, /metricName: "Success"/);
+    assert.match(heartbeat, /evaluationPeriods: 2/);
+    assert.match(heartbeat, /comparisonOperator: "LessThanThreshold"/);
+    assert.match(heartbeat, /treatMissingData: "breaching"/);
+  });
+
+  it("leaves POLL_INTERVAL_SECONDS and the removal cap's own alarm alone", () => {
+    assert.equal(POLL_INTERVAL_SECONDS, 15 * 60);
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "group-sync-lambda.ts"),
+      "utf8",
+    );
+    const capAlarm = source.slice(
+      source.indexOf("groupSyncRemovalCapAlarm"),
+      source.indexOf("groupSyncRemovals-"),
+    );
+    assert.match(capAlarm, /metricName: "RemovalCapTripped"/);
+    assert.match(capAlarm, /evaluationPeriods: 1/);
+    assert.match(capAlarm, /alarmActions: \[alertTopic\.arn\]/);
+  });
+});
+
+describe("the abort filters", () => {
+  it("matches every reason in its own class and no reason in the other", () => {
+    // The filter is generated from the classification, so this is the join
+    // between the two: the pattern a class publishes must name exactly that
+    // class's reasons. A reason in neither pattern would be an abort no alarm
+    // ever sees, which is the failure mode the split could introduce.
+    for (const abortClass of ["non-transient", "transient"] as const) {
+      const pattern = abortFilterPattern(abortClass);
+      for (const [reason, reasonClass] of Object.entries(ABORT_REASON_CLASS)) {
+        const named = pattern.includes(`$.reason = "${reason}"`);
+        assert.equal(
+          named,
+          reasonClass === abortClass,
+          `${reason} (${reasonClass}) in the ${abortClass} pattern: ${pattern}`,
+        );
+      }
+    }
+  });
+
+  it("is a JSON pattern over the fields sync.aborted actually carries", () => {
+    const pattern = abortFilterPattern("transient");
+    // Both fields are on every line `run.ts` emits, so the filter needs no new
+    // field and no handler change to read them.
+    assert.match(pattern, /^\{\s\$/);
+    assert.match(pattern, /\$\.audit = "sync\.aborted"/);
+    assert.match(pattern, /\$\.reason = "source-read-failed"/);
+    assert.match(pattern, /\|\|/);
+    assert.match(pattern, /\}$/);
   });
 });

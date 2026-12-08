@@ -16,6 +16,8 @@ import {
   RESERVED_TARGET_GROUP_IDS,
   SYNC_CONFIG,
   SYNC_PAIRS,
+  reasonsInClass,
+  type AbortClass,
 } from "./group-sync/config";
 
 /**
@@ -220,6 +222,137 @@ export const buildGroupSyncCode = (): pulumi.asset.AssetArchive => {
     "handler.js": new pulumi.asset.StringAsset(output.text),
   });
 };
+
+/**
+ * The metric each class's filter publishes and its alarm reads.
+ *
+ * Both names are explicit rather than one name with a dimension, because the
+ * two alarms ask different questions -- "did something happen that a human must
+ * act on now" and "has the job failed to converge twice running" -- and a
+ * dimension would make the answer depend on the alarm naming it correctly and
+ * on the reader knowing what an empty dimension means.
+ *
+ * `Aborted` keeps its name for the class that pages on the first occurrence,
+ * so the alarm that existed before the split still reads a metric called what it
+ * read before, now carrying only the reasons it should not wait for. Every abort
+ * is still published as `Aborted` by the handler itself, with `PairId` and
+ * `Reason` dimensions (`group-sync/run.ts`), so a dashboard or an operator
+ * query that wants all of them keeps getting all of them.
+ */
+const abortMetricName = (abortClass: AbortClass): string =>
+  abortClass === "non-transient" ? "Aborted" : "AbortedTransient";
+
+export const ABORT_CLASS_METRICS: Readonly<Record<AbortClass, string>> = {
+  "non-transient": abortMetricName("non-transient"),
+  transient: abortMetricName("transient"),
+};
+
+/** The two abort classes, in the order the filters and alarms are created. */
+const ABORT_CLASS_ORDER: readonly AbortClass[] = ["non-transient", "transient"];
+
+/**
+ * The log filter pattern for one class, generated from the classification
+ * rather than written out.
+ *
+ * It matches the `Reason` field `sync.aborted` already carries, which is the
+ * instruction that kept this from needing a new field and from a pattern that
+ * could drift: add a reason to `ABORT_REASON_CLASS` and it appears here on the
+ * next apply with no second list to update. Matching the reason rather than the
+ * handler's derived `abortClass` also means a log line from a handler deployed
+ * before that field existed still matches, so a rollback keeps its alarms
+ * working.
+ */
+export const abortFilterPattern = (abortClass: AbortClass): string => {
+  const reasons = reasonsInClass(abortClass);
+  const clause = reasons
+    .map((reason) => `$.reason = "${reason}"`)
+    .join(" || ");
+  return `{ $.audit = "sync.aborted" && (${clause}) }`;
+};
+
+/**
+ * Each abort alarm's window and its description, as data, so a test can assert
+ * "a single abort followed by a converging run does not page" without a Pulumi
+ * runtime and without restating the numbers.
+ *
+ * The metric each alarm reads is a sum of `defaultValue: 0` filter datapoints,
+ * one per minute, so a *period* of `POLL_INTERVAL_SECONDS` turns one poll
+ * interval into one datapoint. The transient alarm then sets
+ * `evaluationPeriods: 2` with `datapointsToAlarm: 2`, which requires **both**
+ * the current interval and the one before it to breach:
+ *
+ * | Runs (oldest first)          | Datapoints | Breaching | Alarm |
+ * | ---------------------------- | ---------- | --------- | ----- |
+ * | converged, aborted           | 0, 1       | 1 of 2    | OK    |
+ * | aborted, converged           | 1, 0       | 1 of 2    | OK    |
+ * | aborted, aborted             | 1, 1       | 2 of 2    | ALARM |
+ *
+ * `evaluationPeriods: 2` alone does not express that. Without
+ * `datapointsToAlarm` CloudWatch treats the alarm as M-of-N with M equal to 1,
+ * so a single breaching period in either slot fires it; that is the trap this
+ * split would have walked into by copying the heartbeat's `evaluationPeriods: 2`
+ * shape, which works there only because `treatMissingData: breaching` and a
+ * `LessThanThreshold` comparison make both periods breaching by construction.
+ * Here both numbers are explicit. `treatMissingData: notBreaching` on the alarm
+ * means a gap in data can never be the second half of "two in a row".
+ *
+ * What a *period* holds, since the metric is periodic and the schedule is not
+ * the period boundary: the filter publishes one datapoint per minute, and the
+ * alarm sums 15 of them, so a period is one poll interval's worth of aborts
+ * regardless of where inside it a run landed. One `sync.aborted` line is one
+ * timestamp and therefore contributes to exactly one period -- it cannot be
+ * split across two -- so "two periods breaching" means two distinct intervals
+ * in which a transient abort happened, which is the event this alarm is for.
+ * A run that lands near a period edge may land in either, but never in both,
+ * so the window can be at most one interval loose on the boundary; it can
+ * never manufacture a second breaching period out of a single abort.
+ */
+export const ABORT_ALARM_SPECS: Readonly<
+  Record<
+    AbortClass,
+    {
+      evaluationPeriods: number;
+      datapointsToAlarm: number;
+      description: string;
+    }
+  >
+> = {
+  "non-transient": {
+    // First occurrence, one period: a retry cannot fix any of these, so the
+    // page is owed now rather than after another interval of the job not
+    // converging. This is the alarm that existed before the split, with its
+    // reasons narrowed to the ones it should never have waited for.
+    evaluationPeriods: 1,
+    datapointsToAlarm: 1,
+    description: `A group sync pair aborted for a reason a retry cannot fix (${reasonsInClass(
+      "non-transient",
+    ).join(", ")}): the pair list is malformed, a target sheriff manages was configured, the source group carries a domain-wide membership, or the removal cap tripped. Nothing was applied for that pair, and the next run will abort the same way, so this pages on the first occurrence. Read the sync.aborted log line for the reason and the detail; the removal cap also pages on its own alarm.`,
+  },
+  transient: {
+    // Two consecutive poll intervals, both breaching. One transient abort
+    // followed by a converging run is exactly what this must not page for.
+    evaluationPeriods: 2,
+    datapointsToAlarm: 2,
+    description: `Group sync pairs aborted for a reason that may clear on its own (${reasonsInClass(
+      "transient",
+    ).join(", ")}) in two consecutive runs. One transient failure -- a Google Directory 5xx, throttling, a write that failed its retries -- is expected, and the next run usually converges, which is why a single one does not page. Two in a row means the job is not converging: read the sync.aborted log lines for both runs. The per-pair heartbeat alarm is the backstop if runs stop happening at all.`,
+  },
+};
+
+/** The filter, the metric and the alarm for each class, in one list. */
+export const ABORT_CLASSES: ReadonlyArray<{
+  abortClass: AbortClass;
+  metricName: string;
+  alarm: {
+    evaluationPeriods: number;
+    datapointsToAlarm: number;
+    description: string;
+  };
+}> = ABORT_CLASS_ORDER.map((abortClass) => ({
+  abortClass,
+  metricName: ABORT_CLASS_METRICS[abortClass],
+  alarm: ABORT_ALARM_SPECS[abortClass],
+}));
 
 export const createGroupSync = (args: { provider: aws.Provider }) => {
   const { provider } = args;
@@ -440,21 +573,53 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
   // differ by dimensions, which is why each alarm below names its dimensions
   // explicitly.
 
-  new aws.cloudwatch.LogMetricFilter(
+  // The non-transient filter is the filter that already exists, kept under its
+  // own name and logical name so this change does not delete and recreate the
+  // alarm that actually paged: only its pattern narrows, to the reasons a retry
+  // cannot fix. CloudWatch now produces `Aborted` for those and for nothing
+  // else, which is what makes the existing alarm mean "a human has to act now".
+  const nonTransientFilter = new aws.cloudwatch.LogMetricFilter(
     "groupSyncAbortedFilter",
     {
       name: `${NAME}-aborted`,
       logGroupName: logGroup.name,
-      pattern: `{ $.audit = "sync.aborted" }`,
+      pattern: abortFilterPattern("non-transient"),
       metricTransformation: {
         namespace: GROUP_SYNC_METRIC_NAMESPACE,
-        name: "Aborted",
+        name: ABORT_CLASS_METRICS["non-transient"],
         value: "1",
+        // Not a dimension, so the default is allowed. It is also what makes the
+        // alarm's window a sum of zeros rather than a hole: a run that aborted
+        // nothing contributes 0 to every minute it did not occur.
         defaultValue: "0",
       },
     },
     { provider, dependsOn: [logGroup] },
   );
+
+  // The transient filter is new, and its pattern is generated from the same
+  // classification (`abortFilterPattern`), so the reasons are not restated here
+  // and a new reason cannot land in the log and in no alarm.
+  const transientFilter = new aws.cloudwatch.LogMetricFilter(
+    "groupSyncAbortedFilter-transient",
+    {
+      name: `${NAME}-aborted-transient`,
+      logGroupName: logGroup.name,
+      pattern: abortFilterPattern("transient"),
+      metricTransformation: {
+        namespace: GROUP_SYNC_METRIC_NAMESPACE,
+        name: ABORT_CLASS_METRICS.transient,
+        value: "1",
+        // The same reasoning as above, and more load-bearing here: the
+        // transient alarm's window is two periods, so a hole in either would
+        // leave the alarm unable to say "two in a row".
+        defaultValue: "0",
+      },
+    },
+    { provider, dependsOn: [logGroup] },
+  );
+
+  const abortFilters = [nonTransientFilter, transientFilter];
 
   new aws.cloudwatch.LogMetricFilter(
     "groupSyncRemovalCapFilter",
@@ -472,30 +637,62 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
     { provider, dependsOn: [logGroup] },
   );
 
-  // Any abort -- a source read, the cap, an invalid pair, a failed write. This
-  // is the "failures" alarm: a sync that did not complete is a sync that did
-  // not happen, and it must not be silent.
-  const abortedAlarm = new aws.cloudwatch.MetricAlarm(
+  // The two abort alarms, from the two specs above. Neither replaces a paging
+  // path: the non-transient one keeps the logical name and alarm name it had, so
+  // it is the same alarm with a narrower pattern, and the transient one covers
+  // the reasons that no longer page immediately on two consecutive aborts. Both
+  // publish to the same topic.
+  const buildAbortAlarm = (
+    logicalName: string,
+    name: string,
+    abortClass: AbortClass,
+  ) => {
+    const { metricName, alarm } = ABORT_CLASSES.find(
+      (entry) => entry.abortClass === abortClass,
+    )!;
+    return new aws.cloudwatch.MetricAlarm(
+      logicalName,
+      {
+        name,
+        alarmDescription: alarm.description,
+        namespace: GROUP_SYNC_METRIC_NAMESPACE,
+        metricName,
+        statistic: "Sum",
+        period: POLL_INTERVAL_SECONDS,
+        evaluationPeriods: alarm.evaluationPeriods,
+        // Explicit, because the default is `evaluationPeriods` and the whole
+        // point of the transient alarm is that both periods must breach.
+        datapointsToAlarm: alarm.datapointsToAlarm,
+        threshold: 1,
+        comparisonOperator: "GreaterThanOrEqualToThreshold",
+        // The filter's `defaultValue` means a run that aborted nothing still
+        // contributes zeros, so a quiet interval is a 0 and not a hole. This
+        // only covers the window before the first log line, and it matters
+        // most for the transient alarm: no data must never be the second half
+        // of "two in a row".
+        treatMissingData: "notBreaching",
+        alarmActions: [alertTopic.arn],
+        tags: TAGS,
+      },
+      { provider, dependsOn: [alertTopic] },
+    );
+  };
+
+  // The alarm that already existed, same logical name and same alarm name, so
+  // an operator's bookmarks and alarm history survive the change.
+  const nonTransientAlarm = buildAbortAlarm(
     "groupSyncAbortedAlarm",
-    {
-      name: `${NAME}-aborted`,
-      alarmDescription:
-        "A group sync pair aborted: the source or directory read failed, a pair was invalid, or a write failed after retries. Nothing was applied for that pair.",
-      namespace: GROUP_SYNC_METRIC_NAMESPACE,
-      metricName: "Aborted",
-      statistic: "Sum",
-      period: POLL_INTERVAL_SECONDS,
-      evaluationPeriods: 1,
-      threshold: 1,
-      comparisonOperator: "GreaterThanOrEqualToThreshold",
-      // The filter's `defaultValue` means there is always data; this covers
-      // only the window before the first log line.
-      treatMissingData: "notBreaching",
-      alarmActions: [alertTopic.arn],
-      tags: TAGS,
-    },
-    { provider, dependsOn: [alertTopic] },
+    `${NAME}-aborted`,
+    "non-transient",
   );
+
+  const transientAlarm = buildAbortAlarm(
+    "groupSyncAbortedAlarm-transient",
+    `${NAME}-aborted-transient`,
+    "transient",
+  );
+
+  const abortedAlarms = [nonTransientAlarm, transientAlarm];
 
   // The removal cap tripping is not an error -- it is the guard working -- but
   // it is exactly the event a human has to look at, so it pages on its own.
@@ -583,7 +780,8 @@ export const createGroupSync = (args: { provider: aws.Provider }) => {
     logGroup,
     rule,
     alertTopic,
-    abortedAlarm,
+    abortFilters,
+    abortedAlarms,
     removalCapAlarm,
     removalsAlarms,
     heartbeatAlarms,

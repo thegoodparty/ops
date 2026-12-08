@@ -34,7 +34,7 @@
 import { createSign } from "node:crypto";
 
 import { SyncAbortError } from "./errors";
-import type { DirectoryClient } from "./source";
+import { DirectoryRequestError, type DirectoryClient } from "./source";
 
 /**
  * The three delegated scopes, and the whole of the job's Google access.
@@ -181,11 +181,18 @@ type UserResource = {
  * Builds the Directory client over an access token obtained once per client
  * (one per invocation, which is one run of every pair).
  *
- * Every failure is a `SyncAbortError("source-read-failed")`: the plan's rule is
- * that "any error, any non-2xx, or a page chain that ends without exhausting
- * the token aborts the pair ... a failed or partially paginated read is never
- * treated as an empty group". `./source` turns the throw into the abort; this
- * layer only has to not swallow anything.
+ * Every failure is a `SyncAbortError("source-read-failed")` or, for a non-2xx
+ * from the Directory API itself, a `DirectoryRequestError` carrying the HTTP
+ * status: the plan's rule is that "any error, any non-2xx, or a page chain that
+ * ends without exhausting the token aborts the pair ... a failed or partially
+ * paginated read is never treated as an empty group". `./source` turns either
+ * into the abort; this layer only has to not swallow anything.
+ *
+ * The status is on the error rather than in the message because the read's
+ * retry decides on it (`isRetryableStatus`): a 503 or a 429 is worth another
+ * attempt, a 403 or a 404 is a real answer. The token exchange has no such
+ * retry -- it is one call at the start of a run, and a failure there is the
+ * same abort -- so it stays a `SyncAbortError`.
  */
 export const createDirectoryClient = async (options: {
   keyJson: string;
@@ -245,8 +252,11 @@ export const createDirectoryClient = async (options: {
       },
     });
     if (!response.ok) {
-      throw new SyncAbortError(
-        "source-read-failed",
+      // Typed, not a plain abort: `./source` retries this one on 5xx and 429.
+      // The message is what a failed read puts in its `sync.aborted` detail, so
+      // it still names the status.
+      throw new DirectoryRequestError(
+        response.status,
         `Google Directory request failed with HTTP ${response.status}`,
       );
     }

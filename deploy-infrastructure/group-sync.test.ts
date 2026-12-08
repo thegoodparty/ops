@@ -10,8 +10,11 @@ import {
 import { diff, type SourceMember, type TargetMembership } from "./group-sync/diff";
 import { evaluateRemovalCap, isReservedTarget } from "./group-sync/guards";
 import {
+  DirectoryRequestError,
   fetchSourceMembers,
   isAllowlisted,
+  SOURCE_READ_ATTEMPTS,
+  SOURCE_READ_RETRY_BASE_MS,
   SourceReadError,
   type DirectoryClient,
   type DirectoryMember,
@@ -540,5 +543,318 @@ describe("fetchSourceMembers", () => {
       allowlist: ALLOW,
     });
     assert.deepEqual(result.emails, ["alice@goodparty.org"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The bounded retry on the source read.
+//
+// The asymmetry this closes: the write path retried throttling (`./group-sync/
+// identity`) and the read path threw on its first failure, so one flaky Google
+// minute became a page. The tests below pin the three things that make the
+// retry safe rather than merely lenient: it retries 5xx and 429 and nothing
+// else, it is bounded, and it never turns a partial read into a source set.
+// ---------------------------------------------------------------------------
+
+describe("the source read retry", () => {
+  const GROUP = "engineers@goodparty.org";
+  const ALLOW = ["@goodparty.org"];
+
+  /** A sleeping stub that records the delays instead of waiting for them. */
+  const fakeSleep = (): { sleep: (ms: number) => Promise<void>; delays: number[] } => {
+    const delays: number[] = [];
+    return {
+      delays,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+    };
+  };
+
+  /** A response-shaped error, as the transport would throw it. */
+  const httpError = (status: number): DirectoryRequestError =>
+    new DirectoryRequestError(status, `Google Directory request failed with HTTP ${status}`);
+
+  it("retries a 503 and returns the complete set", async () => {
+    // The exact shape of the incident: one 503 on groups.get, the next attempt
+    // succeeds. The full member set comes back -- not an empty one, and not a
+    // partial one.
+    let calls = 0;
+    const { sleep, delays } = fakeSleep();
+    const client: DirectoryClient = {
+      async getGroup() {
+        calls += 1;
+        if (calls === 1) throw httpError(503);
+        return { id: "group-1", email: GROUP };
+      },
+      async listMembers() {
+        return {
+          members: [user("alice@goodparty.org"), user("bob@goodparty.org")],
+        };
+      },
+      async getUser() {
+        return {};
+      },
+    };
+
+    const result = await fetchSourceMembers({
+      client,
+      groupEmail: GROUP,
+      allowlist: ALLOW,
+      retry: { sleep },
+    });
+
+    assert.deepEqual(result.emails, ["alice@goodparty.org", "bob@goodparty.org"]);
+    assert.equal(calls, 2);
+    // One backoff, and it is short: the budget is seconds, not minutes. The
+    // jitter is +/-50% around the base, so the assertion is a ceiling rather
+    // than an equality.
+    assert.equal(delays.length, 1);
+    assert.ok(delays[0] <= SOURCE_READ_RETRY_BASE_MS * 1.5, String(delays[0]));
+  });
+
+  it("retries a 429, which is throttling and not a real answer", async () => {
+    let calls = 0;
+    const client: DirectoryClient = {
+      async getGroup() {
+        calls += 1;
+        if (calls === 1) throw httpError(429);
+        return { id: "group-1", email: GROUP };
+      },
+      async listMembers() {
+        return { members: [user("alice@goodparty.org")] };
+      },
+      async getUser() {
+        return {};
+      },
+    };
+    const { sleep } = fakeSleep();
+    const result = await fetchSourceMembers({
+      client,
+      groupEmail: GROUP,
+      allowlist: ALLOW,
+      retry: { sleep },
+    });
+    assert.deepEqual(result.emails, ["alice@goodparty.org"]);
+    assert.equal(calls, 2);
+  });
+
+  it("throws after N attempts on a persistent 503, and says how many it made", async () => {
+    // Bounded: a source that is really down must abort the pair, not loop.
+    let calls = 0;
+    const client: DirectoryClient = {
+      async getGroup() {
+        calls += 1;
+        throw httpError(503);
+      },
+      async listMembers() {
+        return { members: [] };
+      },
+      async getUser() {
+        return {};
+      },
+    };
+    const { sleep } = fakeSleep();
+
+    await assert.rejects(
+      fetchSourceMembers({
+        client,
+        groupEmail: GROUP,
+        allowlist: ALLOW,
+        retry: { sleep },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SourceReadError);
+        assert.equal(err.reason, "source-read-failed");
+        // The log line has to explain itself, so the count is in the message.
+        assert.match(err.message, new RegExp(`after ${SOURCE_READ_ATTEMPTS} attempt`));
+        assert.match(err.message, /503/);
+        return true;
+      },
+    );
+    assert.equal(calls, SOURCE_READ_ATTEMPTS);
+  });
+
+  it("does not retry a 403 or a 404", async () => {
+    // A 403 is a permissions answer and a 404 is a config typo. Neither gets
+    // better by asking again, and retrying one spends the function's clock.
+    for (const status of [403, 404]) {
+      let calls = 0;
+      const { sleep, delays } = fakeSleep();
+      const client: DirectoryClient = {
+        async getGroup() {
+          calls += 1;
+          throw httpError(status);
+        },
+        async listMembers() {
+          return { members: [] };
+        },
+        async getUser() {
+          return {};
+        },
+      };
+
+      await assert.rejects(
+        fetchSourceMembers({
+          client,
+          groupEmail: GROUP,
+          allowlist: ALLOW,
+          retry: { sleep },
+        }),
+        (err: unknown) => {
+          assert.ok(err instanceof SourceReadError);
+          assert.equal(err.reason, "source-read-failed");
+          // One attempt, and the message says so.
+          assert.match(err.message, /after 1 attempt\(s\)/);
+          return true;
+        },
+      );
+      assert.equal(calls, 1, `HTTP ${status} must not be retried`);
+      assert.deepEqual(delays, []);
+    }
+  });
+
+  it("retries a member page, and returns every page once", async () => {
+    // The retry wraps the single page call, not the pagination loop: a retried
+    // page must not duplicate the members it already contributed.
+    let pageTwoCalls = 0;
+    const client: DirectoryClient = {
+      async getGroup() {
+        return { id: "group-1", email: GROUP };
+      },
+      async listMembers({ pageToken }) {
+        if (!pageToken) {
+          return {
+            members: [user("alice@goodparty.org")],
+            nextPageToken: "page-2",
+          };
+        }
+        pageTwoCalls += 1;
+        if (pageTwoCalls === 1) throw httpError(503);
+        return { members: [user("bob@goodparty.org")] };
+      },
+      async getUser() {
+        return {};
+      },
+    };
+    const { sleep } = fakeSleep();
+
+    const result = await fetchSourceMembers({
+      client,
+      groupEmail: GROUP,
+      allowlist: ALLOW,
+      retry: { sleep },
+    });
+
+    assert.deepEqual(result.emails, ["alice@goodparty.org", "bob@goodparty.org"]);
+    assert.equal(pageTwoCalls, 2);
+  });
+
+  it("throws rather than returning a partial set when a page fails its attempts", async () => {
+    // The property the whole job hangs on, now that a retry exists: exhausting
+    // the attempts on page two still yields no source set at all.
+    let pageTwoCalls = 0;
+    const client: DirectoryClient = {
+      async getGroup() {
+        return { id: "group-1", email: GROUP };
+      },
+      async listMembers({ pageToken }) {
+        if (!pageToken) {
+          return {
+            members: [user("alice@goodparty.org")],
+            nextPageToken: "page-2",
+          };
+        }
+        pageTwoCalls += 1;
+        throw httpError(500);
+      },
+      async getUser() {
+        return {};
+      },
+    };
+    const { sleep } = fakeSleep();
+
+    await assert.rejects(
+      fetchSourceMembers({
+        client,
+        groupEmail: GROUP,
+        allowlist: ALLOW,
+        retry: { sleep },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof SourceReadError);
+        assert.equal(err.reason, "source-read-failed");
+        // The message names the page, so the log says where the chain broke.
+        assert.match(err.message, /page page-2/);
+        assert.match(err.message, new RegExp(`after ${SOURCE_READ_ATTEMPTS} attempt`));
+        return true;
+      },
+    );
+    // Page two was attempted the full number of times, and page one's member
+    // was never returned.
+    assert.equal(pageTwoCalls, SOURCE_READ_ATTEMPTS);
+  });
+
+  it("does not retry an error that is not a typed HTTP answer", async () => {
+    // A bug or a malformed response is not evidence that Google is briefly
+    // unavailable, so it propagates on the first throw.
+    let calls = 0;
+    const { sleep, delays } = fakeSleep();
+    const client: DirectoryClient = {
+      async getGroup() {
+        calls += 1;
+        throw new Error("boom");
+      },
+      async listMembers() {
+        return { members: [] };
+      },
+      async getUser() {
+        return {};
+      },
+    };
+    await assert.rejects(
+      fetchSourceMembers({
+        client,
+        groupEmail: GROUP,
+        allowlist: ALLOW,
+        retry: { sleep },
+      }),
+      (err: unknown) => err instanceof SourceReadError,
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(delays, []);
+  });
+
+  it("stops retrying once the read's total backoff budget is spent", async () => {
+    // Bounded by time as well as by attempts: a group with many pages must not
+    // get its own budget per page.
+    let calls = 0;
+    const client: DirectoryClient = {
+      async getGroup() {
+        calls += 1;
+        throw httpError(503);
+      },
+      async listMembers() {
+        return { members: [] };
+      },
+      async getUser() {
+        return {};
+      },
+    };
+    const { sleep, delays } = fakeSleep();
+    await assert.rejects(
+      fetchSourceMembers({
+        client,
+        groupEmail: GROUP,
+        allowlist: ALLOW,
+        // A budget smaller than the first backoff: one retry, then out.
+        retry: { sleep, budgetMs: 1 },
+      }),
+      (err: unknown) => err instanceof SourceReadError,
+    );
+    // The first backoff is clamped to the remaining budget and the second
+    // attempt sees an empty budget, so it does not sleep again.
+    assert.equal(calls, 2);
+    assert.deepEqual(delays, [1]);
   });
 });
