@@ -4,6 +4,8 @@ import { buildTools } from "../../tools";
 import {
   BEDROCK_MAX_OUTPUT_TOKENS,
   PROVIDER_OPTIONS,
+  bedrockJsonInstruction,
+  bedrockTextOutput,
   isBedrockKey,
   resolveModel,
   withBedrockCachePoint,
@@ -135,7 +137,12 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       // Bedrock gets no output cap unless one is sent, and its default cuts a
       // review step off mid tool call (`BEDROCK_MAX_OUTPUT_TOKENS`).
       ...(isBedrockKey(spec.model) ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS } : {}),
-      system: spec.systemPrompt,
+      // A `bedrock:` structured ask carries its schema here rather than as the
+      // response format (`bedrockTextOutput`).
+      system:
+        isBedrockKey(spec.model) && spec.output !== undefined
+          ? spec.systemPrompt + bedrockJsonInstruction(spec.output.schema)
+          : spec.systemPrompt,
       messages,
       // The contract's `ToolSet` is a loose description of a tool, not the SDK's
       // type: `buildTools` returns real `tool()` values, so the cast at this one
@@ -158,7 +165,11 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
           : {}),
       }),
       ...(spec.output !== undefined
-        ? { output: Output.object({ schema: schemaValidator(spec.output.schema) }) }
+        ? {
+            output: isBedrockKey(spec.model)
+              ? bedrockTextOutput(schemaValidator(spec.output.schema))
+              : Output.object({ schema: schemaValidator(spec.output.schema) }),
+          }
         : {}),
       ...(deps.signal !== undefined ? { abortSignal: deps.signal } : {}),
       onStepFinish: (step) => {

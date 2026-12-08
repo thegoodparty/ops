@@ -1,7 +1,8 @@
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createFireworks } from "@ai-sdk/fireworks";
-import type { LanguageModel, ModelMessage } from "ai";
+import { Output } from "ai";
+import type { FlexibleSchema, LanguageModel, ModelMessage } from "ai";
 
 // Which provider a model key names.
 //
@@ -81,6 +82,54 @@ export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] 
  * `length` is the sign to raise it.
  */
 export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000;
+
+/**
+ * The structured answer for a `bedrock:` call: asked for as text, checked by us.
+ *
+ * Sent as Bedrock's native `output_config.format`, the schema reaches Bedrock
+ * without `minLength` (the SDK strips what the constraint cannot express), and
+ * under that constraint the model wrote `""` into required strings: 19 of 147
+ * runs in the first Stage B eval ended in "response did not match schema", and
+ * the repair turn failed the same way because it ran under the same constraint.
+ * The forced `json` tool (`structuredOutputMode: "jsonTool"`) is not an option
+ * either: Opus 5.5 and Sonnet 5.5 reject forced tool use, and the SDK cannot
+ * see that through a profile ARN.
+ *
+ * So the request asks for text, `bedrockJsonInstruction` puts the schema in the
+ * system prompt, and the parse is `Output.object`'s own, which keeps the repair
+ * taxonomy: a wrong shape is still a `TypeValidationError` and earns the one
+ * repair turn, now answered without a constraint that allows the same mistake.
+ * A markdown fence or a sentence around the object is stripped before parsing,
+ * since nothing enforces the bare object any more.
+ */
+export const bedrockTextOutput = (schema: FlexibleSchema<unknown>) => {
+  const object = Output.object({ schema });
+  return {
+    ...object,
+    responseFormat: Promise.resolve({ type: "text" as const }),
+    parseCompleteOutput: (
+      options: { text: string },
+      context: Parameters<typeof object.parseCompleteOutput>[1],
+    ) => object.parseCompleteOutput({ text: extractJsonObject(options.text) }, context),
+  };
+};
+
+/** The object in a text answer: a fence or surrounding prose dropped, the text itself when there is no `{...}` to find. */
+export const extractJsonObject = (text: string): string => {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  return start === -1 || end < start ? text : text.slice(start, end + 1);
+};
+
+/** The system-prompt suffix that carries the schema a `bedrockTextOutput` call is checked against. */
+export const bedrockJsonInstruction = (schema: unknown): string =>
+  [
+    "",
+    "",
+    "Your final answer is a single JSON object that matches the JSON schema below, with nothing before or after it and no markdown fence. A string with a minLength must not be empty.",
+    "",
+    JSON.stringify(schema),
+  ].join("\n");
 
 /** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint` and `BEDROCK_MAX_OUTPUT_TOKENS`. */
 export const isBedrockKey = (key: string): boolean => key.startsWith("bedrock:");

@@ -300,3 +300,73 @@ test("a bedrock: model sends an explicit output cap, and Anthropic gets none fro
   await runChild(spec(root), { provider: () => anthropic });
   assert.equal((anthropic.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, undefined);
 });
+
+// **Bedrock answers as text, not through its schema-constrained output.** With
+// the schema sent as `output_config.format`, Bedrock's constraint lets the model
+// write `""` into a required string (the SDK strips `minLength` before sending),
+// and 19 of 147 runs in the first Stage B eval ended in "response did not match
+// schema", with the repair turn failing the same way under the same constraint.
+// A `bedrock:` run instead asks for text, puts the schema in the system prompt,
+// and leaves the check to our validator and its repair turn.
+const reviewSchema = {
+  type: "object",
+  properties: { status: { type: "string" }, summary: { type: "string", minLength: 1 } },
+  required: ["status", "summary"],
+};
+
+test("a bedrock: structured ask sends no response schema and puts the schema in the system prompt", async () => {
+  const root = checkout();
+  const model = new MockLanguageModelV3({
+    doGenerate: async () => textStep(JSON.stringify({ status: "complete", summary: "clean" })) as never,
+  });
+  const result = await runChild(
+    spec(root, { model: "bedrock:claude-opus-5-5", output: { schema: reviewSchema } }),
+    { provider: () => model },
+  );
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ok && result.structuredOutput, { status: "complete", summary: "clean" });
+  const call = model.doGenerateCalls[0] as {
+    responseFormat?: { type: string; schema?: unknown };
+    prompt: Array<{ role: string; content: unknown }>;
+  };
+  assert.deepEqual(call.responseFormat, { type: "text" });
+  const system = String(call.prompt.find((m) => m.role === "system")?.content ?? "");
+  assert.ok(system.startsWith("You are a test agent."), "the agent's own prompt comes first");
+  assert.ok(system.includes(JSON.stringify(reviewSchema)), "the schema is in the system prompt");
+});
+
+test("a bedrock: answer wrapped in a markdown fence still parses", async () => {
+  const root = checkout();
+  const answer = JSON.stringify({ status: "complete", summary: "clean" });
+  const model = new MockLanguageModelV3({ doGenerate: async () => textStep("```json\n" + answer + "\n```") as never });
+  const result = await runChild(
+    spec(root, { model: "bedrock:claude-opus-5-5", output: { schema: reviewSchema } }),
+    { provider: () => model },
+  );
+  assert.deepEqual(result.ok && result.structuredOutput, { status: "complete", summary: "clean" });
+});
+
+test("a bedrock: answer with an empty required string is a repairable failure", async () => {
+  const root = checkout();
+  const model = new MockLanguageModelV3({
+    doGenerate: async () => textStep(JSON.stringify({ status: "complete", summary: "" })) as never,
+  });
+  const result = await runChild(
+    spec(root, { model: "bedrock:claude-opus-5-5", output: { schema: reviewSchema } }),
+    { provider: () => model },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(!result.ok && result.repairable, true);
+});
+
+test("an Anthropic structured ask still sends the schema as the response format", async () => {
+  const root = checkout();
+  const model = new MockLanguageModelV3({
+    doGenerate: async () => textStep(JSON.stringify({ status: "complete", summary: "clean" })) as never,
+  });
+  await runChild(spec(root, { output: { schema: reviewSchema } }), { provider: () => model });
+  const call = model.doGenerateCalls[0] as { responseFormat?: { type: string; schema?: unknown } };
+  assert.equal(call.responseFormat?.type, "json");
+  assert.ok(call.responseFormat?.schema !== undefined);
+});
