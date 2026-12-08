@@ -6,6 +6,7 @@ a heading, so the ones marked **rehearsed** have been walked through at least
 once and say when.
 
 - [Google Workspace → Identity Center group sync: credentials](./google-group-sync-credentials.md) — the manual Google setup, the service-account key, the secret and its 90-day rotation.
+- [GCP phase 0: the deploy identity for Pulumi in `ops`](./gcp-phase-0-runbook.md) — the two Google Cloud projects, the workload identity pool and provider, the deploy service account and its binding, the two repository variables, the probe result and the undo sequence. **Performed** 2026-12-07; no alarm of its own, but it is what `deploy-gcp` fails against when its credential breaks.
 
 ---
 
