@@ -822,9 +822,20 @@ evaluate.
 | `SourceMemberCount` | effective source size |
 | `TargetMemberCount` | target size before the run |
 | `Aborted` | 1 with a `Reason` dimension when a guard or read failed |
-| `AbortedTransient` | the same, counted by the log filter for the transient class only |
+| `AbortedTransient` | 1 from the transient class's log filter, with **no** dimensions |
 | `RemovalCapTripped` | 1 when the cap aborted the pair |
 | `RunDurationMs` | wall-clock duration |
+
+The first eight are published by the handler alone, per pair. The last four
+are not that simple: `RemovalCapTripped` is published by both, and the two
+abort rows each name two series. The handler publishes `Aborted` with
+`PairId` and `Reason`, which is what a dashboard reads. The log filters publish their own **dimensionless**
+`Aborted` and `AbortedTransient` series, and those are the only ones the two
+abort alarms read. A metric filter cannot publish a default value for a
+dimensioned metric, and a dimensionless series is what lets one alarm cover
+every pair; that is why the split is two metric names rather than one name with
+a `Class` dimension. Nothing else in the repo reads either name, so the fact
+that `Aborted` is two series does not affect any existing consumer.
 
 ### Structured logging
 
