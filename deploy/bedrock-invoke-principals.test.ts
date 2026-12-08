@@ -22,8 +22,7 @@ import * as path from "node:path";
  * (`identity-center-workbench.test.ts`, `ecs.test.ts`) are what cover the two
  * documents by structure instead.
  *
- * `kms`, `lambda` and the CI roles are unaffected and not scanned for; this is
- * about the Bedrock invoke family and nothing else.
+ * This scan is about the Bedrock invoke family, not unrelated permissions.
  */
 
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -107,20 +106,23 @@ const mentions = (): Hit[] => {
 };
 
 describe("the workbench account's Bedrock invoke grants", () => {
-  // Every file, by name, so adding a fourth is a review question rather than a
+  // Every file, by name, so adding one is a review question rather than a
   // quiet widening. `utils/bedrock-models.ts` is here because its docstring
-  // explains the grant and it defines no action of its own; `deploy-org/`
+  // explains the grant and it defines no action of its own;
   // `deploy-infrastructure/delegate-bedrock.ts` holds delegate's own two roles
   // in the infrastructure account, scoped to its own application profiles
   // (`deploy-infrastructure/delegate-bedrock.test.ts` pins that);
   // `deploy-org/` because an SCP exempts the service from its region deny, which is routing
-  // and can only subtract permission (asserted below).
-  it("mentions the invoke actions in exactly four policy files and the list", () => {
+  // and can only subtract permission (asserted below);
+  // `deploy/components/ci-roles/policies.ts` contains the gp-api preview
+  // boundary, a ceiling on roles in the management account, not a grant to CI.
+  it("mentions the invoke actions only in the reviewed policy files and model list", () => {
     const files = [...new Set(mentions().map((hit) => hit.file))].sort();
     assert.deepEqual(files, [
       "deploy-infrastructure/delegate-bedrock.ts",
       "deploy-org/policies.ts",
       "deploy-workbench/ecs.ts",
+      "deploy/components/ci-roles/policies.ts",
       "deploy/components/identity-center/policies.ts",
       "utils/bedrock-models.ts",
     ]);
