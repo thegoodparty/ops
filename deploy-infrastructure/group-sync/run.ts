@@ -667,6 +667,7 @@ export const runSync = async (options: {
     log("sync.aborted", {
       pairId: options.override.pairId,
       reason: "invalid-config",
+      ...abortClassFields("invalid-config"),
       detail: `override names pair ${options.override.pairId}, which is not configured`,
     });
     return [];

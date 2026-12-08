@@ -131,6 +131,16 @@ export type AbortClass = "non-transient" | "transient";
  *   source read retries 5xx and 429 itself, a bounded number of times, before
  *   it gives up (`source.ts`), so one flaky Google minute usually never
  *   reaches this class at all.
+ *
+ *   **The accepted cost, stated rather than hidden:** `source-read-failed` is
+ *   one reason for both a 503 that clears and a 403 that never will (the
+ *   service account losing Groups Reader, a secret with no value, a 404 on a
+ *   renamed group). Those now page one interval later than they did before
+ *   this split. Splitting them would need a second reason in the read's
+ *   vocabulary, which the plan fixed at two, and the unchanged per-pair
+ *   heartbeat already pages at two intervals regardless of reason -- so the
+ *   worst case is the same page arriving 15 minutes later, never a permanent
+ *   failure that stays silent.
  * - **`ambiguous-user` is transient on purpose.** It is thrown on the create
  *   path when `CreateUser` reports a uniqueness conflict but re-resolving the
  *   same email through `GetUserId` finds no user (`run.ts`). The plausible

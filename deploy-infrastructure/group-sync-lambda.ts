@@ -287,25 +287,34 @@ export const abortFilterPattern = (abortClass: AbortClass): string => {
  * | aborted, converged           | 1, 0       | 1 of 2    | OK    |
  * | aborted, aborted             | 1, 1       | 2 of 2    | ALARM |
  *
- * `evaluationPeriods: 2` alone does not express that. Without
- * `datapointsToAlarm` CloudWatch treats the alarm as M-of-N with M equal to 1,
- * so a single breaching period in either slot fires it; that is the trap this
- * split would have walked into by copying the heartbeat's `evaluationPeriods: 2`
- * shape, which works there only because `treatMissingData: breaching` and a
- * `LessThanThreshold` comparison make both periods breaching by construction.
- * Here both numbers are explicit. `treatMissingData: notBreaching` on the alarm
- * means a gap in data can never be the second half of "two in a row".
+ * Both numbers are written out, although `datapointsToAlarm` would default to
+ * `evaluationPeriods` if omitted (CloudFormation's `DatapointsToAlarm`
+ * documentation: "If you omit this parameter, CloudWatch uses the same value
+ * here that you set for EvaluationPeriods"). Writing it makes the "both
+ * periods" requirement visible in the resource rather than a property of a
+ * default, and it is what a reader is right to check.
  *
- * What a *period* holds, since the metric is periodic and the schedule is not
- * the period boundary: the filter publishes one datapoint per minute, and the
- * alarm sums 15 of them, so a period is one poll interval's worth of aborts
- * regardless of where inside it a run landed. One `sync.aborted` line is one
- * timestamp and therefore contributes to exactly one period -- it cannot be
- * split across two -- so "two periods breaching" means two distinct intervals
- * in which a transient abort happened, which is the event this alarm is for.
- * A run that lands near a period edge may land in either, but never in both,
- * so the window can be at most one interval loose on the boundary; it can
- * never manufacture a second breaching period out of a single abort.
+ * `treatMissingData: notBreaching` on the alarm means a gap in data can never
+ * be the second half of "two in a row".
+ *
+ * **What a period holds, and where this is loose.** The filter publishes one
+ * datapoint per minute and the alarm sums 15 of them with a sliding window, so
+ * a period is one poll interval's worth of aborts. One `sync.aborted` line has
+ * one timestamp and lands in exactly one evaluation window, so a single abort
+ * is never counted twice. It is *not* true that the window is pinned to run
+ * boundaries, though: periods advance a minute at a time from creation and are
+ * not wall-clock aligned, and a run that started inside one period can log its
+ * `sync.aborted` line after the window has advanced past it. So two aborts in
+ * back-to-back runs can land in the same period (and then count once) or with
+ * a clean period between them. The exact statement is: **the alarm fires when
+ * two consecutive 15-minute evaluation windows each contain at least one
+ * transient abort.** That is the requirement -- a job that is not converging
+ * -- and it is deliberately not stricter than the metric can support. The case
+ * the alarm can miss, two consecutive aborts that both land inside one moving
+ * window, is covered by the per-pair heartbeat, which is unchanged. This is
+ * recorded rather than claimed away because the alternative, a metric-math
+ * expression over the filter's minute datapoints, would need a second metric
+ * and still could not pin a sliding window to a schedule.
  */
 export const ABORT_ALARM_SPECS: Readonly<
   Record<

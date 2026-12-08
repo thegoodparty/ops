@@ -937,6 +937,14 @@ into two classes, with one log metric filter and one alarm per class:
   **two consecutive runs** abort for a transient reason, i.e. when the job is
   not converging.
 
+One cost is accepted rather than hidden: `source-read-failed` covers both a
+503 that clears and a 403 that never will (the service account losing Groups
+Reader, an empty secret, a 404 on a renamed group). Those page one interval
+later than before. Splitting the reason was not done — the read's vocabulary is
+fixed at two reasons — and the heartbeat already pages at two intervals
+whatever the reason, so the worst case is the same page 15 minutes later, not a
+permanent failure that stays silent.
+
 `ambiguous-user` sits in the transient class and that is the one judgement
 call. It is thrown on the create path when `CreateUser` reports a uniqueness
 conflict and re-resolving the same email finds no user: plausible when the
@@ -961,24 +969,26 @@ transient one, so neither alarm depends on naming a dimension correctly. Every
 abort is still also published by the handler itself as `Aborted` with `PairId`
 and `Reason` dimensions, unchanged, for dashboards.
 
-Both numbers are explicit on purpose. `evaluationPeriods: 2` alone would **not**
-mean "two in a row": CloudWatch's default is an M-of-N alarm whose M is 1, so
-either period breaching would fire it, and copying the heartbeat's
-`evaluationPeriods: 2` shape would quietly reproduce the page this change
-exists to remove. With M = N = 2, one abort followed by a normal run is one
-breaching datapoint out of two and stays OK in either order; two aborts in a
-row is two out of two and fires. `treatMissingData: notBreaching` means a gap
-in data can never stand in for the second half of "two in a row".
+Both numbers are written out even though `datapointsToAlarm` defaults to
+`evaluationPeriods`, so that "both periods must breach" is visible in the
+resource rather than a property of a default. With M = N = 2, one abort
+followed by a normal run is one breaching datapoint out of two and stays OK in
+either order; two aborts is two out of two and fires. `treatMissingData:
+notBreaching` means a gap in data can never stand in for the second half of
+"two in a row".
 
-**One period is one interval's worth of aborts, and an abort occupies one
-period.** The filter publishes a datapoint per minute and the alarm sums 15 of
-them, so a period is a poll interval regardless of where in it the run landed.
-A single `sync.aborted` line has one timestamp, so it contributes to exactly
-one period and can never be counted in two: "two periods breaching" really does
-mean two intervals with a transient abort, not one abort stretched over a
-boundary. The window can be at most one interval loose about *which* two
-intervals it looks at, which is the same looseness the 15-minute period already
-had.
+**Exactly what the window guarantees.** The filter publishes a datapoint per
+minute and the alarm sums 15 of them, so a period is a poll interval's worth of
+aborts, and a single `sync.aborted` line has one timestamp so it can never be
+counted in two windows. The periods are not pinned to run boundaries: they
+advance a minute at a time from creation with a sliding window, so a run that
+started inside one period can log after the window moved past it. The precise
+statement is therefore **"two consecutive 15-minute evaluation windows each
+contain at least one transient abort"**, not "two adjacent scheduled runs
+failed". In practice that means two aborts in back-to-back runs may land in
+one window and count once; that case is not silent, because the unchanged
+heartbeat alarm pages when there is no success for two intervals whatever the
+reason.
 
 **Why the first transient failure can safely be quiet.** The per-pair heartbeat
 above is unchanged and is the backstop: it fires on `Success` with

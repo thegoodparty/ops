@@ -2266,10 +2266,13 @@ describe("the two abort alarms", () => {
   it("requires two consecutive transient aborts, both periods breaching", () => {
     const spec = ABORT_ALARM_SPECS.transient;
     assert.equal(spec.evaluationPeriods, 2);
-    // Not optional. CloudWatch's M-of-N default is M = 1, so `evaluationPeriods:
-    // 2` on its own fires on either period; both numbers are explicit for that
-    // reason. `evaluationPeriods - datapointsToAlarm === 0` is exactly "no quiet
-    // period is tolerated in the window", which is what "two in a row" means.
+    // Written out rather than left to the default, which is
+    // `evaluationPeriods` (CloudFormation's DatapointsToAlarm: "If you omit
+    // this parameter, CloudWatch uses the same value here that you set for
+    // EvaluationPeriods"). Pinning it here is what keeps a later edit from
+    // making either number implicit. `evaluationPeriods - datapointsToAlarm
+    // === 0` is "no quiet period is tolerated in the window", which is what
+    // "two in a row" means.
     assert.equal(spec.datapointsToAlarm, 2);
     assert.equal(spec.evaluationPeriods - spec.datapointsToAlarm, 0);
   });
@@ -2427,5 +2430,111 @@ describe("the abort filters", () => {
     assert.match(pattern, /\$\.reason = "source-read-failed"/);
     assert.match(pattern, /\|\|/);
     assert.match(pattern, /\}$/);
+  });
+});
+
+describe("abortClass on every path", () => {
+  it("stamps the class on the handler's invalid-config aborts too", async () => {
+    // The handler has its own sync.aborted sites (an unrecognised action, an
+    // unreadable SSM parameter, an unparseable one). They are not on the pair
+    // loop, so `recordAbort` does not cover them; a log query asking for
+    // abortClass must still find them.
+    const { deps, log } = handlerDeps({
+      calls: [],
+      raw: async () => {
+        throw new Error("ParameterNotFound");
+      },
+    });
+    const outcomes = await handle({ action: "sync" }, deps);
+
+    assert.deepEqual(outcomes, []);
+    const aborted = log.events.find((entry) => entry.event === "sync.aborted");
+    assert.equal(aborted?.fields.reason, "invalid-config");
+    assert.equal(aborted?.fields.abortClass, "non-transient");
+  });
+
+  it("stamps the class on an unrecognised action and on an unconfigured override", async () => {
+    const badAction = handlerDeps({ calls: [] });
+    await handle({ action: "apply" }, badAction.deps);
+    assert.equal(
+      badAction.log.events.find((entry) => entry.event === "sync.aborted")
+        ?.fields.abortClass,
+      "non-transient",
+    );
+
+    const log = memoryLogger();
+    await runSync({
+      config: { pollIntervalSeconds: 900, pairs: [pair()] },
+      directory: fakeDirectory({ pages: [{ members: [] }] }),
+      identityFor: () => fakeIdentity({ memberships: [], calls: [] }),
+      metrics: memoryMetrics().metrics,
+      notify: noopNotifier,
+      log: log.log,
+      now: () => 0,
+      // Names a pair that is not configured, so `runSync` refuses it before the
+      // loop and logs its own line.
+      override: { pairId: "not-a-pair" },
+    });
+    assert.equal(
+      log.events.find((entry) => entry.event === "sync.aborted")?.fields
+        .abortClass,
+      "non-transient",
+    );
+  });
+
+  it("never emits a sync.aborted line without a class, on any path under test", async () => {
+    // A sweep over the abort paths the suite can drive, asserting the invariant
+    // the docs state: every sync.aborted line names its class.
+    const hasClass = (log: ReturnType<typeof memoryLogger>): boolean =>
+      log.events
+        .filter((entry) => entry.event === "sync.aborted")
+        .every(
+          (entry) =>
+            entry.fields.abortClass === "transient" ||
+            entry.fields.abortClass === "non-transient",
+        );
+
+    const cases = [
+      // A pair that never ran (reserved target).
+      async () => {
+        const log = memoryLogger();
+        await runSync({
+          config: {
+            pollIntervalSeconds: 900,
+            pairs: [pair({ targetGroupId: ADMINS_GROUP_ID })],
+          },
+          directory: fakeDirectory({ pages: [{ members: [] }] }),
+          identityFor: () => fakeIdentity({ memberships: [], calls: [] }),
+          metrics: memoryMetrics().metrics,
+          notify: noopNotifier,
+          log: log.log,
+          now: () => 0,
+        });
+        return log;
+      },
+      // A pair that ran and aborted at the read.
+      async () => {
+        const log = memoryLogger();
+        await runSync({
+          config: { pollIntervalSeconds: 900, pairs: [pair()] },
+          directory: fakeDirectory({ pages: [new Error("500")] }),
+          identityFor: () => fakeIdentity({ memberships: [], calls: [] }),
+          metrics: memoryMetrics().metrics,
+          notify: noopNotifier,
+          log: log.log,
+          now: () => 0,
+        });
+        return log;
+      },
+    ];
+
+    for (const runIt of cases) {
+      const log = await runIt();
+      assert.ok(
+        log.events.some((entry) => entry.event === "sync.aborted"),
+        "the case was supposed to abort",
+      );
+      assert.ok(hasClass(log), "an abort line carried no abortClass");
+    }
   });
 });
