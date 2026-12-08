@@ -123,6 +123,30 @@ describe("gpApiPreviewRoleBoundary", () => {
     ]);
   });
 
+  it("allows only Bedrock inference on foundation models and account-owned inference targets", () => {
+    const bedrockStatements = gpApiPreviewRoleBoundary.Statement.filter((s) =>
+      asList(s.Action).some((a) => /^bedrock:/i.test(a))
+    );
+    assert.equal(bedrockStatements.length, 1);
+    const [statement] = bedrockStatements;
+    assert.deepEqual(asList(statement.Action), [
+      "bedrock:InvokeModel",
+      "bedrock:InvokeModelWithResponseStream",
+    ]);
+    assert.deepEqual(asList(statement.Resource), [
+      "arn:aws:bedrock:*::foundation-model/*",
+      "arn:aws:bedrock:*:333022194791:application-inference-profile/*",
+      "arn:aws:bedrock:*:333022194791:inference-profile/*",
+      "arn:aws:bedrock:*:333022194791:custom-model-deployment/*",
+      "arn:aws:bedrock:*:333022194791:imported-model/*",
+      "arn:aws:bedrock:*:333022194791:provisioned-model/*",
+      "arn:aws:bedrock:*:333022194791:default-prompt-router/*",
+      "arn:aws:bedrock:*:333022194791:prompt-router/*",
+      "arn:aws:bedrock:*:333022194791:smart-router/*",
+    ]);
+    assert.equal(statement.Condition, undefined);
+  });
+
   it("reaches only the preview's own queues", () => {
     const queues = resources().filter((r) => r.startsWith("arn:aws:sqs:"));
     assert.deepEqual(queues, [

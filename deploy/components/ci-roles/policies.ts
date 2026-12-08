@@ -1617,6 +1617,24 @@ export const gpApiPreviewRoleBoundary: PolicyDocument = {
       Resource: "arn:aws:bedrock-agentcore:us-west-2:aws:browser/aws.browser.v1",
     },
     {
+      // Cross-region profiles need access to their backing models. Keep the
+      // ceiling independent of the models and product profiles in use.
+      Sid: "InvokeBedrockModels",
+      Effect: "Allow",
+      Action: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      Resource: [
+        "arn:aws:bedrock:*::foundation-model/*",
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:application-inference-profile/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:inference-profile/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:custom-model-deployment/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:imported-model/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:provisioned-model/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:default-prompt-router/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:prompt-router/*`,
+        `arn:aws:bedrock:*:${MANAGEMENT_ACCOUNT_ID}:smart-router/*`,
+      ],
+    },
+    {
       // Actions that take no resource, copied from the task role's preview
       // statements as they stand. ssmmessages is ECS Exec's channel into the
       // container, not SSM parameter access.
