@@ -431,6 +431,25 @@ describe("the workflow is reachable from npm test and tsc", () => {
       path.join(REPO_ROOT, "deploy-gcp"),
     );
 
+    // `readConfigFile` above only reports syntax: a well-formed file with a
+    // value TypeScript does not recognise parses fine, and the bad value is
+    // then *dropped* from `parsed.options` with the problem recorded here.
+    // Compiling with the surviving options can therefore be clean while the
+    // config is not, which is the silent pass this catches. ts-node treats
+    // these as fatal before compiling anything: it filters `config.errors` by
+    // `ignoreDiagnostics` (vendored `ts-node@7.0.1`, `index.js:2851`) and
+    // throws `TSError` if any survive (`:2881-2882`). Option-parse errors are
+    // diagnostic 6046, which is not in its ignore list (`:2822-2827`), so
+    // Pulumi would fail the apply rather than quietly compile without the
+    // option. Asserted here so that failure lands in the unit suite instead.
+    assert.deepEqual(
+      parsed.errors.map((diagnostic) =>
+        ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+      ),
+      [],
+      "deploy-gcp/tsconfig.json has options ts-node will reject",
+    );
+
     // Pulumi's defaults when a project has no tsconfig of its own, then this
     // project's options over them, which is the order `run.js:353-358` uses.
     const program = ts.createProgram([
