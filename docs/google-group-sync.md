@@ -1118,8 +1118,8 @@ role and wiring (step 3). Both are `node --test` via `tsx`, picked up by
   `DirectoryClient` with the fakes above, so nothing here reaches Google.
 - **Unit, the abort split.** Every reason is in exactly one class; the two
   per-class reason lists are the ones the requirement names; every
-  `sync.aborted` line (including the pair-skipping path) carries its
-  the class it lands in; the non-transient alarm is one period and the transient alarm
+  `sync.aborted` line (including the pair-skipping path) carries the class it
+  lands in; the non-transient alarm is one period and the transient alarm
   is two periods with `datapointsToAlarm: 2`; an M-of-N evaluation over
   `1, 0` and `0, 1` does not alarm while `1, 1` does; and both alarms keep
   their action, with the heartbeat and removal-cap alarms pinned unchanged.

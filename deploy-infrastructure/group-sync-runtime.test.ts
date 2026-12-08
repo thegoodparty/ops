@@ -2066,16 +2066,32 @@ describe("google adapter", () => {
       impersonationEmail: "group-sync-admin@goodparty.org",
       fetchImpl,
     });
+    // The read retries a 5xx, so a fake sleep keeps this test instant and
+    // pins that the page really was attempted more than once.
+    let pageAttempts = 0;
+    const retryingFetch: FetchLike = async (url) => {
+      if (url.includes("pageToken=p2")) pageAttempts += 1;
+      return fetchImpl(url);
+    };
+    const retryingClient = await createDirectoryClient({
+      keyJson: json,
+      impersonationEmail: "group-sync-admin@goodparty.org",
+      fetchImpl: retryingFetch,
+    });
     await assert.rejects(
       fetchSourceMembers({
-        client,
+        client: retryingClient,
         groupEmail: "engineering@goodparty.org",
         allowlist: ["@goodparty.org"],
+        retry: { sleep: async () => {} },
       }),
       (err: unknown) =>
         err instanceof Error && err.name === "SourceReadError" &&
         (err as { reason?: string }).reason === "source-read-failed",
     );
+    // The retry happened at the transport layer, and it gave up: the read
+    // still threw rather than returning page one.
+    assert.equal(pageAttempts, 3);
   });
 
   it("fails closed when no impersonation admin is configured", async () => {
@@ -2278,32 +2294,27 @@ describe("the two abort alarms", () => {
   });
 
   it("does not alarm on a single abort followed by a normal run", () => {
-    // The check the requirement asks for, computed with CloudWatch's evaluation
-    // rule rather than asserted from the config: an M-of-N alarm is ALARM when
-    // at least M of the N most recent periods breach, and NOT when fewer than
-    // M do. Two intervals, one abort, one success, in both orders.
+    // The check the requirement asks for. The window is evaluated by a helper
+    // that takes the datapoints and applies CloudWatch's documented rule --
+    // "Datapoints to Alarm is the number of data points within the Evaluation
+    // Periods that must be breaching" -- rather than by restating the config,
+    // so the assertion is about the window's behaviour and not about two
+    // numbers the test itself chose.
     const { evaluationPeriods: n, datapointsToAlarm: m } =
       ABORT_ALARM_SPECS.transient;
-    const alarms = (breaching: number): boolean => breaching >= m;
+    // The window is oldest-first: 1 for a breaching interval, 0 for a quiet one.
+    const alarmsFor = (window: number[]): boolean =>
+      window.filter((value) => value >= 1).length >= m;
 
-    assert.equal(alarms(1), false, "abort then converged must not alarm");
-    assert.equal(alarms(0), false, "two clean runs must not alarm");
-    // `1, 0` and `0, 1` are both one breaching datapoint out of two, so
-    // neither is "two consecutive" whatever order the runs came in.
-    for (const window of [
-      [1, 0],
-      [0, 1],
-    ]) {
-      const breaching = window.filter((value) => value >= 1).length;
-      assert.ok(
-        breaching < m,
-        `window ${window.join(",")} has ${breaching} of ${n} breaching`,
-      );
-      assert.equal(alarms(breaching), false, `window ${window.join(",")}`);
-    }
     assert.equal(n, 2);
-    // Two in a row does, and that is the event the alarm exists for.
-    assert.equal(alarms(2), true);
+    assert.equal(alarmsFor([0, 0]), false, "two clean runs must not alarm");
+    assert.equal(alarmsFor([1, 0]), false, "abort then converged");
+    assert.equal(alarmsFor([0, 1]), false, "converged then abort");
+    assert.equal(alarmsFor([1, 1]), true, "two in a row");
+    // Nothing tighter hides in the window either: with M = N = 2 the alarm is
+    // exactly "the current and previous periods both breached", so one clean
+    // run after two aborts is already OK again once it is the newest period.
+    assert.equal(alarmsFor([1, 1, 0].slice(-n)), false, "recovery clears it");
   });
 
   it("names the reasons it covers in its own description, in the voice of the others", () => {
