@@ -286,3 +286,17 @@ test("a non-Bedrock model gets no Bedrock cache point", async () => {
   const call = model.doGenerateCalls[0] as { prompt: Array<{ providerOptions?: { bedrock?: unknown } }> };
   assert.ok(call.prompt.every((m) => m.providerOptions?.bedrock === undefined));
 });
+
+test("a bedrock: model sends an explicit output cap, and Anthropic gets none from us", async () => {
+  // `@ai-sdk/amazon-bedrock` sends no `maxTokens` unless asked, and Bedrock's
+  // default cut review steps off mid tool call (`finishReason: "length"`), which
+  // ended most failed runs in the first Stage B eval with no review at all.
+  const root = checkout();
+  const bedrock = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root, { model: "bedrock:claude-opus-5-5" }), { provider: () => bedrock });
+  assert.equal((bedrock.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, 32_000);
+
+  const anthropic = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root), { provider: () => anthropic });
+  assert.equal((anthropic.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, undefined);
+});

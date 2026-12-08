@@ -67,7 +67,22 @@ export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] 
   return [...messages.slice(0, -1), marked];
 };
 
-/** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint`. */
+/**
+ * The output cap a `bedrock:` call sends.
+ *
+ * `@ai-sdk/amazon-bedrock` sends no `maxTokens` unless one is given, and
+ * Bedrock's default is far below what a review step needs: in the first Stage
+ * B eval, 47 of the runs that ended with no review stopped on a step that
+ * finished on `length` partway through a tool call. `@ai-sdk/anthropic` sends
+ * the model's whole 128k on its own, but Bedrock reserves `maxTokens` against
+ * the tokens-per-minute quota when a call starts, and a review fans out to
+ * parallel subagents, so 128k per call would throttle on reservations no step
+ * uses. 32k is a starting value: an eval step that still finishes on
+ * `length` is the sign to raise it.
+ */
+export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000;
+
+/** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint` and `BEDROCK_MAX_OUTPUT_TOKENS`. */
 export const isBedrockKey = (key: string): boolean => key.startsWith("bedrock:");
 
 let parsedProfiles: { raw: string; map: Record<string, string> } | undefined;

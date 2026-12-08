@@ -1,7 +1,13 @@
 import { NoOutputGeneratedError, Output, generateText, stepCountIs } from "ai";
 import type { LanguageModel, ModelMessage } from "ai";
 import { buildTools } from "../../tools";
-import { PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import {
+  BEDROCK_MAX_OUTPUT_TOKENS,
+  PROVIDER_OPTIONS,
+  isBedrockKey,
+  resolveModel,
+  withBedrockCachePoint,
+} from "./providers";
 import { schemaValidator } from "./schema-validator";
 import type {
   ChildFailure,
@@ -126,6 +132,9 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
     const result = await generateText({
       model: (deps.provider ?? ((modelId: string) => resolveModel(modelId)))(spec.model),
       providerOptions: PROVIDER_OPTIONS,
+      // Bedrock gets no output cap unless one is sent, and its default cuts a
+      // review step off mid tool call (`BEDROCK_MAX_OUTPUT_TOKENS`).
+      ...(isBedrockKey(spec.model) ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS } : {}),
       system: spec.systemPrompt,
       messages,
       // The contract's `ToolSet` is a loose description of a tool, not the SDK's
