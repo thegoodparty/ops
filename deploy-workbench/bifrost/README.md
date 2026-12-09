@@ -124,7 +124,9 @@ a later tag. It holds:
   model in one and not the other is a 404 or an `AccessDenied` at runtime. That
   equality is new with the removal of `transitionalInvokeIds` — the IAM list is
   no longer the wider of the two, since there is no second direct path for it to
-  be wide for. `WorkbenchAccess` holds no Bedrock invoke at all, the gateway's
+  be wide for. `WorkbenchAccess` holds no Bedrock model invoke at all (the one
+  `bedrock-agentcore` action it does allow is the AWS-managed web-search tool,
+  which invokes no model), the gateway's
   task role is the only principal that may invoke a model, and the config
   carries no bare foundation-model id and no `us.` profile: the gateway selects
   `global.` cross-region inference profiles, which is a cost decision recorded

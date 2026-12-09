@@ -51,6 +51,35 @@ const BEDROCK_SERVICE_PREFIXES = [
   "bedrock-websearch",
 ] as const;
 
+/**
+ * The AWS-managed AgentCore web search tool, as one statement.
+ *
+ * Shared rather than written out per set: `EngineerAccess`, `WorkbenchAccess`,
+ * the scoped CI roles in `deploy/components/ci-roles.ts` (through one managed
+ * policy), and `GpApiPreviewRoleBoundary` all call the same tool, and a second
+ * copy is how one of them ends up scoped differently from the others without
+ * anybody deciding it should be. `docs/deploy-role-trust.md` records the
+ * principals.
+ *
+ * The resource is not a resource in any account of ours. AgentCore web search
+ * is an AWS-owned managed tool, so the ARN's account field is the literal
+ * string `aws` where an account id normally goes, and it must stay that: built
+ * from `WORKBENCH_ACCOUNT_ID` it would be a well-formed ARN that matches
+ * nothing, which fails as an `AccessDenied` at the first call rather than at
+ * the apply, where there is no error to read. The region is `us-west-2`
+ * because that is the region this repository and `gp-pi`'s `etc/aws-config` pin
+ * for Bedrock, and the region is part of which tool is named, not decoration.
+ *
+ * One action on one ARN, deliberately. `bedrock-agentcore:*` would also reach
+ * the browser-session and runtime surfaces, and `Resource: "*"` would admit a
+ * custom tool created later, whose execution role and network settings are
+ * somebody else's choice. Neither is needed to run a search. Each consumer's
+ * test pins the shape for its own set
+ * (`deploy/identity-center-engineer.test.ts`,
+ * `deploy/ci-roles-web-search.test.ts`,
+ * `deploy/identity-center-workbench.test.ts`), so widening it fails in review
+ * rather than at the first query.
+ */
 export const agentCoreWebSearch: PolicyStatement = {
   Sid: "AgentCoreWebSearch",
   Effect: "Allow",
@@ -165,7 +194,9 @@ export const engineerAccess: PolicyDocument = {
       // Bifrost gateway, which names its models and is the intended path;
       // `AdministratorAccess` keeps invocation as the break-glass exception.
       // `WorkbenchAccess` used to be the second way in and holds no Bedrock
-      // invoke at all now (see its own note in this file).
+      // model invoke at all now (see its own note in this file). The one
+      // `bedrock-agentcore` action that set does allow is the web-search tool,
+      // which searches the web and invokes no model.
       //
       // Reads are also granted by the `ReadOnlyAccess` managed policy this set
       // carries; naming them here makes the intent explicit and keeps the
@@ -276,7 +307,9 @@ export const productManager: PolicyDocument = {
 
 // The whole grant for an engineer working in the workbench account. Unlike
 // every other set here it carries no managed policies, so this document is
-// the entire session: no `ReadOnlyAccess`, no S3, and no Bedrock invoke.
+// the entire session: no `ReadOnlyAccess`, no S3, and no Bedrock model invoke
+// (the one `bedrock-agentcore` action below is the AWS-managed web-search tool,
+// which invokes no model).
 //
 // Why a new set rather than assigning `engineerAccess` to the second account.
 // That set already grants `bedrock:*`, so it would work on day one, but it
@@ -311,7 +344,8 @@ export const productManager: PolicyDocument = {
 // and for revocation (`docs/bifrost-virtual-keys.md`), `gp-pi` retired its
 // built-in `amazon-bedrock` provider, and this PR closes the last door by
 // taking the grant away rather than by asking people not to use it. What is
-// left for an engineer is the reads below and the mint function's URL.
+// left for an engineer is the reads below, the one AWS-managed tool action
+// (web search), and the mint function's URL.
 //
 // **Why a Deny as well as the absence of an Allow.** Absence is what actually
 // refuses the call: with no statement allowing `bedrock:InvokeModel`, the
@@ -335,10 +369,13 @@ export const productManager: PolicyDocument = {
 // this change — the two `InvokeModel` forms, the bidirectional stream the
 // speech models use, and the two `Converse` forms — so a broad grant added
 // later cannot slip past the durability argument above on the one variant this
-// list missed. The other Bedrock service prefixes (`bedrock-agentcore`,
-// `bedrock-mantle`, `bedrock-websearch`) are left alone because nothing here
-// allows them either, so they are already refused, and a deny naming them
-// would be a guess about their action vocabularies.
+// list missed. `bedrock-mantle` and `bedrock-websearch` are left alone because
+// nothing here allows them either, so they are already refused, and a deny
+// naming them would be a guess about their action vocabularies. The web-search
+// grant below is the one action this set allows in `bedrock-agentcore`, and the
+// prefix stays out of the Deny for the same reason: a deny over the prefix
+// would be a guess about the rest of its vocabulary, and this Deny is about
+// invoking models, which a web search is not.
 //
 // Deliberately no `aws-marketplace` permissions anywhere in this set. Those
 // are what Bedrock needs to auto-subscribe on first use, and withholding them
@@ -428,8 +465,8 @@ export const workbenchAccess: PolicyDocument = {
     },
     // Brave Search, for `gp-pi`'s always-on `web_search` tool. One secret and
     // one read-only action, and the only secretsmanager or ssm permission this
-    // set has. The container reads it with the same SSO session that invokes
-    // Bedrock, so there is no second credential to distribute.
+    // set has. The container reads it with the same SSO session that mints its
+    // gateway key, so there is no second credential to distribute.
     //
     // The suffix is wildcarded rather than named because the secret is created
     // outside Pulumi, and the grant lives in a different stack from the secret,
@@ -445,12 +482,33 @@ export const workbenchAccess: PolicyDocument = {
     // it. The scope is one secret and one read; the key is
     // revocable in Brave, and it is dedicated to `gp-pi` rather than the key
     // the product uses.
+    //
+    // Kept, deliberately, after the tool's move to AgentCore web search below.
+    // `gp-pi` is not the only consumer of this key, so retiring the tool's use
+    // of it does not retire the key, and the migration is additive in both
+    // directions: this read stays whatever the tool ends up calling.
     {
       Sid: "ReadBraveSearchKey",
       Effect: "Allow",
       Action: ["secretsmanager:GetSecretValue"],
       Resource: `arn:aws:secretsmanager:us-west-2:${WORKBENCH_ACCOUNT_ID}:secret:gp-pi/brave-search-??????`,
     },
+    // The AWS-managed AgentCore web search tool, which `gp-pi`'s `web_search`
+    // tool moves onto from Brave. A search on that tool is a service call, so
+    // the secret read above does not cover it, and it is a Bedrock-family
+    // service, so it needs naming here rather than falling out of the catalog
+    // reads.
+    //
+    // Not a model invoke, and `DenyDirectBedrockInvoke` above does not reach
+    // it: that Deny names the five foundation-model invoke actions. This is one
+    // action on one AWS-owned tool ARN, and the only `bedrock-agentcore` action
+    // in the set; `agentCoreWebSearch` carries why the ARN's account field is
+    // the literal `aws` and why the grant is not a wildcard over the service.
+    //
+    // Additive rather than a replacement. `ReadBraveSearchKey` stays: the
+    // migration retires the tool's use of that key, not the key itself, and
+    // nothing about this grant depends on the Brave path disappearing.
+    agentCoreWebSearch,
     // The Bifrost virtual-key mint function, and only the Function URL path to
     // it. Step 4 of `docs/bifrost-virtual-keys.md`, and the one statement in
     // this document that needs a human's sign-off because it is a change to
