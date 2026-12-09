@@ -63,6 +63,10 @@ export const createAnthropicJudgeModel = (
 // already read. Bedrock's Converse stop reasons are Anthropic's, so the raw one
 // is used when the provider gives it and this is only the fallback.
 const STOP_REASONS: Record<FinishReason, string> = {
+  // `ai` 7 added a reason for a run a caller cut short. Nothing produces it in a
+  // review — the grader never interrupts a run — but the record is exhaustive, so
+  // it has to be named.
+  interrupted: "interrupted",
   "tool-calls": "tool_use",
   stop: "end_turn",
   length: "max_tokens",

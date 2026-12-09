@@ -1,4 +1,6 @@
 import { generateText, Output, stepCountIs } from 'ai'
+import type { ToolSet } from 'ai'
+import { DIRECT_TOOL_CALL, experimental_codeModeTool as codeModeTool } from '@ai-sdk/code-mode'
 import type { ResolveModel } from './providers'
 import type { Agent, RunContext, RunResult, RunUsage, World } from './types'
 
@@ -24,6 +26,10 @@ export type RunOptions = {
   // Skips the onComplete phase. Only an eval sets this, because a case grades the
   // answer and must not post it to a real ticket.
   skipOnComplete?: boolean
+  // Replaces the agent's live tools. Only an eval sets this: a case supplies the
+  // same shape bound to a fixed world, which is what makes it hermetic without
+  // pinning the path the agent took.
+  tools?: (world: World) => ToolSet
 }
 
 export type RunStep = {
@@ -142,14 +148,32 @@ const runLoop = async <Input, Output>(
   let hitStepCap = false
 
   try {
+    // Every agent gets code mode, without asking for it. It is a tool the model
+    // may choose over calling tools one at a time, which matters when a run needs
+    // several independent reads: the agent can call them together and hand back
+    // only what it kept, instead of paying a round trip per source.
+    //
+    // The direct callers stay available. A single grep is cheaper as a plain tool
+    // call than as a program, and forcing code mode on every step would trade one
+    // cost for another.
+    const tools = (options.tools ?? agent.tools)(world)
+    const withCodeMode = {
+      ...tools,
+      code_mode: codeModeTool({ executionPolicy: { timeoutMs: 30_000 } }),
+    }
+    const toolCallers = Object.fromEntries(
+      Object.keys(tools).map((name) => [name, ['code_mode', DIRECT_TOOL_CALL]]),
+    )
+
     const result = await generateText({
       model: options.resolveModel(agent.model),
       system: agent.instructions,
+      // Every input is an object, so it always reaches the model the same way.
+      // One shape means a prompt can rely on its fields existing, and a case
+      // cannot accidentally test a string where production sends an object.
       prompt: JSON.stringify(input, null, 2),
-      tools: agent.tools(world),
-      // One extra step beyond the cap: the answering call is a model call too,
-      // and `stepCountIs` would otherwise stop before it, leaving a run that did
-      // all the work with no answer.
+      tools: withCodeMode,
+      experimental_toolCallers: toolCallers,
       stopWhen: stepCountIs(maxSteps + 1),
       prepareStep: ({ stepNumber }) =>
         stepNumber >= maxSteps
