@@ -1608,13 +1608,19 @@ note: the limit was never the constraint, and the 412 bytes the rollover cost
 were a hint that the list had two readers when it only needed one.
 
 **Re-measured on 2026-12-09, after the web-search grant.** Eleven statements at
-**3,690 bytes** of the 10240-byte limit: the ten above plus
-`AgentCoreWebSearch`, one action on the AWS-owned tool ARN. That is 163 bytes
-over the 3,527 the composed document actually measured at on the same day, which
-is not the 3,482 recorded above: statements landed after that measurement was
-taken, and the point of the series is that anyone checking has to measure rather
-than continue it. Nothing here is near the limit any more, and the web-search
-grant adds one action rather than another account resource.
+**3,690 bytes** of the 10240-byte limit: the ten above, byte-identical in size,
+plus `AgentCoreWebSearch`. The statement adds 163 bytes — one action on the
+AWS-owned tool ARN, not another account resource, so the model-list accounting
+above is not the thing this change is measured against.
+
+The 3,482 recorded in the paragraph above does not reproduce, and that is worth
+recording rather than quietly replacing. The composed document measures
+**3,527** at `3bedb87`, the commit that wrote the 3,482 down, and again at
+`93c0d4c` with no change in between: ten statements throughout, so nothing
+landed after the measurement to explain the difference. The 45 bytes are not
+attributed. The lesson is the one the series already implies: measure with
+`JSON.stringify(withAdminReserved(workbenchAccess))` in the commit you are
+describing, not in the one you remember.
 
 ### Removing a model, and what removal does not do
 
