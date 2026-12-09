@@ -21,7 +21,7 @@
     "review:from-pr": "tsx delegate/review/eval/from-pr.ts",
     "review:arms": "tsx delegate/review/eval/arms.ts",
     "review:rejudge": "tsx delegate/review/eval/rejudge.ts",
-    "build:agents": "esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agents/handler.js --external:@aws-sdk/*",
+    "build:agents": "esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agent-lambda/handler.js --external:@aws-sdk/*",
     "pretest": "npm run agent:codegen --silent"
   },
   "dependencies": {

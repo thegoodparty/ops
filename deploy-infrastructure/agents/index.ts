@@ -17,7 +17,7 @@ import { join } from "node:path";
 
 export interface CreateAgentsArgs {
   provider: aws.Provider;
-  // The bundle from `npm run build:agents`.
+  // The bundle from `npm run build:agents`, which `npm run build` also runs.
   code: pulumi.asset.Archive;
 
   /// The VPC the functions run in. A browser session and a warehouse query both

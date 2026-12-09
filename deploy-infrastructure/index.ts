@@ -224,7 +224,7 @@ const groupSync = createGroupSync({ provider });
 // else in this account can.
 const agents = createAgents({
   provider,
-  code: new pulumi.asset.FileArchive("../dist/agents"),
+  code: new pulumi.asset.FileArchive("../dist/agent-lambda"),
   // The S3 sources need no VPC, and the browser session is reached over the
   // public endpoint, so the function runs outside it. Set these two only if a
   // future source needs a private address.
