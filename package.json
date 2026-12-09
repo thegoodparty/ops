@@ -14,7 +14,7 @@
     "agent": "tsx agents/cli.ts",
     "agent:codegen": "tsx agents/codegen.ts",
     "agent:eval": "tsx --test 'agents/**/evals.ts'",
-    "test": "tsx --test 'delegate/framework/*.test.ts' 'delegate/framework/child/*.test.ts' 'delegate/pricing/*.test.ts' 'delegate/lambdas/*.test.ts' 'delegate/review/*.test.ts' 'delegate/review/eval/*.test.ts' 'delegate/agents/*.test.ts' 'delegate/worker/*.test.ts' 'agent-swarm/host/scripts/*.test.ts' 'deploy/*.test.ts' 'deploy-azure/*.test.ts' 'deploy-gcp/*.test.ts' 'deploy-workbench/*.test.ts' 'deploy-workbench/bifrost/*.test.ts' 'deploy-infrastructure/*.test.ts' 'utils/*.test.ts' 'agents/*.test.ts'",
+    "test": "tsx --test 'delegate/framework/*.test.ts' 'delegate/framework/child/*.test.ts' 'delegate/pricing/*.test.ts' 'delegate/lambdas/*.test.ts' 'delegate/review/*.test.ts' 'delegate/review/eval/*.test.ts' 'delegate/agents/*.test.ts' 'delegate/worker/*.test.ts' 'agent-swarm/host/scripts/*.test.ts' 'deploy/*.test.ts' 'deploy-azure/*.test.ts' 'deploy-gcp/*.test.ts' 'deploy-workbench/*.test.ts' 'deploy-workbench/bifrost/*.test.ts' 'deploy-infrastructure/*.test.ts' 'utils/*.test.ts' 'agents/*.test.ts' 'agents/tools/*.test.ts'",
     "review:eval": "tsx delegate/review/eval/cli.ts",
     "review:expect": "tsx delegate/review/eval/expect.ts",
     "review:mine": "tsx delegate/review/eval/mine.ts",

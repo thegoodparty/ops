@@ -67,13 +67,18 @@ export const runAgent = async <Input, Output>(
       // cannot accidentally test a string where production sends an object.
       prompt: JSON.stringify(parsedInput.data, null, 2),
       tools: (options.tools ?? agent.tools)(options.world),
-      stopWhen: stepCountIs(maxSteps),
+      stopWhen: stepCountIs(maxSteps + 1),
       // A run both calls tools and ends in an object, and `generateText` resolves
       // `output` only when the last step finishes on `stop` rather than on a tool
       // call. So the final step gets no tools, which leaves the schema the only
       // thing the model can return.
+      // The step cap counts model calls, and the answering call is one of them.
+      // `stepCountIs` stops after the last investigating step, which leaves no
+      // call to answer in — so the solver gets its own step beyond the budget.
+      // Without this a run that uses every step it is allowed fails with "No
+      // object generated" having done all the work.
       prepareStep: ({ stepNumber }) =>
-        stepNumber >= maxSteps - 1
+        stepNumber >= maxSteps
           ? { activeTools: [], toolChoice: 'none' as const }
           : {},
       // The agent's own schema decides the answer's shape, and the SDK validates

@@ -57,7 +57,7 @@ const main = async (argv: string[]) => {
         // Live: the wall clock, and no captures. A tool that reads a page will
         // do so for real.
         world: { instant: new Date().toISOString(), pages: {} },
-        resolveModel: resolveModel(),
+        resolveModel,
         onStep: async (step) => {
           log.info(stepFields(step), 'step')
           await record.step(step)

@@ -43,7 +43,7 @@ export const handle = async (payload: InvokePayload): Promise<InvokeResult> => {
   log.info('run start')
   const result = await runAgent(agent as never, payload.input, {
     world,
-    resolveModel: resolveModel(),
+    resolveModel,
     onStep: async (step) => {
       log.info(stepFields(step), 'step')
       await record.step(step)

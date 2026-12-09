@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { runAgent } from './run'
 import { resolveModel } from './providers'
-import { stepLogFields, stdoutLogger } from './log'
+import { runLogger, stepFields } from './log'
 import type { Agent, World } from './types'
 import type { ResolveModel } from './providers'
 
@@ -70,7 +70,7 @@ const runOne = async <Input, Output>(
     world,
     // The suite's tools win over the agent's. Spreading the agent and
     // replacing `tools` is what keeps `runAgent` unchanged for both cases.
-    resolveModel: options.resolveModel ?? resolveModel(),
+    resolveModel: options.resolveModel ?? resolveModel,
     tools: options.tools as never,
     onStep: (step) => runLogger(agent.id, c.id).info(stepFields(step), 'step'),
   })
