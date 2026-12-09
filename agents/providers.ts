@@ -1,46 +1,47 @@
-import { createAnthropic } from '@ai-sdk/anthropic'
-import type { ResolveModel } from './types'
+import { createProviderRegistry } from 'ai'
+import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
+import { createFireworks } from '@ai-sdk/fireworks'
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 
-// Which provider answers is a string in the agent file, and this is the one
-// place it becomes a client. Prefixes follow the AI SDK's own provider ids, so
-// an agent says `anthropic/claude-opus-5-5` and nothing else changes.
+// One registry, two providers, and no per-model switch in our code.
 //
-// Only `anthropic` is wired today: it is what the two agents we have use, and a
-// provider that nothing calls is a dependency and a key we would be maintaining
-// for nobody. Adding one is a case in this switch.
+// The AI SDK's provider registry addresses a model as `<provider>:<model>`, so an
+// agent names `bedrock:anthropic.claude-opus-5-5` and nothing here needs to know
+// which agents exist or which model they picked. Adding a provider is one line.
+//
+// Bedrock credentials come from the standard AWS chain. The SDK's Bedrock client
+// does not walk it on its own — it reads static AWS_ACCESS_KEY_ID or a bearer
+// token and otherwise reports no credentials — so the provider is constructed
+// with `fromNodeProviderChain`, which is what makes an SSO profile or an instance
+// role work the way every other AWS tool in this repo does.
 
-export type ProviderEnv = Record<string, string | undefined>
+const bedrockRegion = process.env.AWS_REGION ?? 'us-west-2'
 
-const parse = (modelId: string): { provider: string; model: string } => {
-  const slash = modelId.indexOf('/')
-  if (slash === -1) {
+export const registry = createProviderRegistry({
+  bedrock: createAmazonBedrock({
+    region: bedrockRegion,
+    credentialProvider: fromNodeProviderChain(),
+    // A bearer token wins when present: that is how a role-minted Bedrock token
+    // is passed in, and it avoids assuming the role twice.
+    ...(process.env.AWS_BEARER_TOKEN_BEDROCK
+      ? { apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK }
+      : {}),
+  }),
+  fireworks: createFireworks({
+    // The US endpoint, fixed rather than configurable: a knob here would be a way
+    // to send a call somewhere it must not go.
+    baseURL: 'https://us.api.fireworks.ai/inference/v1',
+  }),
+})
+
+// What an agent's `model` string is. Resolving is the registry's job; this only
+// turns a missing key into an error a person can act on.
+export const resolveModel = (modelId: string) => {
+  try {
+    return registry.languageModel(modelId as never)
+  } catch (error) {
     throw new Error(
-      `model "${modelId}" has no provider prefix. Write it as "<provider>/<model>", e.g. "anthropic/claude-opus-5-5".`,
+      `could not resolve model "${modelId}": ${error instanceof Error ? error.message : String(error)}. Write it as "<provider>:<model>", e.g. "bedrock:anthropic.claude-opus-5-5" or "fireworks:accounts/fireworks/models/kimi-k3".`,
     )
   }
-  return {
-    provider: modelId.slice(0, slash),
-    model: modelId.slice(slash + 1),
-  }
 }
-
-export const resolveModel =
-  (env: ProviderEnv = process.env): ResolveModel =>
-  (modelId) => {
-    const { provider, model } = parse(modelId)
-    switch (provider) {
-      case 'anthropic': {
-        const apiKey = env.ANTHROPIC_API_KEY
-        if (!apiKey) {
-          throw new Error(
-            'ANTHROPIC_API_KEY is not set. An anthropic/* agent needs it unless the caller passes its own resolver.',
-          )
-        }
-        return createAnthropic({ apiKey })(model)
-      }
-      default:
-        throw new Error(
-          `unknown model provider "${provider}". Wire it in agents/providers.ts before an agent uses it.`,
-        )
-    }
-  }
