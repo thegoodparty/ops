@@ -310,7 +310,35 @@ const hasFindingsArray = (candidate: unknown): boolean =>
   typeof candidate === "object" &&
   Array.isArray((candidate as Record<string, unknown>).findings);
 
+// A placeholder answer: the shape is right but nothing in it is prose. Run
+// 24fa5369 on omni#4394 posted a review whose summary, finding path and finding
+// body were all "x" after its subagents had confirmed a real blocker, and the
+// harness treated it as a review: it posted "x" as the body and marked the two
+// prior findings addressed because the new answer did not repeat them. With an
+// empty findings list the same answer would have approved. A summary and a
+// finding body are written for a human, so a single word is never one; such an
+// answer is a shape failure, which earns the repair turn and otherwise fails
+// the run instead of reaching GitHub.
+const isPlaceholderText = (text: string): boolean => text.trim().split(/\s+/).filter(Boolean).length < 2;
+
+const placeholderError = (parsed: ParsedReviewOutput): ParsedReviewOutput => {
+  if ("error" in parsed || parsed.output.status !== "complete") return parsed;
+  const { summary, findings } = parsed.output;
+  if (isPlaceholderText(summary)) {
+    return { error: `agent output is a placeholder: summary ${JSON.stringify(summary.slice(0, 40))}` };
+  }
+  const empty = findings.find((f) => isPlaceholderText(f.body));
+  if (empty !== undefined) {
+    return { error: `agent output is a placeholder: finding body ${JSON.stringify(empty.body.slice(0, 40))} at ${empty.path}:${empty.line}` };
+  }
+  return parsed;
+};
+
 export const parseReviewOutput = (
+  result: { structuredOutput?: unknown; output: string },
+): ParsedReviewOutput => placeholderError(parseShape(result));
+
+const parseShape = (
   result: { structuredOutput?: unknown; output: string },
 ): ParsedReviewOutput => {
   // Structured output is the contract when the SDK supplies it. Fall through

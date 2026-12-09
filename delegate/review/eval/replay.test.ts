@@ -37,7 +37,7 @@ const makeRecord = (overrides: Partial<ReviewRecord> = {}): ReviewRecord => ({
     changedFiles: ["foo.ts"],
     priorFindings: [],
   },
-  output: { status: "complete", findings: [], summary: "LGTM" },
+  output: { status: "complete", findings: [], summary: "Looks good to me." },
   verdict: "approve",
   action: "approved",
   gates: [],
@@ -70,13 +70,13 @@ const spendingAgent =
   (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }): RunAgentImpl =>
   async (config, prompt) => ({
     agent: config.name,
-    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "s" }),
+    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "Reviewed the change." }),
     durationMs: 1,
     costUsd: 0.01,
     usage,
     ...(config.name === "postmortem-selector"
       ? {}
-      : { structuredOutput: { status: "complete", findings: [], summary: "s" } }),
+      : { structuredOutput: { status: "complete", findings: [], summary: "Reviewed the change." } }),
   });
 
 // A simulated PR in a gated repo, carrying the plan the model is judged
@@ -219,7 +219,7 @@ test("replayCase keeps a finding that cannot be anchored a blocker in the gate",
       {
         path: "deploy/components/webhooks.ts",
         line: 1,
-        body: "bug",
+        body: "A real bug.",
         category: "bugs" as const,
         confidence: "high" as const,
       },
@@ -332,13 +332,13 @@ test("a run that reported tokens and priced at $0 is a failure, not a free win",
   // prevent, and one a row missing from `models.json` produces silently.
   const unpriced: RunAgentImpl = async (config) => ({
     agent: config.name,
-    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "s" }),
+    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "Reviewed the change." }),
     durationMs: 1,
     costUsd: 0,
     usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
     ...(config.name === "postmortem-selector"
       ? {}
-      : { structuredOutput: { status: "complete", findings: [], summary: "s" } }),
+      : { structuredOutput: { status: "complete", findings: [], summary: "Reviewed the change." } }),
   });
 
   const result = await replayCase(makeRecord(), { workDir: tmpDir(), variant: "v1" }, unpriced, fakeCheckout);
@@ -349,12 +349,12 @@ test("a run that reported tokens and priced at $0 is a failure, not a free win",
   // no evidence either way, so it is left alone rather than turned into a finding.
   const silent: RunAgentImpl = async (config) => ({
     agent: config.name,
-    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "s" }),
+    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "Reviewed the change." }),
     durationMs: 1,
     costUsd: 0,
     ...(config.name === "postmortem-selector"
       ? {}
-      : { structuredOutput: { status: "complete", findings: [], summary: "s" } }),
+      : { structuredOutput: { status: "complete", findings: [], summary: "Reviewed the change." } }),
   });
   const unmeasured = await replayCase(makeRecord(), { workDir: tmpDir(), variant: "v1" }, silent, fakeCheckout);
   assert.equal(unmeasured.error, undefined);
@@ -365,7 +365,7 @@ test("a run that reported tokens and priced at $0 is a failure, not a free win",
 const finding = (path: string, line: number) => ({
   path,
   line,
-  body: "b",
+  body: "A real bug.",
   category: "bugs" as const,
   confidence: "high" as const,
 });
@@ -379,7 +379,7 @@ const leadOf = (area: string, hypothesis: string) => ({
 
 const withSubagents = (subagentCalls: SubagentCall[], findings = [finding("src/a.ts", 5)]): RunAgentImpl =>
   async () => {
-    const output = { status: "complete", findings, summary: "s" };
+    const output = { status: "complete", findings, summary: "Reviewed the change." };
     return {
       agent: "pr-reviewer",
       output: JSON.stringify(output),
@@ -490,7 +490,7 @@ test("a lead restated in the orchestrator's own words still finds its deep-revie
           leadOf("Alerts", "The `keepFiringFor` hold ends when count_over_time returns no series and noDataState is OK."),
           leadOf("Docs", "observability.md still describes range queries"),
         ],
-        summary: "s",
+        summary: "Reviewed the change.",
       }),
     },
     {
@@ -517,7 +517,7 @@ test("a lead restated in the orchestrator's own words still finds its deep-revie
 
 test("a deep-reviewer answer that is not findings JSON is unknown, not dropped", async () => {
   const calls: SubagentCall[] = [
-    { subagent: "scout", prompt: "d", result: JSON.stringify({ leads: [leadOf("A", "hyp a")], summary: "s" }) },
+    { subagent: "scout", prompt: "d", result: JSON.stringify({ leads: [leadOf("A", "hyp a")], summary: "Reviewed the change." }) },
     { subagent: "deep-reviewer", prompt: "hyp a", result: "ran out of turns" },
   ];
   const result = await replayCase(
@@ -531,7 +531,7 @@ test("a deep-reviewer answer that is not findings JSON is unknown, not dropped",
 
 test("a deep-reviewer whose findings all fail the schema is unknown, not dropped", async () => {
   const calls: SubagentCall[] = [
-    { subagent: "scout", prompt: "d", result: JSON.stringify({ leads: [leadOf("A", "hyp a")], summary: "s" }) },
+    { subagent: "scout", prompt: "d", result: JSON.stringify({ leads: [leadOf("A", "hyp a")], summary: "Reviewed the change." }) },
     {
       subagent: "deep-reviewer",
       prompt: "hyp a",
@@ -658,7 +658,7 @@ test("replayCase does not treat an area as unique once earlier leads claimed its
 
 const traced = async (leads: object[], prompts: string[]) => {
   const calls: SubagentCall[] = [
-    { subagent: "scout", prompt: "diff", result: JSON.stringify({ leads, summary: "s" }) },
+    { subagent: "scout", prompt: "diff", result: JSON.stringify({ leads, summary: "Reviewed the change." }) },
     ...prompts.map((prompt, i) => ({
       subagent: "deep-reviewer",
       prompt,
