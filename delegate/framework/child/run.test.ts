@@ -247,12 +247,16 @@ test("every model call asks Anthropic for a prompt cache breakpoint", async () =
   );
 });
 
+type CachePointOptions = { providerOptions?: { bedrock?: { cachePoint?: unknown } } };
+
+const cachePoints = (prompt: Array<CachePointOptions & { content: string | Array<CachePointOptions & { type: string }> }>) =>
+  prompt.flatMap((message) => [message, ...(typeof message.content === "string" ? [] : message.content)])
+    .map((entry) => entry.providerOptions?.bedrock?.cachePoint)
+    .filter((point) => point !== undefined);
+
 test("a bedrock: model gets a cache point on each step's last message, and only there", async () => {
-  // `@ai-sdk/amazon-bedrock` ignores Anthropic's `cacheControl` and has no
-  // request-level cache option, so a `bedrock:` run caches only if each step's
-  // prompt carries a message-level `cachePoint`. One per call, on the last
-  // message, so it moves forward with the conversation like Anthropic's
-  // breakpoint and never piles up past Bedrock's limit of four.
+  // AI SDK 7 retains `prepareStep` messages. The breakpoint must move without
+  // carrying the previous point forward, whether marked on a message or part.
   const root = checkout();
   const { provider } = scripted([
     toolStep([{ id: "c1", name: "Read", input: { file_path: "src/a.ts" } }]),
@@ -264,27 +268,28 @@ test("a bedrock: model gets a cache point on each step's last message, and only 
   });
 
   assert.equal(result.ok, true);
-  const calls = (model?.doGenerateCalls ?? []) as Array<{
-    prompt: Array<{ role: string; providerOptions?: { bedrock?: { cachePoint?: unknown } } }>;
-  }>;
+  const calls = model?.doGenerateCalls ?? [];
   assert.equal(calls.length, 2);
   for (const call of calls) {
-    const marked = call.prompt.filter((m) => m.providerOptions?.bedrock?.cachePoint !== undefined);
-    assert.equal(marked.length, 1, "exactly one cache point per call");
-    assert.deepEqual(call.prompt.at(-1)?.providerOptions?.bedrock?.cachePoint, { type: "default" });
+    assert.equal(cachePoints(call.prompt).length, 1, "exactly one cache point per call");
+    const last = call.prompt.at(-1);
+    assert.ok(last !== undefined && last.role !== "system");
+    const part = last.content.at(-1);
+    assert.ok(part !== undefined && "providerOptions" in part);
+    assert.deepEqual(part.providerOptions?.bedrock?.cachePoint, { type: "default" });
   }
   // The second call's last message is the tool result, so the point moved.
   assert.equal(calls[1].prompt.at(-1)?.role, "tool");
   // The history the run returns is the SDK's, unmarked: the point is per call.
-  assert.ok(result.ok && result.messages.every((m) => (m as { providerOptions?: { bedrock?: unknown } }).providerOptions?.bedrock === undefined));
+  assert.deepEqual(cachePoints(result.messages), []);
 });
 
 test("a non-Bedrock model gets no Bedrock cache point", async () => {
   const root = checkout();
   const model = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
   await runChild(spec(root), { provider: () => model });
-  const call = model.doGenerateCalls[0] as { prompt: Array<{ providerOptions?: { bedrock?: unknown } }> };
-  assert.ok(call.prompt.every((m) => m.providerOptions?.bedrock === undefined));
+  const call = model.doGenerateCalls[0];
+  assert.deepEqual(cachePoints(call.prompt), []);
 });
 
 test("a bedrock: model sends an explicit output cap, and Anthropic gets none from us", async () => {
