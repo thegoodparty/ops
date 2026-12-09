@@ -76,14 +76,16 @@ export const WORKBENCH_EGRESS_OUTPUT = "natEgressIp";
 /**
  * Whether the model deployments are created.
  *
- * `azure-native:createDeployments`, true only once the subscription holds
- * Foundry quota. Defaults to **false**, which is the safe direction: the account
- * — its ACLs and `disableLocalAuth` — is the security-relevant half and can be
- * created on a Tier 0 subscription, while the deployment cannot (§3.2b).
+ * `azure-native:createDeployments`, true once the subscription holds Foundry
+ * quota. `deploy-azure.yml` passes `1` since the subscription moved to Tier 1
+ * (§3.2b), so the deployed state creates the deployments.
  *
- * The alternative, creating the deployment and letting the apply fail, leaves
- * `main` red on every merge for a reason no code change fixes. That is the
- * failure this flag exists to avoid.
+ * The default is still **false**, and the reason it was introduced survives the
+ * tier change: the account — its ACLs and `disableLocalAuth` — is the
+ * security-relevant half and can be created on a subscription with no quota,
+ * while a deployment cannot. A flag whose default flipped with a fact outside
+ * the repository would turn a stale default into a red `main` on every merge
+ * for a reason no code change fixes.
  */
 export const createDeploymentsConfigKey = "createDeployments";
 
@@ -129,17 +131,42 @@ export const foundryOwnerRoleId = (subscriptionId: pulumi.Input<string>) =>
   pulumi.interpolate`/subscriptions/${subscriptionId}/providers/Microsoft.Authorization/roleDefinitions/${FOUNDRY_OWNER_ROLE_GUID}`;
 
 /**
- * TPM allocated to each deployment.
+ * The quota the deployment asks for, in capacity units of **1,000 TPM**.
  *
- * 1 unit = 1,000 TPM on a `GlobalStandard` deployment. Small on purpose for the
- * first apply: the subscription is on Foundry's Free Tier (Tier 0), which holds
- * 0 TPM for current models and cannot request more (§3.2b), so any figure above
- * zero is an assumption about a pool nobody can read from this repository. A
- * small number makes the apply fail with the *quota* error rather than a second,
- * confusing capacity error, and raising it is a one-line change that rolls
- * nothing.
+ * The unit is the trap, so it is stated rather than inferred: a `capacity` of
+ * `250` on a `GlobalStandard` deployment is 250,000 tokens per minute, not 250.
+ * Every figure below is in TPM, and the constant's name says which side of the
+ * conversion it is on.
+ *
+ * `250` is the whole of what this subscription holds, and that is deliberate
+ * rather than a round number. The `WorkBench` subscription is on Foundry
+ * **Tier 1** (auto-upgraded 2026-12-07, §3.2b) and its allocation for
+ * `gpt-6.2-sol` on `GlobalStandard` is 250,000 TPM, so `250` takes all of it:
+ *
+ * - **`GlobalStandard` bills per token consumed, not per TPM reserved.** The
+ *   capacity is a ceiling Azure enforces, not a purchase, so an allocation that
+ *   mostly goes unused costs nothing. Provisioned throughput is the SKU where
+ *   the reservation is the billing, and this is not that.
+ * - **The pool is per model and version**, not per subscription: Microsoft's
+ *   quota page says deployments of the same model and version share one pool
+ *   across all regions in a subscription. Taking all of Sol's does not take any
+ *   of the §5.2 classes that have not been deployed yet.
+ * - **`WorkBench` is dedicated to this purpose**, per the engineer: it is the
+ *   inner-loop subscription, not a product one, so nothing with a product's
+ *   claim on capacity is drawing on Sol's pool. §3.2a keeps the quota-isolation
+ *   argument anyway, because that argument is about ownership — the pool is
+ *   shared by construction, and a future workload in `WorkBench` draws on it.
+ *
+ * The engineer's measured peak is about 220 tokens/second, or roughly 13,200
+ * TPM, so this is some 19x headroom over the load it is being sized for. That
+ * is the argument for taking the pool rather than a fraction of it: a fallback
+ * that rate-limits is not a fallback.
+ *
+ * Capacity is mutable in place — unlike the deployment's SKU name, which §4
+ * makes a new deployment — so a figure that needs revisiting is a one-line
+ * change that rolls nothing.
  */
-export const DEPLOYMENT_CAPACITY_TPM_THOUSANDS = 1;
+export const DEPLOYMENT_CAPACITY_TPM_THOUSANDS = 250;
 
 export type FoundryAccountArgs = {
   resourceGroupName: string;
@@ -170,10 +197,9 @@ export type FoundryAccountArgs = {
    * Whether to create the model deployments.
    *
    * `false` creates the account — its ACLs and `disableLocalAuth` — and nothing
-   * under it. That is the honest state while the subscription is on Foundry's
-   * Free Tier: `deploy-azure.yml` applies on every push to `main`, so a
-   * deployment that cannot be created on a Tier 0 subscription would leave
-   * `main` red on every merge for a reason no code change could fix (§3.2b).
+   * under it, which is what a run without quota can still do. `deploy-azure.yml`
+   * applies on every push to `main` and passes `1` since the subscription's tier
+   * moved, so the deployed state is the full one.
    */
   createDeployments: boolean;
   tags?: Record<string, string>;
@@ -298,7 +324,7 @@ export const createFoundry = ({
             deploymentName: entry.deployment,
             // The SKU carries both the deployment type and the TPM.
             // `GlobalStandard` is the plan's decision of record (§4), and the
-            // capacity is what the subscription's quota pool is asked to cover.
+            // capacity is what the model's quota pool is asked to cover.
             sku: {
               name: "GlobalStandard",
               capacity: DEPLOYMENT_CAPACITY_TPM_THOUSANDS,

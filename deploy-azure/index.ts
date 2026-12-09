@@ -90,10 +90,10 @@ const foundry = createFoundry({
   // From the workbench stack's output, so the value cannot go stale. Applied
   // here rather than passed as config because config would be a copy.
   allowedIp: egressIp,
-  // Off unless somebody says otherwise. The account is safe to create on a
-  // Tier 0 subscription and the deployment is not (§3.2b), and this workflow
-  // applies automatically, so the default has to be the one that cannot turn
-  // `main` red.
+  // Off unless somebody says otherwise. The account is safe to create with no
+  // deployment quota and a deployment is not (§3.2b), and this workflow applies
+  // automatically, so the default has to be the one that cannot turn `main` red
+  // when a fact outside the repository changes.
   createDeployments: config.getBoolean(createDeploymentsConfigKey) ?? false,
   tags: {
     Project: "foundry-backup",

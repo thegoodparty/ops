@@ -4,8 +4,10 @@
 > as a **backup provider**, with no managed virtual key able to reach it. It
 > records the decisions, the reasoning, what it costs and what it does not buy.
 > Itself, it changes no infrastructure; the PRs that name a step do. Steps 1–4
-> have shipped: the SSM tier, the scoped CI role, the project, and the account
-> with its first deployment gated on quota.
+> have shipped: the SSM tier, the scoped CI role, the project, and the account.
+> Step 4's deployment was held back by quota, which was the one half of the step
+> left open; the 2026-12-09 revision records why it can now be created, and the
+> PR carrying that revision is the one that creates it.
 
 > Written 2026-11-30, revised 2026-12-02 (three further review points: the
 > subscription boundary, the project name, and budgeting), and again 2026-12-04
@@ -16,7 +18,12 @@
 > 2026-12-04 with the identity's role assignment: it is declared in Pulumi, and
 > the deploy SP is given one ABAC-conditioned Azure grant rather than a
 > role-assignment action in its AWS IAM policy — which the AWS policy validator
-> rejects (§5.0). Repository facts were
+> rejects (§5.0). **Revised 2026-12-09:** the subscription auto-upgraded to
+> Foundry's Tier 1 on 2026-12-07, after §3.2b was written, so the tier
+> prerequisite is satisfied rather than outstanding; the section's support-case
+> remedy is corrected to the automatic upgrade Microsoft documents, and the
+> same PR lifts the deployment gate and sizes the deployment to the allocation.
+> Repository facts were
 > read at `main` (`67a85d4`) and upstream facts at the pinned tag,
 > `maximhq/bifrost@transports/v2.4.0`
 > ([`deploy-workbench/bifrost/gateway.Dockerfile:39`](../deploy-workbench/bifrost/gateway.Dockerfile)).
@@ -330,8 +337,8 @@ separate account"). Azure has no SCP, so the *enforcement* is different, but the
   read 2026-12-02). Sharing a subscription with anything else means a quota
   conversation is a conversation about someone else's capacity too, and a
   fallback provider is exactly the thing that gets the smallest quota nobody
-  defends. A dedicated subscription makes "we have 0 TPM on the fallback" a fact
-  about one subscription rather than a surprise inside another team's.
+  defends. A dedicated subscription makes the fallback's empty quota pool a
+  fact about one subscription rather than a surprise inside another team's.
 - **Blast radius is legible.** The deploy identity's RBAC is scoped to a
   subscription that holds nothing else, so "the deploy identity can delete
   everything in this subscription" is a sentence with no product in it.
@@ -412,11 +419,16 @@ The three things a dedicated subscription buys (§3.2) are all traded away:
 
 - **Quota isolation.** TPM now competes with whatever else is in that
   subscription. More sharply: the subscription arrived on Foundry's **Free Tier
-  (Tier 0)**, which holds **0 TPM for current models and cannot request an
-  increase** — a Free Tier subscription is not eligible. That is not a property
-  of `rg-foundry` and no resource-group edge moves it. It is the strongest
-  argument for the dedicated subscription in this document, and it was
-  discovered at step 4 rather than at step 1.
+  (Tier 0)** on 2026-12-04, which held **0 TPM for current models and could not
+  request an increase** — a Free Tier subscription is not eligible. That is not
+  a property of `rg-foundry` and no resource-group edge moves it. It is the
+  strongest argument for the dedicated subscription in this document, and it was
+  discovered at step 4 rather than at step 1. **The arrival state lasted three
+  days:** the subscription auto-upgraded to Tier 1 on 2026-12-07, and holds
+  250,000 TPM for `gpt-6.2-sol` on `GlobalStandard` (§3.2b). The argument is a
+  claim about the reasoning — the pool is shared by construction, and a future
+  workload in `WorkBench` draws on it — so it stays, dated rather than deleted,
+  and the tier itself stops being the sharp edge of it.
 - **Blast radius.** The deploy identity's RBAC is still scoped to one resource
   group, so "the deploy identity can delete everything in this subscription" is
   false — but "everything this subscription holds is somebody else's too" is now
@@ -437,32 +449,99 @@ and §3.3 already says the answer there is audit rather than architecture.
 
 ### 3.2b The quota tier is a prerequisite, not a parameter
 
-**Added 2026-12-04.** §7.1 item 13 used to say quota is "the longest lead time".
-That understates it. Foundry assigns every subscription to one of seven **quota
-tiers**, and the assignment follows the subscription's offer, usage history and
-commercial relationship (EA/MCA-E included) — not anything this repository
-controls. **Free Tier (Tier 0) holds 0 TPM for current models and is not
-eligible to request an increase**, so a Tier 0 subscription cannot deploy a
-current model at all, in any region, on any SKU.
+**Added 2026-12-04; corrected 2026-12-09 after the subscription moved.** §7.1
+item 13 used to say quota is "the longest lead time". That understates it.
+Foundry assigns every subscription to one of seven **quota tiers**, and the
+assignment follows the subscription's offer, usage history and commercial
+relationship (EA/MCA-E included) — not anything this repository controls. The
+rule this section exists for is the one about the bottom tier: **Tier 0 holds 0
+TPM for current models and is not eligible to request an increase**, so a
+subscription on it cannot deploy a current model at all, in any region, on any
+SKU. That is a fact about the tier and it is unchanged; whether it is a fact
+about *this* subscription is the part that moved.
 
-Global Standard deployments of the same model also share **one quota pool
-across all regions in the subscription**, so "try another region" does not route
-around a 0-TPM allocation for this deployment type.
+**That was the state on 2026-12-04, and it is history rather than the current
+state.** The subscription arrived on Free Tier when it was created for step 4,
+and it was **auto-upgraded to Tier 1 on 2026-12-07T06:19:12Z** — three days
+later, without a support case, a ticket or anything this repository did. The
+evidence is a control-plane read of the subscription, which is the only way to
+see the tier at all (below).
 
-Two consequences for the step sequence:
+**Global Standard deployments of the same model share one quota pool across all
+regions in the subscription**, so "try another region" does not route around a
+0-TPM allocation for this deployment type. That is still true, and it is what
+makes the tier's move legible as one number rather than a per-region lottery:
+Tier 1 allocates **250,000 TPM** to `gpt-6.2-sol` on `GlobalStandard`, in the
+one pool every US region draws from.
+
+**The remedy, and the correction to what this section first said.** This
+section used to say: *"The remedy is a tier assignment, not a quota request. A
+support case has to ask for the tier to be reviewed, naming the agreement
+(`Azure Plan`/MCA), because the quota blade refuses a Tier 0 subscription before
+a request can be made."* **Superseded 2026-12-09.** It was wrong in the way that
+only measurement corrects: the subscription left Tier 0 with no support case
+filed at all, so "has to" was describing a path nobody took. Microsoft's
+[Foundry quotas and limits page](https://learn.microsoft.com/en-us/azure/foundry/openai/quotas-limits)
+("Quota tiers", read 2026-12-09) describes what actually happened: automatic
+tier upgrades depend primarily on **consumption trends** across Foundry Models
+over time, and the system also considers the **Microsoft relationship** — EA and
+MCA-E customers are assigned higher tiers — plus **payment history**. Upgrades
+are automatic, and the documentation offers an *opt-out* rather than an opt-in:
+`tierUpgradePolicy: NoAutoUpgrade`, PATCHed on the same `quotaTiers/default`
+resource, for customers using quota to manage billing.
+
+So the path is **auto-upgrade first, and a support case only as the fallback**
+for a subscription stuck on Tier 0 where an upgrade is not arriving. The
+support case still asks for the *tier* rather than a quota request, and still
+names the agreement, because a Tier 0 subscription is ineligible for a quota
+increase until the tier moves. What changed is that it is no longer the expected
+route, and it is not what this subscription needed.
+
+**How the tier is read, because there is no portal for it.** Microsoft's
+documentation gives no portal path, and neither portal shows the tier name — the
+Foundry quota blade shows the allocation for a model, which is not the tier.
+The control plane is the only surface, and this is the call, verbatim:
+
+```bash
+az rest --method get \
+  --url "https://management.azure.com/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/providers/Microsoft.CognitiveServices/quotaTiers?api-version=2025-10-01-preview" \
+  --query 'value[0].properties'
+```
+
+which returns the tier name, its `assignmentDate` and its `tierUpgradePolicy`:
+
+```json
+{
+  "assignmentDate": "2026-12-07T06:19:12.0092438Z",
+  "currentTierName": "Tier 1",
+  "tierUpgradePolicy": "OnceUpgradeIsAvailable"
+}
+```
+
+`OnceUpgradeIsAvailable` is the default policy and means auto-upgrade is on;
+`NoAutoUpgrade` is the opt-out the documentation describes.
+
+Two consequences for the step sequence, which are now **historical**, and worth
+keeping because they describe the failure mode a subscription *on* Tier 0 still
+has in front of it:
 
 - **Step 4 can create the account and cannot create the deployment** on a Tier 0
   subscription. The failure is `InsufficientQuota ... available capacity '0'`,
   and `capacity: 0` is rejected rather than accepted as a placeholder.
-- **The remedy is a tier assignment, not a quota request.** A support case has to
-  ask for the *tier* to be reviewed, naming the agreement (`Azure Plan`/MCA),
-  because the quota blade refuses a Tier 0 subscription before a request can be
-  made.
+- **A quota request cannot be made from Tier 0 at all**, so on a Tier 0
+  subscription the remedy is the tier and not the request. The tier moves by
+  auto-upgrade, and a support case is what is left when it does not.
 
-Step 4's `DEPLOYMENT_CAPACITY_TPM_THOUSANDS` is therefore deliberately small: it
-is an assumption about a pool nobody can read from the repository, and a small
-number makes the apply fail with the quota error rather than with a second,
-confusing capacity error.
+**What the tier implies for capacity, which is the operative number.** Tier 1
+allocates **250,000 TPM** to `gpt-6.2-sol` on `GlobalStandard`. Step 4 asked for
+**1,000 TPM** — one capacity unit, 0.4% of the allocation — sized to fail with
+one error rather than two on a subscription whose pool nobody could read. The
+same change that lifted the gate raised it to the full pool: capacity is in units
+of 1,000 TPM, `GlobalStandard` bills per token consumed rather than per TPM
+reserved, and the pool is per model and version, so taking all of Sol's starves
+nothing else in §5.2. At the measured ~220 tokens/second peak, 250,000 TPM is
+about 19x headroom. `deploy-azure/foundry.ts` carries the reasoning where the
+number is read.
 
 **The alternative, and why it is second.** A resource group in an existing
 subscription is one afternoon instead of one procurement cycle, and RBAC scopes
@@ -921,12 +1000,16 @@ degrades rather than substitutes:
   deployment* (`FOUNDRY_PENDING`) instead of *a declared gap* (`FOUNDRY_GAPS`).
 
   What has **not** been established: whether the fleet's exact version exists in
-  the account's region, and at what quota. Both are console facts (zero quota is
-  confirmed as of 2026-12-04), so the first follow-up after §5.0 applies is a
-  catalogue sweep with the account at `AIServices` — the step that could not be
-  done while the resource refused the family. Until then
-  `utils/foundry-models.ts` keeps it out of `FOUNDRY_DEPLOYMENTS`, for the
-  original reason: a deployment that cannot be created is not a way to answer
+  the account's region, and at what quota for the classes beyond `gpt-6.2-sol`.
+  Both are console facts (zero quota was confirmed as of 2026-12-04 and stopped
+  being true on 2026-12-07, §3.2b), so the first follow-up after §5.0 applies is
+  a catalogue sweep with the account at `AIServices` — the step that could not be
+  done while the resource refused the family. **That sweep is no longer
+  quota-blocked**, because quota was its stated blocker, and it still has not
+  been run: nothing in this document or in `utils/foundry-models.ts` records a
+  sweep result, and the entries here stay `FOUNDRY_PENDING` until one does.
+  Until then `utils/foundry-models.ts` keeps it out of `FOUNDRY_DEPLOYMENTS`, for
+  the original reason: a deployment that cannot be created is not a way to answer
   the question.
 
 ### 5.5 Where the list lives, and why it is a module
@@ -1723,16 +1806,30 @@ Every item names what it blocks. "Phase N" refers to §9.
     new role, and §12.6 is where it is objected to if it is objected to.
 12. **`@pulumi/azure-native` in `package.json`**, with the technical-owner review
     its CODEOWNERS entry requires. *Blocks*: step 3.
-13. **Quota**: request TPM for each chosen deployment, on Global Standard.
-    *Where*: the Azure portal, per subscription, per model, per deployment type.
-    *Blocks*: step 4's deployments actually serving.
+13. **Quota**: TPM for each chosen deployment, on Global Standard.
+    *Where*: the allocation is per subscription, per model, per deployment type,
+    and it moves with the subscription's tier; the tier itself is **API-only**
+    (§3.2b has the `az rest` call). *Blocks*: step 4's deployments actually
+    serving.
 
     **Corrected 2026-12-04: the quota *tier* is the gate, not the request.**
     A subscription on Foundry's Free Tier (Tier 0) holds 0 TPM for current models
-    and is **not eligible to submit any quota request**, so this item is not a
-    long lead time — it is a hard block with a different remedy. See §3.2b. Check
-    the tier before promising a step-4 deployment; the account will create and
-    the deployment will not.
+    and is **not eligible to submit any quota request**, so on such a subscription
+    this item is not a long lead time — it is a hard block with a different
+    remedy. See §3.2b. Check the tier before promising a step-4 deployment; the
+    account will create and the deployment will not. That was this subscription's
+    state on 2026-12-04, and it is kept as the rule a Tier 0 subscription is
+    under rather than as a description of this one.
+
+    **Settled 2026-12-09: the tier moved, without a request.** The subscription
+    is on **Tier 1** as of 2026-12-07, auto-upgraded, and holds **250,000 TPM**
+    for `gpt-6.2-sol` on `GlobalStandard`. So this item is satisfied for the one
+    deployment step 4 creates. The 2026-12-04 note above is kept because it is
+    still the description of a Tier 0 subscription, not of this one; the remedy
+    it names is corrected in §3.2b, and it is an auto-upgrade with a support
+    case as the fallback rather than a support case first. **Per-model
+    allocation for the other §5.2 classes is unconfirmed** — that is §5.4's
+    catalogue sweep, which has not been run.
 14. **Runtime app registration + service principal** for Bifrost, with
     `disableLocalAuth: true` on the account and `Cognitive Services OpenAI User`
     on it. *Blocks*: step 6.
@@ -2184,8 +2281,13 @@ workflows" — and the consumer lands once it is applied.
 
    **Acceptance:** `pulumi up` green; the account exists with
    `disableLocalAuth: true` and a `networkAcls` whose `defaultAction` is `Deny`
-   with one `ipRules` entry; and `pulumi preview` on a second run reports no
-   changes. The egress address is resolved from `organization/workbench/main`'s
+   with one `ipRules` entry; `pulumi preview` on a second run reports no
+   changes; and, once the change that lifts the gate has applied, the
+   `gpt-6.2-sol` deployment exists on `GlobalStandard` at `capacity: 250` —
+   250,000 TPM — read back with
+   `az cognitiveservices account deployment show -n gpt-6.2-sol -g rg-foundry
+   --account-name goodparty-foundry`, not inferred from a green apply. The
+   egress address is resolved from `organization/workbench/main`'s
    `natEgressIp` output through a `StackReference` — **corrected 2026-12-04**;
    it was a repository variable for one merge, and a variable is a copy that goes
    stale the moment the NAT is recreated. This is the exception
@@ -2205,21 +2307,30 @@ workflows" — and the consumer lands once it is applied.
    "the apply succeeded" was not the same claim as "the account can serve what
    §5 promises".
 
-   **The deployments are gated, and that is a correction (2026-12-04).** They are
-   created only when `azure-native:createDeployments` is true, which the workflow
-   sets from a committed `AZURE_CREATE_DEPLOYMENTS`, not a repository variable.
-   The default is false. The reason is the same one that makes the egress address
-   config: this workflow applies automatically, and a deployment that a Tier 0
-   subscription refuses (§3.2b) would leave `main` red on every merge for a
-   reason no code change fixes. The account — its ACLs and `disableLocalAuth` —
-   is the security-relevant half and is created either way. Turning the
-   deployments on is a one-line commit once the tier moves.
+   **The deployments were gated, and that is a correction (2026-12-04), lifted
+   2026-12-09.** They are created only when `azure-native:createDeployments` is
+   true, which the workflow sets from a committed `AZURE_CREATE_DEPLOYMENTS`,
+   not a repository variable. The flag was introduced with the value `"0"`: this
+   workflow applies automatically, and a deployment that a Tier 0 subscription
+   refuses (§3.2b) would have left `main` red on every merge for a reason no code
+   change fixes. The account — its ACLs and `disableLocalAuth` — is the
+   security-relevant half and was created either way. **The tier moved to Tier 1
+   on 2026-12-07, so the flag is `"1"`, and the merge that set it is the apply
+   that creates the `gpt-6.2-sol` deployment.**
 
-   **The deployment is the part that can fail on quota, and that is expected.**
-   On a Tier 0 subscription the account creates and the deployment is refused
-   (§3.2b). If that happens, the account half is still worth keeping and the
-   deployment becomes its own follow-up PR once the tier moves — the ACLs are the
-   security-relevant half and they do not depend on quota.
+   **The capacity came with it.** `DEPLOYMENT_CAPACITY_TPM_THOUSANDS` was `1`
+   while the pool was unreadable, deliberately small so the apply would fail with
+   the quota error rather than a second, confusing capacity error. The same
+   change raised it to `250` — units of 1,000 TPM, so the whole 250,000 TPM that
+   Tier 1 allocates to this model on `GlobalStandard`. The file carries the
+   reasoning; the short version is that `GlobalStandard` bills per token
+   consumed, so an allocation that goes unused costs nothing.
+
+   **The deployment was the part that could fail on quota, and that risk is
+   gone.** On a Tier 0 subscription the account created and the deployment was
+   refused (§3.2b); that is the failure mode a future subscription in the same
+   position still has, and it is no longer this one's. The ACLs are the
+   security-relevant half and they never depended on quota.
 
    **What is deliberately not asserted here: that a call succeeds.** After this
    step the only identity in the subscription is the deploy SP, holding a
@@ -2313,15 +2424,20 @@ workflows" — and the consumer lands once it is applied.
    Log alert on `roleAssignments/write` by this principal is the fallback if the
    re-run is deferred, and it is a weaker control.
 
-   **What this does not do:** no deployments. Quota is zero on this subscription
-   as of 2026-12-04, so `createDeployments` stays false and the catalogue sweep
-   that picks the narrow set is a follow-up with the account at `AIServices` —
-   the sweep could not be done before this, because the resource type refused the
-   families it would have listed (§5.4).
+   **What this step did not do:** no deployments. The account was then on a
+   subscription with zero quota, as of 2026-12-04, so `createDeployments` was
+   false and the catalogue sweep that picks the narrow set became a follow-up
+   with the account at `AIServices` — the sweep could not be done before this,
+   because the resource type refused the families it would have listed (§5.4).
+   **The deployment landed in the 2026-12-09 change instead,** once the
+   subscription's tier moved; the sweep is still the follow-up, and it is now
+   blocked on Azure access rather than on quota.
 
    **Rollback:** revert the three inputs and apply. Microsoft documents rollback
    as available, gated on deleting projects and any non-OpenAI deployments first —
-   which is not a constraint today, because there are none. The identity's role
+   which is not a constraint, because there are none of either: the only
+   deployment that will exist, `gpt-6.2-sol`, is in the OpenAI family. The
+   identity's role
    assignment goes with the stack on `pulumi destroy`; the deploy SP's own
    conditional grant is the human bootstrap's and is removed by
    `az role assignment delete`, deliberately.
@@ -2644,14 +2760,16 @@ that split is for. So promotions are cheap to apply and cheap to review, and
 the count below is a base plus one per class rather than a single figure.
 
 **Effort, stated plainly.** Phase 0 is a day. Phase 1 is a day plus whatever the
-Azure subscription takes. Phase 2 is a day of Pulumi plus a quota wait that is not
-in our control. Phase 3 is three to four days across its two steps, most of it
-the negative test, the override refusal and the classification. Phase 4 is a day,
-and it is the one that decides whether this was worth doing. Phase 5 is a day.
-**Seven PRs plus one per promoted model class, and multi-week elapsed time**,
-with the calendar dominated by the subscription, the quota and the review rounds
-rather than by code — which is the honest shape of "managed as IaC" for a cloud
-this repo has never deployed to.
+Azure subscription takes. Phase 2 is a day of Pulumi, and the quota wait that was
+in nobody's control **is over** — the tier upgraded itself on 2026-12-07
+(§3.2b), which is the whole reason step 4's second half is a one-line change
+rather than a procurement cycle. Phase 3 is three to four days across its two
+steps, most of it the negative test, the override refusal and the classification.
+Phase 4 is a day, and it is the one that decides whether this was worth doing.
+Phase 5 is a day. **Seven PRs plus one per promoted model class, and multi-week
+elapsed time**, with the calendar dominated by the subscription and the review
+rounds rather than by code — which is the honest shape of "managed as IaC" for a
+cloud this repo has never deployed to.
 
 **And the asymmetry worth naming:** a *config-only* Azure addition — no Pulumi,
 no CI identity, resources made in the portal — is one or two PRs and an
@@ -2676,7 +2794,7 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
 | 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account | **Blocking** | Step 6 (and step 4 cannot assert the positive path without it) |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
-| 7 | **Quota** for those deployments on Global Standard | Blocking for *serving*, not for merging | Step 4's deployment, step 6's smoke call |
+| 7 | **Quota** for those deployments on Global Standard. **Satisfied 2026-12-09 for `gpt-6.2-sol`:** Tier 1, 250,000 TPM, allocated 2026-12-07 (§3.2b). Per-model allocation for the other §5.2 classes is **unconfirmed** — §5.4's catalogue sweep has not been run | **Satisfied for step 4's deployment**; unconfirmed for the rest | Nothing for step 4's deployment or step 6's smoke call; phase 3's promotions still need their own per-model check |
 
 ### Tier 2 — needed before it is usable
 
@@ -2732,13 +2850,17 @@ reading is the proof.
 - *Reclaimed quota* — Azure can reclaim unused quota. A dormant provider is
   exactly the workload that loses it. This is the most likely denial in the whole
   plan, and the mitigation is a documented re-request, not a control.
-- *Quota tier, which is not a parameter we set* (added 2026-12-04). The
-  subscription is on Foundry's Free Tier (Tier 0): 0 TPM for current models, and
-  **not eligible to request an increase**. Unlike the reclaimed-quota case there
-  is no re-request to document — the remedy is a tier assignment from Microsoft,
-  and until it lands the deployment cannot be created at all (§3.2b). The plan
-  discovered this at step 4, which is the argument for checking the tier at step
-  1 rather than promising a deployment date.
+- *Quota tier, which is not a parameter we set* (added 2026-12-04, **closed
+  2026-12-09**). The subscription arrived on Foundry's Free Tier (Tier 0), which
+  held 0 TPM for current models and was **not eligible to request an increase**.
+  Unlike the reclaimed-quota case there was no re-request to document, because
+  the remedy was a tier assignment rather than a quota request. **It resolved
+  itself:** the tier auto-upgraded to Tier 1 on 2026-12-07 and allocated 250,000
+  TPM to `gpt-6.2-sol` on `GlobalStandard` (§3.2b). The lesson the plan keeps is
+  the cheap one — read the tier at step 1, since it is one API call and no
+  portal shows it — not the alarm the original entry carried. What stays open is
+  the *reclaimed* quota above, which is a different failure with a different
+  remedy, and per-model allocation for the classes §5.4 has not swept.
 - *Portal drift generally* — Pulumi does not correct resources created outside
   it. The only defence is that the deploy SP is the only writer and humans hold
   no standing write, which §7.1's RBAC + PIM model provides.
@@ -2820,9 +2942,12 @@ really a regex against an address that can change.
 §3, §4, §5 and §6 comes from Microsoft's documentation on 2026-11-30, and a
 handful of them are marked **portal** precisely because the documentation does
 not settle them: whether `DeepSeek-V4.1-Flash` can be deployed and where,
-`Kimi-K3.1-Pro`'s deployment type and regions, and the per-model quota. The
-first step that touches Azure is step 4, and it deliberately creates one
-deployment so that a wrong assumption costs one deployment rather than five.
+`Kimi-K3.1-Pro`'s deployment type and regions, and the per-model quota. Two
+things have since been read from the subscription rather than from the docs — its
+quota tier, and the allocation for `gpt-6.2-sol` (§3.2b) — and those are the
+narrow facts this plan now rests on rather than the whole of them. The first step
+that touches Azure is step 4, and it deliberately creates one deployment so that
+a wrong assumption costs one deployment rather than five.
 
 **One correction to the earlier research, recorded rather than smoothed.** The
 design research described this as *the first long-lived third-party secret in a

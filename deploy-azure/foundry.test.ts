@@ -358,13 +358,35 @@ describe("the account is created with the properties that make it safe", () => {
 describe("the deployment is the plan's decision of record", () => {
   // §4: Global Standard. The SKU also carries the TPM, so the deployment type
   // and the quota are one field and cannot disagree.
-  it("uses GlobalStandard with a small first capacity", () => {
+  //
+  // Capacity is counted in units of 1,000 TPM, so the constant is not the TPM
+  // figure the quota blade shows. The assertions go through that conversion and
+  // check the two facts the comment above the constant claims: the figure is
+  // the model's whole allocation, and it clears the measured peak with room to
+  // spare. A bare `250` could be checked against nothing.
+  it("uses GlobalStandard with the model's whole TPM allocation", () => {
     assert.match(FOUNDRY_CODE, /name:\s*"GlobalStandard"/);
-    assert.ok(DEPLOYMENT_CAPACITY_TPM_THOUSANDS > 0, "capacity 0 is rejected by Azure");
-    assert.ok(
-      DEPLOYMENT_CAPACITY_TPM_THOUSANDS <= 10,
-      "a first capacity above 10K TPM assumes quota the subscription may not hold",
+    assert.match(
+      FOUNDRY_CODE,
+      /capacity:\s*DEPLOYMENT_CAPACITY_TPM_THOUSANDS/,
+      "the deployment does not take its capacity from the constant",
     );
+
+    const tpm = DEPLOYMENT_CAPACITY_TPM_THOUSANDS * 1_000;
+    assert.ok(tpm > 0, "capacity 0 is rejected by Azure");
+    assert.equal(tpm, 250_000, "WorkBench's whole allocation for gpt-6.2-sol (Tier 1)");
+
+    // ~220 tokens/second measured, so 220 * 60 = 13,200 TPM. Below twice that,
+    // the fallback throttles at the load it exists to absorb.
+    const measuredPeakTpm = 220 * 60;
+    assert.ok(
+      tpm >= measuredPeakTpm * 2,
+      `capacity ${tpm} TPM leaves no headroom over the measured ${measuredPeakTpm} TPM peak`,
+    );
+
+    // And the comment states the unit, because the number alone does not carry
+    // it and this is the one place the two sides meet.
+    assert.match(FOUNDRY, /units? of \*\*1,000 TPM\*\*|1 unit = 1,000 TPM/);
   });
 
   // §5.3's lesson: a model name is not a release. Letting Azure pick the
@@ -377,17 +399,28 @@ describe("the deployment is the plan's decision of record", () => {
   });
 
   // Off unless somebody says otherwise, as stack config, and the account half
-  // is independent of it. `deploy-azure.yml` applies on every push to main, so
-  // a default of `true` would leave main red on a Tier 0 subscription.
+  // is independent of it. `deploy-azure.yml` applies on every push to main and
+  // passes `1` since the tier moved, so this is the default a *local* run or a
+  // preview with no quota gets — and the one that cannot leave main red when a
+  // fact outside the repository changes.
   it("defaults to creating no deployments", () => {
     assert.match(INDEX_CODE, /config\.getBoolean\(createDeploymentsConfigKey\) \?\? false/);
     assert.match(FOUNDRY_CODE, /const deployments = createDeployments\s*\?/);
   });
 
-  // §9's gate is checkable rather than prose, so the flag exists even while it
-  // is false.
+  // §9's gate is checkable rather than prose: the flag exists, it defaults off,
+  // and the list the flag gates is the module's rather than a second copy.
   it("leaves FOUNDRY_DEPLOYMENTS intact regardless of the flag", () => {
     assert.equal(foundryDeploymentNames().length, 1);
+  });
+
+  // The workflow is what turns the flag on in the deployed state, and it is the
+  // half a reader of the Pulumi program cannot see. Asserted here so a revert of
+  // one without the other is a red test rather than a silent no-op apply.
+  it("has the workflow turn the flag on", () => {
+    assert.match(WORKFLOW_CODE, /AZURE_CREATE_DEPLOYMENTS: "1"/);
+    assert.match(DEPLOY_SH_CODE, /if \[ "\$AZURE_CREATE_DEPLOYMENTS" = "1" \]; then/);
+    assert.match(DEPLOY_SH_CODE, /pulumi config set azure-native:createDeployments true/);
   });
 
   // The deployment is created by this program when the flag is on, not by hand
