@@ -880,6 +880,23 @@ export const composeGovernanceDesiredState = (
       composed[field] = fromOverride;
     }
   }
+  // The unmanaged-provider refusal, repeated from `checkProviderConfig` and not
+  // as belt and braces: this is the third door and the only one a *running*
+  // Lambda goes through. The janitor and the mint read the published parameters
+  // and cast them to their types on the stated assumption that what they read
+  // was validated at apply time (see `vk-janitor-handler.ts`'s `readGovernance`),
+  // so a write to `/bifrost/governance-overrides` that bypasses the apply — an
+  // `aws ssm put-parameter --overwrite` from a workflow file, which is a route
+  // no CODEOWNERS pattern covers — would reach a managed key with no validator
+  // in its path. Throwing here makes the invariant a property of the code rather
+  // than of the review that last touched the parameters.
+  for (const config of (composed.provider_configs ?? []) as GovernanceProviderConfig[]) {
+    if (typeof config?.provider === "string" && isUnmanagedProvider(config.provider)) {
+      throw new Error(
+        `${config.provider} is unmanaged by decision and may not be composed into a managed key's provider_configs (docs/foundry-backup-provider.md). Refusing to write it, whatever document supplied it.`,
+      );
+    }
+  }
   return composed as GovernanceDesiredState;
 };
 
@@ -982,6 +999,11 @@ export type ComposedDesiredState = {
  * still converges every key to a calendar-aligned window. An override that says
  * `false` still wins, because the document is the authority for the people it
  * names.
+ *
+ * The unmanaged-provider refusal lives one level down, in
+ * `composeGovernanceDesiredState`, so both this path and the merge itself are
+ * covered; see that function's comment for why a running Lambda has to refuse
+ * it rather than relying on the apply-time validation.
  */
 export const governanceDesiredState = (args: {
   template: GovernanceTemplate;
@@ -989,6 +1011,11 @@ export const governanceDesiredState = (args: {
   email: string;
 }): ComposedDesiredState => {
   const merged = desiredStateFor(args.template, args.overrides, args.email);
+
+  // See `composeGovernanceDesiredState`. Repeated here rather than only there
+  // for the reason the comment names: `desiredStateFor` goes through the merge,
+  // so this is the same refusal and one call site a reader can find from the
+  // reconciler.
 
   const state: GovernanceDesiredState = {};
   for (const field of RECONCILED_FIELDS) {

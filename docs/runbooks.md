@@ -463,21 +463,30 @@ chmod 600 ~/.azure-foundry.env
 ```
 
 Check what the script will do before it does it. `--dry-run` prints key names,
-never values:
+never values. **`--force` is required here, and that is the trap:** `collect_human`
+skips any key already present when `FORCE == 0`, so against a `bifrost/gateway`
+that already holds the sentinel the script reports `already set, keeping` three
+times, writes nothing, and `--check` still passes — no signal at all that the
+real credential was never stored:
 
 ```sh
 cd deploy-workbench/bifrost
-./fill-secrets.sh --env-file ~/.azure-foundry.env --dry-run
+./fill-secrets.sh --env-file ~/.azure-foundry.env --force --dry-run
 ```
 
-You should see all three read from the file and on a `dry run: would write …
-to bifrost/gateway` line. **If a key is missing from that line, stop**: it is in
-`HUMAN_KEYS` but not in the `collect_human` call, which is the failure this
-pair of lists exists to prevent, and nothing was written. Then write it:
+You should see all three on a `dry run: would write … to bifrost/gateway`
+line. **If a key is missing from that line, stop**: it is in `HUMAN_KEYS` but
+not in the `collect_human` call, which is the failure that pair of lists exists
+to prevent, and nothing has been written. Then write it:
 
 ```sh
-./fill-secrets.sh --env-file ~/.azure-foundry.env
+./fill-secrets.sh --env-file ~/.azure-foundry.env --force
 ```
+
+`--force` also regenerates `BIFROST_ADMIN_PASSWORD`, `BIFROST_SETUP_TOKEN` and
+`OAUTH2_PROXY_COOKIE_SECRET`, which is why the restart below is required rather
+than merely advisable; step 2 explains the setup-token window that opens
+between the write and the restart.
 
 `fill-secrets.sh` fetches the existing secret and merges, so the five keys
 already there are preserved. **Never** hand-write the secret with
@@ -566,6 +575,25 @@ always two acts: write the new secret, then force the task.
    That is a red alarm nobody has to act on; the janitor is idempotent and the
    next tick succeeds. Accept the failed tick rather than hand-editing the
    secret.
+
+   ```sh
+   cd deploy-workbench/bifrost
+   umask 077
+   cat > ~/.azure-foundry.env <<'EOF'
+   AZURE_TENANT_ID=<tenant id>
+   AZURE_CLIENT_ID=<client id>
+   AZURE_CLIENT_SECRET=<new client secret>
+   EOF
+   chmod 600 ~/.azure-foundry.env
+   ./fill-secrets.sh --env-file ~/.azure-foundry.env --force --dry-run   # check first
+   ./fill-secrets.sh --env-file ~/.azure-foundry.env --force
+   rm -f ~/.azure-foundry.env
+   ```
+
+   `--force` is not optional, and a rotation without it is the silent failure
+   this whole step exists for: `collect_human` keeps an existing key when
+   `FORCE == 0`, so the run reports `already set, keeping` and rewrites nothing
+   while `--check` still passes.
 3. Force the task:
 
 ```sh
@@ -690,18 +718,40 @@ worth distinguishing:
 
 5. Confirm the call was **recorded as costing money**, which is the check that
    the gateway can price an Azure deployment at all. Until it can, an Azure
-   request is logged at `$0` in the usage export:
+   request is logged at `$0` in the usage export.
+
+   The rows do not come back from the Lambda: `bifrost-usage-export` returns a
+   five-field summary (`rows`, `bytes`, `key`, `windowStart`, `windowEnd`) and
+   writes the rows to S3 as Parquet. So the check is the exported object. Invoke
+   the function, take the key it returned, and read the row out of the Parquet:
 
 ```sh
-aws lambda invoke --function-name bifrost-usage-export \
-  --region us-west-2 /tmp/usage-export.json >/dev/null
-jq '.[] | select(.model == "gpt-6.2-sol" or (.provider? == "azure")) | {provider, model, cost, tokens}' \
-  /tmp/usage-export.json
+KEY=$(aws lambda invoke --function-name bifrost-usage-export \
+  --region us-west-2 /tmp/usage-export.json >/dev/null && \
+  jq -r .key /tmp/usage-export.json)
+aws s3 cp "s3://goodparty-workbench-bifrost-usage/$KEY" /tmp/usage.parquet --region us-west-2
+npx --no-install tsx -e '
+  const { parquetReadObjects } = require("hyparquet");
+  const { readFileSync } = require("node:fs");
+  const file = readFileSync("/tmp/usage.parquet");
+  parquetReadObjects({ file: { byteLength: file.byteLength, slice: (s, e) => file.slice(s, e) } })
+    .then((rows) => rows.filter((r) => r.model === "gpt-6.2-sol"))
+    .then((rows) => console.log(JSON.stringify(rows, null, 2)));
+'
 ```
 
-A zero `cost` for a non-zero token count is the pricing gap, not a failed call:
-either upstream has caught up since (re-run) or the model needs an entry in
-`deploy-workbench/bifrost/model-metadata-overrides.json`.
+   Each row carries `cost`, `input_cost`, `output_cost`, `prompt_tokens` and
+   `completion_tokens` (`deploy-workbench/bifrost/usage-export-contract.ts`). The
+   smoke call is what makes this readable: rows are written `processing` and
+   recalculated to `success` with their cost later, so the last few seconds stay
+   `processing` until the recalc runs. Re-invoke after a while if the row is not
+   `success` yet.
+
+   A present-but-zero `cost` on a non-zero token count is the pricing gap, not a
+   failed call: either upstream has caught up since (re-run) or the model needs
+   an entry in `deploy-workbench/bifrost/model-metadata-overrides.json`. A
+   **missing row** is different — check that the smoke call was inside the
+   window and that its virtual key is the one that made it.
 
 6. **Revoking it** is `DELETE /api/governance/virtual-keys/{vk_id}`, with the
    same header. Do that when the key's owner changes, on the expiry written into

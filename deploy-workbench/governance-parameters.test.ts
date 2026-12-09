@@ -567,18 +567,51 @@ describe("the validation refuses what the gateway would refuse later (decision 1
     assert.match(refused[0].message, /unmanaged by decision/);
     assert.match(refused[0].message, /foundry-backup-provider\.md/);
 
-    // The composition never runs on a refused document, but the refusal must
-    // be enough on its own: `composeGovernanceDesiredState` itself is not the
-    // guard, and a caller that skipped validation would compose Azure in. That
-    // is why the refusal is here, in the validator both callers run before the
-    // write, and not in the merge.
-    const composed = composeGovernanceDesiredState(TEMPLATE, {
-      provider_configs: [{ provider: "azure", key_ids: ["*"] }],
-    });
+    // The composition now refuses it too, and that is the other half rather
+    // than a duplicate. The validator runs where a document is *published*; the
+    // janitor and the mint read the published parameters and cast them on the
+    // stated assumption that what they read was validated at apply time. A
+    // write straight to `/bifrost/governance-overrides` — an
+    // `aws ssm put-parameter --overwrite` from a workflow file, which is a
+    // route no CODEOWNERS pattern covers — would reach a managed key with no
+    // validator in its path. `composeGovernanceDesiredState` is the one
+    // function both writers go through, so the refusal is repeated there and
+    // this is the test that pins it.
+    assert.throws(
+      () =>
+        composeGovernanceDesiredState(TEMPLATE, {
+          provider_configs: [{ provider: "azure", key_ids: ["*"] }],
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        /unmanaged by decision/.test(error.message) &&
+        /\.azure\b|azure /.test(` ${error.message}`),
+      "the composition must refuse an unmanaged provider even when validation was skipped",
+    );
+    // And the same refusal from the template side, because the template is the
+    // other source and the janitor composes it into every managed key.
+    assert.throws(
+      () =>
+        composeGovernanceDesiredState(
+          {
+            ...TEMPLATE,
+            provider_configs: [
+              ...(TEMPLATE.provider_configs ?? []),
+              { provider: "azure", key_ids: ["*"] },
+            ],
+          },
+          {},
+        ),
+      /unmanaged by decision/,
+      "a template that names an unmanaged provider must fail at composition, not reach every key",
+    );
+    // A managed provider composed normally still works, so the refusal is not a
+    // blanket one.
     assert.deepEqual(
-      composed.provider_configs?.map((entry) => entry.provider),
-      ["azure"],
-      "this test is only meaningful while the merge is not the guard",
+      composeGovernanceDesiredState(TEMPLATE, {
+        provider_configs: [{ provider: "bedrock", key_ids: ["*"] }],
+      }).provider_configs?.map((entry) => entry.provider),
+      ["bedrock"],
     );
 
     // A guard that refuses everything is not a guard: the legitimate shapes the
