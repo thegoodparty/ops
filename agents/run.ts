@@ -42,12 +42,12 @@ const addUsage = (a: RunUsage, b: RunUsage): RunUsage => ({
   outputTokens: a.outputTokens + b.outputTokens,
 })
 
-const contextFor = (
-  agent: Agent,
+const contextFor = <Request>(
   runId: string,
-  instant: string,
+  request: Request,
+  world: World,
   log: RunContext['log'],
-): RunContext => ({ runId, instant, log })
+): RunContext<Request> => ({ runId, instant: world.instant, request, world, log })
 
 export const runAgent = async <Intake, Input, Output>(
   agent: Agent<Intake, Input, Output>,
@@ -56,8 +56,12 @@ export const runAgent = async <Intake, Input, Output>(
   options: RunOptions,
 ): Promise<RunResult<Output>> => {
   const runId = options.runId ?? crypto.randomUUID()
-  const instant = options.world?.instant ?? new Date().toISOString()
-  const ctx = contextFor(agent as Agent, runId, instant, log)
+  const requestedWorld: World = {
+    instant: options.world?.instant ?? new Date().toISOString(),
+    pages: options.world?.pages ?? {},
+    documents: options.world?.documents ?? {},
+  }
+  const ctx = contextFor(runId, request, requestedWorld, log)
 
   const parsedRequest = agent.intake.safeParse(request)
   if (!parsedRequest.success) {
@@ -97,8 +101,9 @@ export const runAgent = async <Intake, Input, Output>(
   }
 
   const world: World = {
-    instant: prepared.world?.instant ?? instant,
-    pages: prepared.world?.pages ?? options.world?.pages ?? {},
+    instant: prepared.world?.instant ?? requestedWorld.instant,
+    pages: prepared.world?.pages ?? requestedWorld.pages,
+    documents: prepared.world?.documents ?? requestedWorld.documents,
   }
 
   const answer = await runLoop(agent as Agent<unknown, Input, Output>, parsedInput.data, world, options)
@@ -110,7 +115,7 @@ export const runAgent = async <Intake, Input, Output>(
     try {
       await agent.onComplete(
         { output: answer.output, usage: answer.usage, steps: answer.steps },
-        contextFor(agent as Agent, runId, world.instant, log),
+        contextFor(runId, parsedRequest.data, world, log),
       )
     } catch (error) {
       return {

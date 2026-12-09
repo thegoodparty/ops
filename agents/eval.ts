@@ -28,6 +28,10 @@ export type CaseWorld = {
   // The moment every tool must answer as of, ISO 8601 with a time zone.
   instant: string
   pages?: Record<string, string>
+  // Documents intake reads instead of fetching, keyed by whatever it looks them
+  // up with. A ticket lives here: it has no history to ask for, so a case has to
+  // freeze the version the engineer worked from.
+  documents?: Record<string, unknown>
 }
 
 export type EvalCase<Request, Expected> = {
@@ -63,7 +67,11 @@ const runOne = async <Intake, Input, Output>(
 ): Promise<Output> => {
   const log = runLogger(agent.id, c.id)
   const result = await runAgent(agent, c.request, log, {
-    world: { instant: c.world.instant, pages: c.world.pages ?? {} },
+    world: {
+      instant: c.world.instant,
+      pages: c.world.pages ?? {},
+      documents: c.world.documents ?? {},
+    },
     resolveModel: options.resolveModel ?? resolveModel,
     runId: c.id,
     // The suite's tools win over the agent's, which is what makes a case hermetic

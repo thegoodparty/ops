@@ -38,6 +38,7 @@ export const handle = async (payload: InvokePayload): Promise<InvokeResult> => {
   const world: World = {
     instant: payload.instant ?? new Date().toISOString(),
     pages: {},
+    documents: {},
   }
 
   const log = runLogger(payload.agent, runId)
