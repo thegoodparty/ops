@@ -515,18 +515,6 @@ fallback changes which application tools are available on the step — under `js
 design below relies on. S8 pins `structuredOutputMode` explicitly rather than leaving it on `auto`,
 and the Stage B gate is what proves the pinned value works for this schema.
 
-Amended after the Stage B gate. The pin S8 first chose, `outputFormat`, is the native
-`output_config.format` path, and `auto` picks it for this schema too. The SDK strips `minLength`
-from that schema, and under the constraint the model wrote `""` into required strings: 19 of 147
-runs in the first Stage B eval ended in "response did not match schema", and the repair turn failed
-the same way. The pin is now `jsonTool`. For Opus 5.5 and Sonnet 5.5, which reject a forced tool
-call, the provider turns `jsonTool` into its own JSON-instruction path: the whole schema in the
-system prompt, a text answer, and its extractor, with the review tools kept on every step. The
-provider decides that from the model id, and an application inference profile ARN does not name the
-model, so the provider is given the key's name and the ARN goes only into the request URL
-(`toProfileUrl` in `delegate/framework/child/providers.ts`). `providers.test.ts` pins the request
-shape for every `bedrock:` key an agent names.
-
 **Fireworks US-only direct is the Stage 3 destination for the subagents, and Bedrock stays for the
 orchestrator.** `FIREWORKS_API_KEY` is added for the three reading agents; it does not replace the
 Bedrock token, because the verdict keeps `global.anthropic.claude-opus-5-5` for the reasons above.
