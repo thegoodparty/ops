@@ -27,8 +27,7 @@
 # human-reviewed file answers both "does a human have to approve this" and
 # "may the bot approve this", so the two cannot drift apart.
 #
-# Four entries are on it, all of them Pulumi trees, and they are recorded here
-# as one decision:
+# Five entries are on it, and they are recorded here as one decision:
 #
 # - `/deploy-workbench/` -- de-owned 2026-10-29, the first, on its own, ahead
 #   of the evidence bar the plan set.
@@ -36,6 +35,13 @@
 #   on 2026-10-30, in one PR, on the engineer's call to batch them. `/deploy/`
 #   is de-owned except for the carve-out below, which keeps the reviewer's own
 #   logic and authority human-owned.
+# - `/agents/`, `/deploy-infrastructure/agents/` -- de-owned 2026-12-09, with
+#   step 1 of `docs/internal-agent-framework.md`. These are the internal agent
+#   framework and the Lambdas it deploys: a runtime no product request path
+#   reaches and, unlike the four Pulumi trees above, no credential pathway
+#   either. What a change here can do is spend model budget and read the sources
+#   an agent's tools are bound to, both bounded by the agents' own role in
+#   `deploy-infrastructure/agents/index.ts`, which stays human-owned below.
 #
 # Step 6 of `docs/plan-gated-merges.md` records that the bar was not met for
 # any of the four, and why. The evidence is the same for all of them: over the
@@ -171,6 +177,7 @@
 /deploy-org/
 /deploy-workbench/
 /deploy-infrastructure/
+/agents/
 
 # The carve-out. After the owner-less lines above, so the last match wins and
 # these resolve to an owner. See "The carve-out" above for why each is here.
@@ -181,5 +188,6 @@
 /deploy/delegate-secret.ts                 @thegoodparty/gp-contrib
 /deploy/components/ci-roles.ts             @thegoodparty/gp-contrib
 /deploy/components/ci-roles/policies.ts    @thegoodparty/gp-contrib
+/deploy-infrastructure/agents/index.ts            @thegoodparty/gp-contrib
 /deploy-infrastructure/delegate-bedrock.ts       @thegoodparty/gp-contrib
 /deploy-infrastructure/delegate-bedrock.test.ts  @thegoodparty/gp-contrib
