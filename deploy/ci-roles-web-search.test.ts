@@ -26,6 +26,7 @@ it("grants only managed AgentCore web search to every scoped GitHub Actions role
 
   assert.deepEqual(roles.sort(), [
     "github-actions-azure-deploy",
+    "github-actions-data-platform-ecr-push",
     "github-actions-delegate-eval",
     "github-actions-delegate-eval-cache-push",
     "github-actions-gcp-deploy",
