@@ -7,6 +7,7 @@ import { createAgentSwarm } from "./agent-swarm";
 import { createDelegateBedrock } from "./delegate-bedrock";
 import { createSheriff } from "./sheriff-lambda";
 import { createGroupSync } from "./group-sync-lambda";
+import { createAgents } from "./agents";
 import { createInfraZone } from "./dns";
 
 /**
@@ -212,6 +213,29 @@ export const sheriffTableName = sheriff.table.name;
 // must be applied first: a missing role is an AccessDenied at the first run,
 // not an apply-time error, which is why the plan orders those two steps.
 const groupSync = createGroupSync({ provider });
+
+// The internal agents. One Lambda per directory under `agents/`, discovered at
+// deploy time, so an agent is added by adding its directory. The bundle is built
+// by `npm run build:agents` before the apply.
+//
+// The secret is the `DELEGATES` bundle the reviewer already uses: an agent needs
+// the same third-party credentials a review does, and a second secret would be a
+// second thing to rotate. Each function reads it with GetSecretValue and nothing
+// else in this account can.
+const agents = createAgents({
+  provider,
+  code: new pulumi.asset.FileArchive("../dist/agents"),
+  // The S3 sources need no VPC, and the browser session is reached over the
+  // public endpoint, so the function runs outside it. Set these two only if a
+  // future source needs a private address.
+  secretArn: config.require("agentSecretArn"),
+  subnetIds: [],
+  securityGroupIds: [],
+});
+
+export const agentRunsBucket = agents.runs.bucket;
+export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
+
 
 export const groupSyncFunctionName = groupSync.fn.name;
 export const groupSyncParameterName = groupSync.parameter.name;
