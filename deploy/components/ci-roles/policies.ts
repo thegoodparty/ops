@@ -14,7 +14,11 @@
 // other repositories' wildcards with exact subjects. The policy document is
 // still as adopted.
 
-import type { PolicyDocument, PolicyStatement } from "../identity-center/policies";
+import {
+  agentCoreWebSearch,
+  type PolicyDocument,
+  type PolicyStatement,
+} from "../identity-center/policies";
 import {
   INFRASTRUCTURE_ACCOUNT_ID,
   MANAGEMENT_ACCOUNT_ID,
@@ -1616,6 +1620,7 @@ export const gpApiPreviewRoleBoundary: PolicyDocument = {
       ],
       Resource: "arn:aws:bedrock-agentcore:us-west-2:aws:browser/aws.browser.v1",
     },
+    agentCoreWebSearch,
     {
       // Cross-region profiles need access to their backing models. Keep the
       // ceiling independent of the models and product profiles in use.

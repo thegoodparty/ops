@@ -699,6 +699,21 @@ under "What step 4 found"). The role's state writes stop at `gp-api-pr-*`.
 that does not fit moves the diff's statements into a managed policy of
 their own.
 
+## AgentCore web search
+
+`EngineerAccess` (`gp-engineer`) and the AWS roles for GitHub Actions defined
+in `deploy/components/ci-roles.ts` can call `bedrock-agentcore:InvokeWebSearch`
+on the [AWS-managed search tool](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/web-search-api-get-started.html)
+in `us-west-2`. The scoped CI roles share one managed policy; the main deploy
+role already has access through `AdministratorAccess`. Trust policies and jobs
+that run without AWS credentials are unchanged. This is the standalone search
+API, not the built-in Responses API tool or a grant to invoke models. PR jobs
+can use the account's search quota and incur per-query charges.
+
+The same action is allowed by `GpApiPreviewRoleBoundary` so gp-api's preview
+ECS task role can use it after Omni grants it. Merge and apply the ops change
+before the Omni grant. The boundary does not grant permission by itself.
+
 ## Design: the workflows that should not hold credentials at all
 
 Three cases, all of them the pattern PR #90 applied to this repo's

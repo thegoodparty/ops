@@ -51,6 +51,13 @@ const BEDROCK_SERVICE_PREFIXES = [
   "bedrock-websearch",
 ] as const;
 
+export const agentCoreWebSearch: PolicyStatement = {
+  Sid: "AgentCoreWebSearch",
+  Effect: "Allow",
+  Action: "bedrock-agentcore:InvokeWebSearch",
+  Resource: "arn:aws:bedrock-agentcore:us-west-2:aws:tool/web-search.v1",
+};
+
 /**
  * The Bifrost virtual-key mint function's ARN.
  *
@@ -89,7 +96,7 @@ export const engineerAccess: PolicyDocument = {
       // below would otherwise match them. Reads are granted explicitly by
       // ReadBedrockCatalog; every other action in those services is left
       // denied. See that statement for why the exclusion lives here rather
-      // than in a Deny.
+      // than in a Deny. The AgentCore web-tool grants are scoped separately.
       NotAction: BEDROCK_SERVICE_PREFIXES.map((prefix) => `${prefix}:*`),
       Resource: "*",
       Condition: {
@@ -146,8 +153,8 @@ export const engineerAccess: PolicyDocument = {
       // Transcribe and everything else this set exists for. No condition key
       // scopes a statement to one service, so the exclusion has to live on the
       // Allow side. The Bedrock-family prefixes are named out of the two
-      // tag-conditioned blanket grants above, and only these reads are allowed
-      // back. Those grants need the exclusion because the invoke and create
+      // tag-conditioned blanket grants above. Those grants need the exclusion
+      // because the invoke and create
       // actions list `aws:RequestTag` among their condition keys, so
       // `Action: ["*"]` reaches them. An action added later is then denied by
       // default rather than admitted until someone remembers this file.
@@ -197,6 +204,7 @@ export const engineerAccess: PolicyDocument = {
       ],
       Resource: "arn:aws:bedrock-agentcore:us-west-2:aws:browser/aws.browser.v1",
     },
+    agentCoreWebSearch,
     {
       Sid: "TranscribeJobs",
       Effect: "Allow",

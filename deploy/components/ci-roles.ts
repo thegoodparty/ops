@@ -30,6 +30,7 @@ import {
   PULL_REQUEST_JOBS_POLICY_NAME,
   githubActionsPullRequestJobs,
 } from "./ci-roles/policies";
+import { agentCoreWebSearch } from "./identity-center/policies";
 
 const ACCOUNT_ID = "333022194791";
 
@@ -417,11 +418,14 @@ export const createCiRoles = () => {
     { dependsOn: [pullRequestJobsPolicy, pullRequestJobsAttachment] },
   );
 
-  return {
-    gpApiPreviewBoundary,
+  const webSearchPolicy = new aws.iam.Policy("githubActionsWebSearch", {
+    name: "GitHubActionsWebSearch",
+    description: "Use the AWS-managed AgentCore web search tool in us-west-2.",
+    policy: JSON.stringify({ Version: "2012-10-17", Statement: [agentCoreWebSearch] }),
+  });
+
+  const scopedCiRoles = {
     previewDeployRole,
-    deployRole,
-    deployPolicy,
     orgDeployRole,
     workbenchDeployRole,
     infrastructureDeployRole,
@@ -431,5 +435,21 @@ export const createCiRoles = () => {
     planRole,
     delegateEvalRole,
     delegateEvalCachePushRole,
+  };
+
+  const webSearchAttachments = Object.entries(scopedCiRoles).map(([key, role]) =>
+    new aws.iam.RolePolicyAttachment(`githubActionsWebSearch-${key}`, {
+      role: role.name,
+      policyArn: webSearchPolicy.arn,
+    }),
+  );
+
+  return {
+    ...scopedCiRoles,
+    gpApiPreviewBoundary,
+    deployRole,
+    deployPolicy,
+    webSearchPolicy,
+    webSearchAttachments,
   };
 };
