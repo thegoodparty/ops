@@ -33,10 +33,12 @@ The framework owns five things once, so an agent file does not:
 1. **A typed call**: `runAgent(def, input)` is the only entry point. The CLI
    and every deploy adapter call it, so there is one code path whether the
    agent runs on a laptop or in Lambda.
-2. **Deploy**: a Lambda worker for the agent body, plus a separate webhook
-   front door that acknowledges in under ten seconds and invokes the worker
-   asynchronously. Two functions, because a GitHub webhook delivery that waits
-   on an agent times out and gets redelivered.
+2. **Deploy**: a worker for the agent body plus a separate webhook front door
+   that acknowledges in under ten seconds and starts the worker asynchronously.
+   Two pieces, because a webhook delivery that waits on an agent times out and
+   gets redelivered. The worker has two adapters — Lambda for agents that finish
+   inside its ceiling, an ECS task for agents that declare they may run longer;
+   see "Delegate does not go to Lambda as it is".
 3. **Observability**: Vercel AI SDK telemetry exported to Grafana Agent
    Observability by default, with `agent_name` set from the agent's id and
    `conversation_id` from the run id.
@@ -131,14 +133,43 @@ the last step, and it is reversible.
 
 ## What this replaces
 
-**Delegate's harness** (`delegate/framework/`, about 1,400 lines excluding its
-tests). This framework is its replacement, not an extension of it. Delegate's
-review logic, dispatch, gating and record-keeping stay; the loop under them goes
-away once the bug verifier has proven the new one on real traffic.
+**Delegate's harness** (`delegate/framework/` plus `delegate/framework/child/`,
+about 2,200 lines excluding tests). This framework is its replacement, not an
+extension of it. Delegate's review logic, dispatch, gating and record-keeping
+stay; the loop under them goes away once the bug verifier has proven the new one
+on real traffic.
 
-Delegate moves to Lambda afterwards, not before. It is a fully API-driven
-service and Lambda suits it, but rebuilding the thing that gates every omni merge
-is not the same week's work as inventing the framework it lands on.
+## Delegate does not go to Lambda as it is
+
+An earlier draft of this said delegate would move to Lambda because it is API
+driven. That is wrong in one place that matters, and the correction shapes the
+framework rather than just the migration.
+
+Delegate's worker runs with a 45-minute wall-clock deadline
+(`AGENT_DEADLINE_MS`, default `45 * 60 * 1000` in
+`delegate/worker/entrypoint.ts`), chosen to stay under the one-hour Bedrock
+role-chain cap and because ECS has no per-task timeout of its own. Lambda's
+asynchronous ceiling is 30 minutes. A review that ran past 30 minutes would be
+killed by the platform, so the entrypoint's own abort, status write and failure
+comment would never run — and that gate blocks every omni merge. It would fail
+open, silently.
+
+Two further mismatches point the same way. The worker checks the PR's repo out
+with `git` into `/app/review` and shells out to `gh` and `git`, which is a
+filesystem and a process table, not an API. And a review is the one agent whose
+cost of being wrong is a bad merge, so its ceiling should be generous.
+
+**Decided here: the framework gets two deploy adapters, not one.** A Lambda
+adapter for agents that finish inside the platform limit, and a task adapter
+(ECS Fargate, the shape delegate uses now) for agents that declare they may run
+longer. The adapters differ in where the run executes and how the result is
+reported; `runAgent` is the same call either way, and an agent picks by
+declaring a budget, not by importing anything.
+
+So delegate can move to the framework first — the thing worth replacing is the
+harness — while staying on ECS until its deadline comes down or Lambda's ceiling
+rises. Moving delegate onto Lambda is then a separate, later question that does
+not gate the framework.
 
 ## Prerequisites outside this repo
 
@@ -158,3 +189,8 @@ is not the same week's work as inventing the framework it lands on.
   added without touching a route table; one per agent is the opposite trade.
 - Whether `sql` should be read-only at the warehouse role, rather than by
   convention in the prompt.
+- How the `page` tool gets a signed-in browser inside a Lambda. That is the one
+  tool whose live implementation needs something the platform does not give
+  away: a headless browser with a session. Options are a containerised image for
+  that adapter, an external browser service, or capturing pages only at case
+  time and never fetching them live.
