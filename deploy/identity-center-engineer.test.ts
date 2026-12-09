@@ -43,6 +43,8 @@ const AGENTCORE_BROWSER_SESSION_ACTIONS = [
 const AGENTCORE_MANAGED_BROWSER_ARN =
   "arn:aws:bedrock-agentcore:us-west-2:aws:browser/aws.browser.v1";
 
+const AGENTCORE_WEB_SEARCH_ACTION = "bedrock-agentcore:InvokeWebSearch";
+
 const asList = (value: unknown): string[] =>
   value === undefined
     ? []
@@ -104,10 +106,10 @@ describe("EngineerAccess", () => {
 
   // A regression can also take the shape of a new explicit Allow for an invoke
   // or mutation, which the exclusions above would not catch. The browser
-  // session actions are the one deliberate exception, and they are named from
-  // the list above rather than pattern-matched, so widening the grant means
-  // editing that list too.
-  it("allows no Bedrock-family action other than a read or a browser session", () => {
+  // session actions and the one web search action are the deliberate
+  // exceptions, and they are named from the lists above rather than
+  // pattern-matched, so widening either grant means editing a list too.
+  it("allows no Bedrock-family action other than a read, a browser session or a web search", () => {
     const family = /^(bedrock|bedrock-agentcore|bedrock-mantle|bedrock-websearch):/;
     const read = /^(bedrock|bedrock-agentcore|bedrock-mantle|bedrock-websearch):(Get|List)/;
     for (const statement of composed.Statement) {
@@ -115,6 +117,7 @@ describe("EngineerAccess", () => {
       for (const action of asList(statement.Action)) {
         if (!family.test(action)) continue;
         if (AGENTCORE_BROWSER_SESSION_ACTIONS.includes(action)) continue;
+        if (action === AGENTCORE_WEB_SEARCH_ACTION) continue;
         assert.ok(
           read.test(action),
           `${statement.Sid ?? "(no Sid)"} allows non-read ${action}`
@@ -129,26 +132,29 @@ describe("EngineerAccess", () => {
   // `DeleteBrowser` (a session on the managed browser needs neither), no custom
   // browser ARN, no live-view stream, and nothing from AgentCore's runtime or
   // code-interpreter surfaces.
-  //
-  // Two statements name the prefix, and no more: this one and the catalog
-  // reads. `bedrock-agentcore:Get*` and `List*` there already matched some of
-  // the session reads, so the point of the browser statement is the three
-  // mutations, and a third statement naming the prefix would be a grant nobody
-  // recorded.
-  it("allows AgentCore browser sessions on the managed browser only", () => {
+  // The catalog grant already matches some session reads. The browser and
+  // web search statements are the only additional paths into AgentCore.
+  it("allows AgentCore only for catalog reads, managed browser sessions and managed web search", () => {
     const agentCore = composed.Statement.filter((s) =>
       asList(s.Action).some((a) => a.startsWith("bedrock-agentcore:"))
     );
-    assert.deepEqual(
-      agentCore.map((s) => s.Sid),
-      ["ReadBedrockCatalog", "AgentCoreManagedBrowser"]
-    );
-    const browser = agentCore[1];
+    assert.deepEqual(agentCore.map((s) => s.Sid), [
+      "ReadBedrockCatalog",
+      "AgentCoreManagedBrowser",
+      "AgentCoreWebSearch",
+    ]);
+    const [, browser, search] = agentCore;
     assert.equal(browser.Effect, "Allow");
     assert.deepEqual(asList(browser.Action), AGENTCORE_BROWSER_SESSION_ACTIONS);
     assert.deepEqual(asList(browser.Resource), [AGENTCORE_MANAGED_BROWSER_ARN]);
     assert.equal(browser.NotResource, undefined);
     assert.equal(browser.Condition, undefined);
+    assert.deepEqual(search, {
+      Sid: "AgentCoreWebSearch",
+      Effect: "Allow",
+      Action: AGENTCORE_WEB_SEARCH_ACTION,
+      Resource: "arn:aws:bedrock-agentcore:us-west-2:aws:tool/web-search.v1",
+    });
   });
 
   // `accounts` is private to the component, so this reads the source, the
