@@ -18,13 +18,29 @@ const BEDROCK_REGION = "us-west-2";
 const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
 
 /**
- * `providerOptions` every call carries. Bedrock's structured output mode is
- * pinned so the call shape cannot change per model id: `outputFormat` is the
- * native `output_config.format` path, the one `@ai-sdk/anthropic` already takes
- * for these models, and it lets a review keep its tools on every step and still
- * end in an object. `jsonTool` would instead add a forced `json` tool next to the
- * review tools, which lets the model end the loop at step one. Options are keyed
- * by provider name, so the other providers ignore this block.
+ * `providerOptions` every call carries.
+ *
+ * Bedrock's structured output mode is pinned to `jsonTool`, which for these
+ * models is the AI SDK's own JSON-instruction path, not a tool. Opus 5.5 and
+ * Sonnet 5.5 reject a forced tool call, and when the provider knows the model
+ * id (`bedrockModel` makes sure it does) it turns `jsonTool` into a schema in
+ * the system prompt, a plain text answer, and its own `JsonObjectTextExtractor`
+ * to pull the object out. The review tools and `auto` tool choice are kept on
+ * every step, and the last step's `toolChoice: "none"` is unchanged.
+ *
+ * Neither other mode works here. `outputFormat`, and `auto` which picks it for
+ * this schema, is Bedrock's native `output_config.format`: the SDK strips
+ * `minLength` from it, and under that constraint the model wrote `""` into
+ * required strings, so 19 of 147 runs in the first Stage B eval ended in
+ * "response did not match schema" and the repair turn failed the same way. The
+ * instruction path sends the schema whole, `minLength` included, and a wrong
+ * shape is still a `TypeValidationError` that earns the repair turn.
+ *
+ * A Bedrock model the provider does not know to reject forced tool use would
+ * get a real forced `json` tool from `jsonTool` instead, which can end a review
+ * at step one. `providers.test.ts` pins the request shape for every `bedrock:`
+ * key an agent names, so a new key, or an SDK release that changes the rule,
+ * fails there rather than in a review.
  *
  * Anthropic caches nothing unless a breakpoint is asked for, and the AI SDK
  * sets none by default. Without one, every step of every run pays the full
@@ -37,7 +53,7 @@ const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
  */
 export const PROVIDER_OPTIONS = {
   anthropic: { cacheControl: { type: "ephemeral" } },
-  bedrock: { structuredOutputMode: "outputFormat" },
+  bedrock: { structuredOutputMode: "jsonTool" },
 } as const;
 
 /**
@@ -116,18 +132,60 @@ const profileArnFor = (id: string, env: NodeJS.ProcessEnv): string => {
   return arn;
 };
 
+/**
+ * A Bedrock model the SDK knows by name, sent to an application inference profile.
+ *
+ * The profile ARN is what attributes the spend and what our IAM allows, but it
+ * does not name the model, and the provider reads every capability from the id
+ * it is given: whether the model rejects a forced tool call, and so whether
+ * `jsonTool` becomes its JSON-instruction path (`PROVIDER_OPTIONS`). So the
+ * provider gets the key's name (`claude-opus-5-5`), and `toProfileUrl` puts the
+ * ARN back in the one place it is needed, the request URL. The body does not
+ * carry the model id, so the request Bedrock receives is the one it received
+ * before, apart from where the schema sits.
+ *
+ * `modelFamily` stays: the provider's Anthropic shaping (tools, caching,
+ * structured output) keys on it, not on the name. The bearer token is read
+ * from the `env` given, so a caller holding its own token (the eval judge) need
+ * not put it in `process.env`; when it is absent the provider reads
+ * `process.env` itself, which is how the child gets it.
+ */
+const bedrockModel = (id: string, arn: string, env: NodeJS.ProcessEnv): LanguageModel =>
+  createAmazonBedrock({
+    region: BEDROCK_REGION,
+    apiKey: env.AWS_BEARER_TOKEN_BEDROCK,
+    fetch: toProfileUrl(id, arn),
+  })(id, { modelFamily: "anthropic" });
+
+/**
+ * A fetch that sends a request built for `modelId` to the profile `arn` instead.
+ *
+ * Only the path segment the provider wrote changes. A URL without that segment
+ * throws rather than going out unchanged, because unchanged would call the base
+ * model outside its profile. So does a SigV4-signed request: the provider signs
+ * before it calls this, so a rewritten URL would no longer match the signature.
+ * Every caller authenticates with the bearer token today (`run.ts`,
+ * `block-judge.ts`), and this keeps a change to that from failing obscurely.
+ */
+export const toProfileUrl =
+  (modelId: string, arn: string): typeof fetch =>
+  async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const from = `/model/${encodeURIComponent(modelId)}/`;
+    if (!url.includes(from)) {
+      throw new Error(`Bedrock request URL does not name model "${modelId}", so it cannot be sent to its profile`);
+    }
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if ((headers.get("authorization") ?? "").startsWith("AWS4-")) {
+      throw new Error("a SigV4-signed Bedrock request cannot be sent to a profile URL; use the bearer token");
+    }
+    const target = url.replace(from, `/model/${encodeURIComponent(arn)}/`);
+    return fetch(input instanceof Request ? new Request(target, input) : target, init);
+  };
+
 const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => LanguageModel> = {
   anthropic: (id) => createAnthropic()(id),
-  // The ARN does not name the model, so the SDK cannot tell it is Claude from the
-  // id; `modelFamily` says so, and without it the Anthropic request shaping
-  // (tools, structured output, caching) is skipped. The bearer token is read
-  // from the `env` given, so a caller holding its own token (the eval judge)
-  // need not put it in `process.env`; when it is absent the provider reads
-  // `process.env` itself, which is how the child gets it.
-  bedrock: (id, env) =>
-    createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(profileArnFor(id, env), {
-      modelFamily: "anthropic",
-    }),
+  bedrock: (id, env) => bedrockModel(id, profileArnFor(id, env), env),
   fireworks: (id) =>
     createFireworks({ baseURL: FIREWORKS_US_BASE_URL })(`accounts/fireworks/routers/${id}`),
 };

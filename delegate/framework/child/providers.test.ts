@@ -1,6 +1,14 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { BEDROCK_MAX_OUTPUT_TOKENS, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { DELEGATE_BEDROCK_PROD_PROFILES } from "../../../deploy/components/worker";
+import {
+  BEDROCK_MAX_OUTPUT_TOKENS,
+  PROVIDER_OPTIONS,
+  isBedrockKey,
+  resolveModel,
+  toProfileUrl,
+  withBedrockCachePoint,
+} from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -58,11 +66,14 @@ test("an unmapped Bedrock name fails naming the key, and so does a missing or ba
   assert.throws(() => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: "[]" }), /JSON object/);
 });
 
-test("bedrock: resolves to a Bedrock model whose id is the mapped ARN", () => {
+test("bedrock: resolves to a Bedrock model the SDK knows by the key's name", () => {
+  // The ARN does not name the model, and the provider reads every capability
+  // from the id: given the ARN it cannot tell this model rejects a forced tool
+  // call. The ARN goes in the URL instead (next test).
   const model = resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
   assert.ok(typeof model !== "string");
   assert.equal(model.provider, "amazon-bedrock");
-  assert.equal(model.modelId, ARN);
+  assert.equal(model.modelId, "claude-opus-5-5");
 });
 
 test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the ARN is Claude", async () => {
@@ -78,12 +89,12 @@ test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the
     if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
     else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
   }
-  assert.ok(req.url.startsWith("https://bedrock-runtime.us-west-2.amazonaws.com/model/"), req.url);
-  assert.ok(req.url.includes(encodeURIComponent(ARN)), req.url);
-  // `modelFamily: "anthropic"` is what makes the SDK treat an ARN-named model as
-  // Claude. Native structured output (`output_config.format`) is only sent for an
-  // Anthropic model, so its presence shows both that and the pinned mode.
-  assert.match(req.body, /"output_config":\{"format":\{"type":"json_schema"/);
+  assert.equal(req.url, `https://bedrock-runtime.us-west-2.amazonaws.com/model/${encodeURIComponent(ARN)}/converse`);
+  // The body never names the model, so the profile is the only model Bedrock
+  // sees. `modelFamily: "anthropic"` is what gives the request Anthropic's
+  // structured-output handling at all: without it there is no schema anywhere.
+  assert.ok(!req.body.includes("claude-opus-5-5"), "the body does not name the model");
+  assert.match(req.body, /You MUST answer with only a JSON object/);
 });
 
 test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
@@ -157,8 +168,108 @@ test("fireworks: resolves to the US router on the US base URL, and the key is re
 test("every call carries Anthropic's cache breakpoint and Bedrock's pinned output mode", () => {
   assert.deepEqual(PROVIDER_OPTIONS, {
     anthropic: { cacheControl: { type: "ephemeral" } },
-    bedrock: { structuredOutputMode: "outputFormat" },
+    bedrock: { structuredOutputMode: "jsonTool" },
   });
+});
+
+// **The structured answer is the SDK's JSON-instruction path, for every model
+// we call on Bedrock.** `jsonTool` means that only for a model the provider
+// knows rejects a forced tool call (Opus 5.5, Sonnet 5.5); for any other it is
+// a real forced `json` tool, which can end a review at step one, and
+// `outputFormat`/`auto` is the native constraint that let the model write `""`
+// into required strings. Every key an agent names is in the prod profile map
+// (`pr-reviewer.test.ts` pins that), so this covers a new key and an SDK
+// release that changes the rule alike.
+for (const name of Object.keys(DELEGATE_BEDROCK_PROD_PROFILES)) {
+  test(`bedrock:${name} asks for its object by instruction, keeping the review tools`, async () => {
+    const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+    process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+    let req: Captured;
+    try {
+      req = await capture(
+        resolveModel(`bedrock:${name}`, { DELEGATE_BEDROCK_PROFILES: JSON.stringify({ [name]: ARN }) }),
+        {
+          responseFormat: {
+            type: "json",
+            schema: { type: "object", properties: { summary: { type: "string", minLength: 1 } }, required: ["summary"] },
+          },
+          tools: [{ type: "function", name: "Read", description: "read", inputSchema: { type: "object", properties: {} } }],
+          toolChoice: { type: "auto" },
+          providerOptions: PROVIDER_OPTIONS,
+        },
+      );
+    } finally {
+      if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+      else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+    }
+    const body = JSON.parse(req.body) as {
+      system?: Array<{ text?: string }>;
+      toolConfig?: { tools?: Array<{ toolSpec?: { name?: string } }>; toolChoice?: unknown };
+      additionalModelRequestFields?: { output_config?: unknown };
+    };
+    assert.equal(body.additionalModelRequestFields?.output_config, undefined, "no native output_config");
+    assert.deepEqual(body.toolConfig?.tools?.map((t) => t.toolSpec?.name), ["Read"], "no json tool beside the review tools");
+    assert.deepEqual(body.toolConfig?.toolChoice, { auto: {} }, "no forced tool choice");
+    const system = (body.system ?? []).map((b) => b.text ?? "").join("");
+    assert.match(system, /You MUST answer with only a JSON object/);
+    assert.ok(system.includes('"minLength":1'), "the schema goes whole, minLength included");
+  });
+}
+
+test("a Bedrock answer in a markdown fence comes back as the bare object", async () => {
+  // The SDK's `JsonObjectTextExtractor` does this on the instruction path; this
+  // pins that it runs for our models, so `Output.object` parses the object. It
+  // tracks strings and nesting, so a brace inside a string value and a note after
+  // the fence are fine. It takes the first balanced object, so prose before the
+  // answer that itself holds braces would win; the instruction forbids any text.
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  const answer = '{"summary":"a } in a string","n":{"x":1}}';
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        output: { message: { role: "assistant", content: [{ text: "```json\n" + answer + "\n```\nDone {ok}." }] } },
+        stopReason: "end_turn",
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+  try {
+    const model = resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+    assert.ok(typeof model !== "string");
+    const result = await model.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      responseFormat: { type: "json", schema: { type: "object", properties: { summary: { type: "string" } } } },
+      providerOptions: PROVIDER_OPTIONS,
+    } as never);
+    const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+    assert.equal(text, answer);
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
+});
+
+test("toProfileUrl swaps only the model segment, and refuses what it cannot rewrite safely", async () => {
+  const seen: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    seen.push(String(input instanceof Request ? input.url : input));
+    return new Response("{}");
+  }) as typeof fetch;
+  const send = toProfileUrl("claude-opus-5-5", ARN);
+  const base = "https://bedrock-runtime.us-west-2.amazonaws.com/model/";
+
+  await send(`${base}claude-opus-5-5/converse`, { headers: { authorization: "Bearer tok" } });
+  assert.deepEqual(seen, [`${base}${encodeURIComponent(ARN)}/converse`]);
+
+  // Sending it unchanged would call the base model outside its profile.
+  await assert.rejects(send(`${base}claude-sonnet-5-5/converse`, {}), /does not name model "claude-opus-5-5"/);
+  // The provider signs before it calls this, so a rewritten URL breaks a signature.
+  await assert.rejects(
+    send(`${base}claude-opus-5-5/converse`, { headers: { authorization: "AWS4-HMAC-SHA256 Credential=x" } }),
+    /SigV4/,
+  );
+  assert.equal(seen.length, 1);
 });
 
 test("a Bedrock request built from withBedrockCachePoint ends its last message in a cachePoint block", async () => {
