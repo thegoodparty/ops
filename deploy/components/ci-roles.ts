@@ -23,6 +23,9 @@ import {
   githubActionsDelegateEvalTrust,
   githubActionsDelegateEvalCachePush,
   githubActionsDelegateEvalCachePushTrust,
+  DATA_PLATFORM_ECR_PUSH_ROLE_NAME,
+  githubActionsDataPlatformEcrPush,
+  githubActionsDataPlatformEcrPushTrust,
   GP_API_PREVIEW_ROLE_BOUNDARY_NAME,
   gpApiPreviewRoleBoundary,
   githubActionsPreviewDeploy,
@@ -329,6 +332,22 @@ export const createCiRoles = () => {
     policy: JSON.stringify(githubActionsDelegateEvalCachePush),
   });
 
+  // gp-data-platform's in-VPC jobs image push; an exception to the one-deploy-
+  // role rule, recorded in docs/deploy-role-trust.md and beside the policy.
+  const dataPlatformEcrPushRole = new aws.iam.Role("githubActionsDataPlatformEcrPush", {
+    name: DATA_PLATFORM_ECR_PUSH_ROLE_NAME,
+    description:
+      "Pushes gp-data-platform's data-platform-jobs image to ECR. Assumed only by vpc-jobs-container.yml on thegoodparty/gp-data-platform main.",
+    assumeRolePolicy: JSON.stringify(githubActionsDataPlatformEcrPushTrust),
+    maxSessionDuration: 3600,
+  });
+
+  new aws.iam.RolePolicy("githubActionsDataPlatformEcrPushPolicy", {
+    name: "DataPlatformEcrPush",
+    role: dataPlatformEcrPushRole.id,
+    policy: JSON.stringify(githubActionsDataPlatformEcrPush),
+  });
+
   // The ceiling on every role omni's gp-api preview stack creates, step 6a of
   // docs/deploy-role-trust.md. Not attached to anything here: omni's
   // `packages/gp-api/deploy` sets it as the permissions boundary on its
@@ -435,6 +454,7 @@ export const createCiRoles = () => {
     planRole,
     delegateEvalRole,
     delegateEvalCachePushRole,
+    dataPlatformEcrPushRole,
   };
 
   const webSearchAttachments = Object.entries(scopedCiRoles).map(([key, role]) =>
