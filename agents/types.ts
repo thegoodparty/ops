@@ -55,7 +55,7 @@ export type AgentDefinition<Intake, Input, Output> = {
   description: string
   // The system prompt, verbatim.
   instructions: string
-  // Provider/model id. `<provider>/<model>`, e.g. `bedrock/anthropic.claude-opus-5-5`.
+  // Provider/model id, `<provider>:<model>`, e.g. `bedrock:anthropic.claude-opus-5-5`. The separator is the provider registry default, so a slash resolves nothing.
   model: string
   // What the Lambda accepts. Validated before intake runs, so a malformed
   // invocation costs nothing.

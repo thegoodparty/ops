@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "script": "tsx --env-file-if-exists=scripts/.env run-script.ts",
-    "build": "tsc && esbuild delegate/lambdas/handler.ts --bundle --platform=node --target=node22 --outfile=dist/lambda/handler.js",
+    "build": "npm run agent:codegen --silent && tsc && esbuild delegate/lambdas/handler.ts --bundle --platform=node --target=node22 --outfile=dist/lambda/handler.js",
     "agent": "npm run agent:codegen --silent && tsx agents/cli.ts",
     "agent:codegen": "tsx agents/codegen.ts",
     "agent:eval": "npm run agent:codegen --silent && tsx --test 'agents/**/evals.ts'",

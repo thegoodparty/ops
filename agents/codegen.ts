@@ -10,8 +10,8 @@ import { join } from 'node:path'
 //
 //   npm run agent:codegen
 //
-// CI runs this and fails if the committed file differs, so a forgotten agent shows
-// up as a failing check rather than as an agent that silently never runs.
+// The file is gitignored and written on demand: `build`, `test`, `agent` and
+// `agent:eval` each run this first, so there is no committed copy to drift.
 
 const HERE = __dirname
 

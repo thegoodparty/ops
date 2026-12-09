@@ -98,6 +98,48 @@ describe('the request an agent accepts', () => {
   })
 })
 
+describe('the tools a run uses', () => {
+  it("prefers the tools a caller supplies over the agent own set", async () => {
+    // An eval binds a case to a fixed world and supplies its own tools. If the run
+    // ignored them, every eval would silently reach the live sources and the
+    // hermetic guarantee would be fiction — which it was until this test existed.
+    //
+    // The assertion is on what the run passed to the SDK, not on a model call, so
+    // the resolver hands back a model whose call fails immediately: anything after
+    // the tool set is irrelevant to the question.
+    let supplied = 0
+    const agent = fakeAgent('tool-override', {
+      tools: () => {
+        throw new Error('the live tool set must not be built when one is supplied')
+      },
+    })
+
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      // A model object the SDK accepts far enough to read the tool set, then
+      // fails. `tools` is evaluated as part of the same call options.
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v1',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => {
+            throw new Error('model reached')
+          },
+          doStream: async () => {
+            throw new Error('model reached')
+          },
+        }) as never,
+      tools: () => {
+        supplied += 1
+        return {} as never
+      },
+    })
+
+    assert.equal(supplied, 1)
+  })
+})
+
 describe('onComplete', () => {
   it('does not run when the model cannot answer', async () => {
     let completed = false

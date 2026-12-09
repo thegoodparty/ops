@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { runAgent } from './run'
 import { resolveModel } from './providers'
 import { runLogger, stepFields } from './log'
+import type { RunStep } from './run'
 import type { Agent, World } from './types'
 import type { ResolveModel } from './providers'
 
@@ -56,10 +57,17 @@ export type AgentEvalSuiteOptions<Intake, Input, Output, Expected> = {
   attempts?: number
 }
 
+// Only the parts a run needs. Typed separately from the suite so the expectation
+// type does not have to travel into the runner.
+type RunInputs<Intake, Input, Output> = Pick<
+  AgentEvalSuiteOptions<Intake, Input, Output, unknown>,
+  'tools' | 'resolveModel'
+>
+
 const runOne = async <Intake, Input, Output>(
   agent: Agent<Intake, Input, Output>,
   c: EvalCase<Intake, unknown>,
-  options: AgentEvalSuiteOptions<Intake, Input, Output, unknown>,
+  options: RunInputs<Intake, Input, Output>,
 ): Promise<Output> => {
   const log = runLogger(agent.id, c.id)
   const result = await runAgent(agent, c.request, log, {
@@ -68,11 +76,11 @@ const runOne = async <Intake, Input, Output>(
     runId: c.id,
     // The suite's tools win over the agent's, which is what makes a case hermetic
     // without pinning the path the agent took.
-    tools: options.tools as never,
-    onStep: (step: { stepNumber: number; toolCalls: { toolName: string }[]; usage: { inputTokens: number; outputTokens: number } }) =>
-      log.info(stepFields(step as never), 'step'),
+    tools: options.tools,
+    onStep: (step: RunStep) =>
+      log.info(stepFields(step), 'step'),
     skipOnComplete: true,
-  } as never)
+  })
   if (result.status !== 'complete') {
     throw new Error(`${c.id} did not finish: ${result.reason} — ${result.message}`)
   }
@@ -108,7 +116,7 @@ export const defineAgentEvalSuite = <Intake, Input, Output, Expected>(
           const answer = await runOne(
             agent,
             c as EvalCase<Intake, unknown>,
-            options as never,
+            options,
           )
           if (!options.matches(answer, c.expect)) {
             failures.push(

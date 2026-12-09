@@ -1,4 +1,5 @@
-import { generateText, Output, stepCountIs } from 'ai'
+import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
+import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import type { Agent, RunContext, RunResult, RunUsage, World } from './types'
 
@@ -17,13 +18,18 @@ export type RunOptions = {
   world?: Partial<World>
   resolveModel: ResolveModel
   signal?: AbortSignal
-  onStep?: (step: RunStep) => void
+  // May be async: the recorder awaits a filesystem write, and a swallowed
+  // rejection would crash the process instead of failing the run.
+  onStep?: (step: RunStep) => void | Promise<void>
   // The run's identity, when the caller already has one — a Lambda invocation
   // passes its own so a log line and an S3 record join.
   runId?: string
   // Skips the onComplete phase. Only an eval sets this, because a case grades the
   // answer and must not post it to a real ticket.
   skipOnComplete?: boolean
+  // Replaces the agent's live tools. Only an eval sets this: a case supplies the
+  // same shape bound to a fixed world, which is what makes it hermetic.
+  tools?: (world: World) => ToolSet
 }
 
 export type RunStep = {
@@ -141,7 +147,7 @@ const runLoop = async <Input, Output>(
       model: options.resolveModel(agent.model),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
-      tools: agent.tools(world),
+      tools: (options.tools ?? agent.tools)(world),
       // One extra step beyond the cap: the answering call is a model call too,
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.
@@ -152,15 +158,17 @@ const runLoop = async <Input, Output>(
           : {},
       output: Output.object({ schema: agent.output }),
       ...(options.signal ? { abortSignal: options.signal } : {}),
-      onStepFinish: (step) => {
+      onStepFinish: async (step) => {
         const stepUsage: RunUsage = {
           inputTokens: step.usage.inputTokens ?? 0,
           outputTokens: step.usage.outputTokens ?? 0,
         }
         usage = addUsage(usage, stepUsage)
         steps += 1
-        hitStepCap = steps >= maxSteps
-        options.onStep?.({
+        // The cap is reached only when the answering step has also finished. Before
+        // that, `stopWhen` stopped us while a run still wanted to work.
+        hitStepCap = steps > maxSteps
+        await options.onStep?.({
           stepNumber: steps,
           text: step.text,
           toolCalls: step.toolCalls.map((call) => ({
@@ -184,6 +192,18 @@ const runLoop = async <Input, Output>(
     }
     return { status: 'complete', output: parsed.data, usage, steps }
   } catch (error) {
+    // An answer the schema rejected surfaces as this, not as `result.output`: the
+    // SDK validates and throws, so without this branch a schema failure would be
+    // reported as a budget problem.
+    if (NoObjectGeneratedError.isInstance(error)) {
+      return {
+        status: 'failed',
+        reason: 'error_invalid_output',
+        message: `the answer does not match the output schema: ${error.message}`,
+        usage,
+        steps,
+      }
+    }
     if (hitStepCap) {
       return {
         status: 'failed',
