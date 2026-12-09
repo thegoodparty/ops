@@ -4,21 +4,31 @@ import { z } from 'zod'
 import { defineAgent } from './types'
 import { getAgent, listAgents, registerAgent } from './registry'
 import { runAgent } from './run'
+import { logger } from './log'
 
-// Every test here is about a guarantee an agent file should be able to assume,
-// and none of them calls a model: the suite runs in milliseconds and needs no
-// credentials.
+// Every test here is about a guarantee an agent file should be able to assume.
+// None calls a model: the suite runs in milliseconds and needs no credentials.
 
-const fakeAgent = (id: string) =>
+const log = logger.child({ agent: 'test' })
+
+const noModel = () => {
+  throw new Error('the model should not be reached')
+}
+
+const fakeAgent = (id: string, overrides: Partial<Parameters<typeof defineAgent>[0]> = {}) =>
   defineAgent({
     id,
     description: 'a test agent',
     instructions: 'do the thing',
     model: 'bedrock:anthropic.claude-opus-5-5',
-    input: z.object({ ticketId: z.string() }),
+    intake: z.object({ ticketId: z.string() }),
+    prepare: (request: { ticketId: string }) => ({ input: { body: `ticket ${request.ticketId}` } }),
+    input: z.object({ body: z.string() }),
     output: z.object({ resolved: z.boolean() }),
     tools: () => ({}),
-  })
+    onComplete: () => {},
+    ...overrides,
+  } as never)
 
 describe('the registry', () => {
   it('refuses two agents with the same id', () => {
@@ -43,33 +53,63 @@ describe('the registry', () => {
   })
 })
 
-describe('runAgent input validation', () => {
-  it('fails without calling the model when the input does not fit', async () => {
-    const agent = fakeAgent('input-validation')
-    let called = false
-    const result = await runAgent(agent, { ticketId: 42 as never }, {
-      world: { instant: new Date().toISOString(), pages: {} },
-      resolveModel: () => {
-        called = true
-        throw new Error('the model should not be reached')
+describe('the request an agent accepts', () => {
+  it('fails before intake when the request does not fit', async () => {
+    const agent = fakeAgent('intake-validation', {
+      prepare: () => {
+        throw new Error('intake should not be reached')
       },
     })
-    assert.equal(called, false)
+    const result = await runAgent(agent, { ticketId: 42 as never }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: noModel,
+    })
     assert.equal(result.status, 'failed')
     assert.equal(result.status === 'failed' && result.reason, 'error_invalid_input')
   })
 
-  it('rejects an input that is not an object', async () => {
-    // One shape for every input is what lets a prompt rely on its fields
-    // existing, so a string is a definition error rather than a valid call.
-    const agent = fakeAgent('object-input')
-    const result = await runAgent(agent, 'a string' as never, {
-      world: { instant: new Date().toISOString(), pages: {} },
-      resolveModel: () => {
-        throw new Error('the model should not be reached')
+  it('fails the run when intake throws', async () => {
+    // A partial context produces a confident wrong answer, which is worse than no
+    // answer at all.
+    const agent = fakeAgent('intake-throws', {
+      prepare: () => {
+        throw new Error('the warehouse is down')
       },
     })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: noModel,
+    })
     assert.equal(result.status, 'failed')
-    assert.equal(result.status === 'failed' && result.reason, 'error_invalid_input')
+    assert.equal(result.status === 'failed' && result.reason, 'error_intake')
+    assert.equal(result.status === 'failed' && /warehouse is down/.test(result.message), true)
+  })
+
+  it('fails when intake produces something the input schema rejects', async () => {
+    const agent = fakeAgent('intake-wrong-shape', {
+      prepare: () => ({ input: { body: 42 as never } }),
+    })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(result.status === 'failed' && result.reason, 'error_intake')
+  })
+})
+
+describe('onComplete', () => {
+  it('does not run when the model cannot answer', async () => {
+    let completed = false
+    const agent = fakeAgent('no-complete', {
+      onComplete: () => {
+        completed = true
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: noModel,
+    })
+    assert.equal(completed, false)
   })
 })

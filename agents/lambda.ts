@@ -3,6 +3,7 @@ import { getAgent } from './registry'
 import { resolveModel } from './providers'
 import { logRunEnd, runLogger, stepFields } from './log'
 import { recorderFor } from './record'
+import type { RunStep } from './run'
 import type { World } from './types'
 import './index'
 
@@ -41,9 +42,10 @@ export const handle = async (payload: InvokePayload): Promise<InvokeResult> => {
 
   const log = runLogger(payload.agent, runId)
   log.info('run start')
-  const result = await runAgent(agent as never, payload.input, {
+  const result = await runAgent(agent, payload.input, log, {
     world,
     resolveModel,
+    runId,
     onStep: async (step) => {
       log.info(stepFields(step), 'step')
       await record.step(step)

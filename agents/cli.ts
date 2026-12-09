@@ -16,7 +16,7 @@ import './index'
 const USAGE = `usage: npm run agent -- <command>
 
   list                              every agent in agents/
-  describe <agent>                  what it decides, and what input it takes
+  describe <agent>                  what it decides, and what request it accepts
   run <agent> --input <text|json>   run it against the live world
 `
 
@@ -53,11 +53,12 @@ const main = async (argv: string[]) => {
       const input = parseInput(raw)
       const log = runLogger(id, runId)
       log.info('run start')
-      const result = await runAgent(agent as never, input, {
+      const result = await runAgent(agent, input, log, {
         // Live: the wall clock, and no captures. A tool that reads a page will
         // do so for real.
         world: { instant: new Date().toISOString(), pages: {} },
         resolveModel,
+        runId,
         onStep: async (step) => {
           log.info(stepFields(step), 'step')
           await record.step(step)
