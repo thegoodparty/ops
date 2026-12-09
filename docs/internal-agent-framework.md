@@ -131,8 +131,8 @@ the last step, and it is reversible.
 
 ## What this replaces
 
-**Delegate's four thousand lines of harness** (`delegate/framework/`, in this
-repo). This framework is its replacement, not an extension of it. Delegate's
+**Delegate's harness** (`delegate/framework/`, about 1,400 lines excluding its
+tests). This framework is its replacement, not an extension of it. Delegate's
 review logic, dispatch, gating and record-keeping stay; the loop under them goes
 away once the bug verifier has proven the new one on real traffic.
 
