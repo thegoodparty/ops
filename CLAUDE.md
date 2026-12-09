@@ -11,7 +11,8 @@ own.
 
 ## Repo Structure
 
-- `delegate/` — AI agent framework on the Vercel AI SDK
+- `delegate/` — PR-review bot on the Vercel AI SDK (its harness is being replaced; see next line)
+- `agents/` and `evals/` — the internal agent framework: one file per agent, a directory of cases per agent. Design in [`docs/internal-agent-framework.md`](./docs/internal-agent-framework.md)
 - `scripts/` — Operational automation scripts, run via `npm run script <name>`
 - `utils/` — Shared utilities (Grafana log search, People API client)
 - `deploy/` — Pulumi IaC for AWS infrastructure (ECS, Lambda, etc.)
