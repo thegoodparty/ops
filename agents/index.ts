@@ -4,10 +4,10 @@
 // CI fails when this file is stale.
 
 import { registerAgent } from './registry'
-
+import inspector from './inspector/agent'
 
 export const registerAll = () => {
-  // No agents yet.
+  registerAgent(inspector)
 }
 
 registerAll()
