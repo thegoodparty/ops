@@ -16,7 +16,7 @@ it("grants only managed AgentCore web search to every scoped GitHub Actions role
     policy: string;
     attachedPolicies: string[];
   }>((resolve) => {
-    pulumi.all({
+    pulumi.output({
       roles: pulumi.all(webSearchAttachments.map((attachment) => attachment.role)),
       arn: webSearchPolicy.arn,
       policy: webSearchPolicy.policy,

@@ -2391,7 +2391,6 @@ const PULL_REQUEST_JOBS_ALLOWS: PolicyStatement[] = [
       Action: ["s3:ListBucket", "s3:GetBucketLocation"],
       Resource: TF_BUCKET,
     },
-
   ];
 
 const asList = (value: string | string[] | undefined): string[] =>
