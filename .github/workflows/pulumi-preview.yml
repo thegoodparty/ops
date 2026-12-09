@@ -150,12 +150,15 @@ jobs:
                 build: false,
               });
             }
-            // Same as workbench: no `dist/lambda` archive, so no build.
-            if (any(/^deploy-infrastructure\//) || any(shared)) {
+            // The infrastructure stack now holds the agent Lambdas, whose code
+            // is a FileArchive of dist/agents, so the archive hash is part of
+            // the preview and the bundle has to exist. Without it Pulumi fails
+            // to compute the hash rather than previewing a code change.
+            if (any(/^deploy-infrastructure\//) || any(/^agents\//) || any(shared)) {
               matrix.push({
                 project: "infrastructure",
                 dir: "deploy-infrastructure",
-                build: false,
+                build: true,
               });
             }
             core.setOutput("value", JSON.stringify(matrix));

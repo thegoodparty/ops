@@ -10,14 +10,19 @@
   "private": true,
   "scripts": {
     "script": "tsx --env-file-if-exists=scripts/.env run-script.ts",
-    "build": "tsc && esbuild delegate/lambdas/handler.ts --bundle --platform=node --target=node22 --outfile=dist/lambda/handler.js",
-    "test": "tsx --test 'delegate/framework/*.test.ts' 'delegate/framework/child/*.test.ts' 'delegate/pricing/*.test.ts' 'delegate/lambdas/*.test.ts' 'delegate/review/*.test.ts' 'delegate/review/eval/*.test.ts' 'delegate/agents/*.test.ts' 'delegate/worker/*.test.ts' 'agent-swarm/host/scripts/*.test.ts' 'deploy/*.test.ts' 'deploy-azure/*.test.ts' 'deploy-gcp/*.test.ts' 'deploy-workbench/*.test.ts' 'deploy-workbench/bifrost/*.test.ts' 'deploy-infrastructure/*.test.ts' 'utils/*.test.ts'",
+    "build": "tsc && esbuild delegate/lambdas/handler.ts --bundle --platform=node --target=node22 --outfile=dist/lambda/handler.js && npm run build:agents",
+    "agent": "npm run agent:codegen --silent && tsx agents/cli.ts",
+    "agent:codegen": "tsx agents/codegen.ts",
+    "agent:eval": "npm run agent:codegen --silent && tsx --test 'agents/**/evals.ts'",
+    "test": "tsx --test 'delegate/framework/*.test.ts' 'delegate/framework/child/*.test.ts' 'delegate/pricing/*.test.ts' 'delegate/lambdas/*.test.ts' 'delegate/review/*.test.ts' 'delegate/review/eval/*.test.ts' 'delegate/agents/*.test.ts' 'delegate/worker/*.test.ts' 'agent-swarm/host/scripts/*.test.ts' 'deploy/*.test.ts' 'deploy-azure/*.test.ts' 'deploy-gcp/*.test.ts' 'deploy-workbench/*.test.ts' 'deploy-workbench/bifrost/*.test.ts' 'deploy-infrastructure/*.test.ts' 'utils/*.test.ts' 'agents/*.test.ts' 'agents/tools/*.test.ts' 'deploy-infrastructure/agents/*.test.ts'",
     "review:eval": "tsx delegate/review/eval/cli.ts",
     "review:expect": "tsx delegate/review/eval/expect.ts",
     "review:mine": "tsx delegate/review/eval/mine.ts",
     "review:from-pr": "tsx delegate/review/eval/from-pr.ts",
     "review:arms": "tsx delegate/review/eval/arms.ts",
-    "review:rejudge": "tsx delegate/review/eval/rejudge.ts"
+    "review:rejudge": "tsx delegate/review/eval/rejudge.ts",
+    "build:agents": "esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agent-lambda/handler.js --external:@aws-sdk/*",
+    "pretest": "npm run agent:codegen --silent"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "4.0.221",
@@ -56,6 +61,7 @@
     "jsonwebtoken": "^9.0.3",
     "pg": "8.23.1",
     "pg-cursor": "2.22.1",
+    "pino": "^10.4.0",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "zod": "^4.6.5"
