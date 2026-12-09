@@ -42,7 +42,7 @@ import {
 } from "@aws-sdk/client-secrets-manager";
 import { SNSClient } from "@aws-sdk/client-sns";
 
-import type { SyncPair } from "./config";
+import { abortClassFields, type SyncPair } from "./config";
 import { isSyncAbortError, SyncAbortError } from "./errors";
 import { createDirectoryClient } from "./google";
 import {
@@ -180,6 +180,7 @@ export const handle = async (
   } catch (err) {
     deps.log("sync.aborted", {
       reason: "invalid-config",
+      ...abortClassFields("invalid-config"),
       detail: errorDetail(err),
     });
     return [];
@@ -195,6 +196,7 @@ export const handle = async (
     // keys on.
     deps.log("sync.aborted", {
       reason: "invalid-config",
+      ...abortClassFields("invalid-config"),
       detail: `could not read ${DEFAULT_PARAMETER_NAME}: ${errorDetail(err)}`,
     });
     return [];
@@ -206,6 +208,7 @@ export const handle = async (
   } catch (err) {
     deps.log("sync.aborted", {
       reason: "invalid-config",
+      ...abortClassFields("invalid-config"),
       detail: errorDetail(err),
     });
     return [];

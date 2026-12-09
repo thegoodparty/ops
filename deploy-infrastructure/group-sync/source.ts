@@ -112,6 +112,116 @@ export class SourceReadError extends Error {
   }
 }
 
+/**
+ * A non-2xx answer from the Directory API, carrying the HTTP status so the
+ * retry below can tell "Google is having a minute" from "this call will never
+ * work". The transport (`./google`) throws it; `fetchSourceMembers` is the
+ * only thing that catches it.
+ *
+ * It deliberately carries no response body: the retry decision needs the
+ * status, the log line needs the number, and nothing else about a failed
+ * Google answer is useful or safe to keep.
+ */
+export class DirectoryRequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "DirectoryRequestError";
+    this.status = status;
+  }
+}
+
+/**
+ * A source read retries at most this many times in total, including the first
+ * attempt: one transient failure is worth one more try, and three is enough to
+ * ride out a single flaky Google minute without spending the function's wall
+ * clock on a service that is actually down.
+ */
+export const SOURCE_READ_ATTEMPTS = 3;
+
+/** The first backoff; doubled per attempt. */
+export const SOURCE_READ_RETRY_BASE_MS = 250;
+
+/**
+ * The ceiling on backoff for one `fetchSourceMembers` call, across every
+ * retried request it makes.
+ *
+ * The Lambda's timeout is `GROUP_SYNC_TIMEOUT_SECONDS` (300s), and the
+ * invariant there is that it stays below the poll interval. Retry sleeps are
+ * the only part of that budget this module can spend, so they get their own
+ * small ceiling: a bounded read is worth a few seconds, and a source that is
+ * still failing after five seconds of backoff is not going to answer inside
+ * the timeout. Exhausting this budget turns the next transient failure into
+ * the same `SourceReadError` an exhausted attempt count produces.
+ */
+export const SOURCE_READ_RETRY_BUDGET_MS = 5_000;
+
+/** Only 5xx and 429 are worth another attempt; a 4xx is a real answer. */
+export const isRetryableStatus = (status: number): boolean =>
+  status >= 500 || status === 429;
+
+/**
+ * Whether a thrown error is one the retry should absorb. Strictly the typed
+ * transport error with a retryable status: an unclassified throw (a bug, a
+ * malformed response, a fetch-level network error) is not evidence that
+ * Google is briefly unavailable, so it propagates at once rather than
+ * spending the budget on it.
+ */
+export const isRetryableSourceError = (err: unknown): boolean =>
+  err instanceof DirectoryRequestError && isRetryableStatus(err.status);
+
+/** Sleeps, injectable so a test does not wait for real backoff. */
+export type Sleep = (ms: number) => Promise<void>;
+
+const defaultSleep: Sleep = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Symmetric jitter around the computed backoff, so parallel readers spread. */
+const jitter = (ms: number, random: () => number): number =>
+  Math.round(ms * (0.5 + random()));
+
+/**
+ * Runs one request with the bounded retry above.
+ *
+ * The budget is passed in so it covers a whole `fetchSourceMembers` call
+ * rather than each request: a group with twenty pages must not get twenty
+ * independent retry budgets. When the budget is gone the error propagates
+ * immediately, which is the same outcome as running out of attempts and is what
+ * keeps the read inside the function's wall clock.
+ */
+export const withSourceRetry = async <T>(
+  fn: () => Promise<T>,
+  options: {
+    budget?: { remainingMs: number };
+    attempts?: number;
+    baseMs?: number;
+    sleep?: Sleep;
+    random?: () => number;
+  } = {},
+): Promise<T> => {
+  const budget = options.budget ?? { remainingMs: SOURCE_READ_RETRY_BUDGET_MS };
+  const attempts = options.attempts ?? SOURCE_READ_ATTEMPTS;
+  const baseMs = options.baseMs ?? SOURCE_READ_RETRY_BASE_MS;
+  const sleep = options.sleep ?? defaultSleep;
+  const random = options.random ?? Math.random;
+
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err) {
+      attempt += 1;
+      if (attempt >= attempts || !isRetryableSourceError(err)) throw err;
+      const wanted = jitter(baseMs * 2 ** (attempt - 1), random);
+      if (budget.remainingMs <= 0) throw err;
+      const delay = Math.min(wanted, budget.remainingMs);
+      budget.remainingMs -= delay;
+      await sleep(delay);
+    }
+  }
+};
+
 const errorMessage = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
@@ -167,22 +277,80 @@ export const isAllowlisted = (email: string, allowlist: string[]): boolean => {
  * treated as a failed read rather than skipped, because skipping a type that
  * turns out to carry users would compute a source set missing people and then
  * mass-remove them. Failing closed is the only safe reading.
+ *
+ * ## The retry, and why it does not weaken any of that
+ *
+ * `groups.get` and each `members.list` page are retried (`withSourceRetry`)
+ * on 5xx and 429 only, a bounded number of times and within a small total
+ * backoff budget. That is the asymmetry this module used to have: the write
+ * path retried throttling (`./identity`) and the read did not, so one flaky
+ * Google minute became a page.
+ *
+ * The property that matters is unchanged: **either the complete source set or a
+ * throw**. A retry repeats one request, not the read -- nothing is returned
+ * until the page chain is exhausted -- so a page that fails its attempts still
+ * throws out of the whole call, and the pages already accumulated above are
+ * discarded rather than returned. A retried page that succeeds contributes its
+ * members exactly once, because the retry wraps the single call whose result is
+ * pushed, never the loop.
+ *
+ * A 4xx is not retried: a 403 or a 404 is a real answer and repeating it only
+ * spends the function's wall clock. The failure message says how many attempts
+ * were made, so the `sync.aborted` line explains itself.
  */
 export const fetchSourceMembers = async ({
   client,
   groupEmail,
   allowlist,
+  retry,
 }: {
   client: DirectoryClient;
   groupEmail: string;
   allowlist: string[];
+  /**
+   * Overrides for the retry, for the tests: attempts, base backoff, sleep and
+   * the budget object. The production call passes nothing and gets
+   * `SOURCE_READ_ATTEMPTS` tries inside `SOURCE_READ_RETRY_BUDGET_MS`.
+   */
+  retry?: {
+    attempts?: number;
+    baseMs?: number;
+    sleep?: Sleep;
+    random?: () => number;
+    budgetMs?: number;
+  };
 }): Promise<SourceReadResult> => {
+  // One budget for the whole read, so a twenty-page group does not get twenty
+  // independent retry budgets. Every request below spends from this object.
+  const budget = {
+    remainingMs: retry?.budgetMs ?? SOURCE_READ_RETRY_BUDGET_MS,
+  };
+  const retryOptions = {
+    budget,
+    ...(retry?.attempts !== undefined ? { attempts: retry.attempts } : {}),
+    ...(retry?.baseMs !== undefined ? { baseMs: retry.baseMs } : {}),
+    ...(retry?.sleep !== undefined ? { sleep: retry.sleep } : {}),
+    ...(retry?.random !== undefined ? { random: retry.random } : {}),
+  };
+  /** Attempts made for the request that ultimately failed, for its message. */
+  let attemptsUsed = 0;
+  const attempt = async <T>(request: () => Promise<T>): Promise<T> => {
+    attemptsUsed = 0;
+    return withSourceRetry(
+      () => {
+        attemptsUsed += 1;
+        return request();
+      },
+      retryOptions,
+    );
+  };
+
   try {
-    await client.getGroup({ groupKey: groupEmail });
+    await attempt(() => client.getGroup({ groupKey: groupEmail }));
   } catch (err) {
     throw new SourceReadError(
       "source-read-failed",
-      `groups.get failed for ${groupEmail}: ${errorMessage(err)}`,
+      `groups.get failed for ${groupEmail} after ${attemptsUsed} attempt(s): ${errorMessage(err)}`,
     );
   }
 
@@ -190,19 +358,24 @@ export const fetchSourceMembers = async ({
   let pageToken: string | undefined;
   try {
     do {
-      const page = await client.listMembers({
-        groupKey: groupEmail,
-        ...(pageToken ? { pageToken } : {}),
-      });
+      const page = await attempt(() =>
+        client.listMembers({
+          groupKey: groupEmail,
+          ...(pageToken ? { pageToken } : {}),
+        }),
+      );
       rawMembers.push(...(page.members ?? []));
       pageToken = page.nextPageToken ?? undefined;
     } while (pageToken);
   } catch (err) {
     // Nothing accumulated above is returned: the caller sees only the throw,
-    // so a partially paginated read can never become a source set.
+    // so a partially paginated read can never become a source set. A retry
+    // repeats one page, never the whole read, so this stays true.
     throw new SourceReadError(
       "source-read-failed",
-      `members.list failed for ${groupEmail}: ${errorMessage(err)}`,
+      `members.list failed for ${groupEmail} page ${
+        pageToken ?? "(first)"
+      } after ${attemptsUsed} attempt(s): ${errorMessage(err)}`,
     );
   }
 

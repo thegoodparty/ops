@@ -83,9 +83,10 @@ export const RESERVED_TARGET_GROUP_IDS: readonly string[] = [
 ];
 
 /**
- * The reasons a pair aborts with `sync.aborted`. One union so the read
- * adapter, the guards and (in step 3) the handler agree on the vocabulary the
- * `Aborted` metric and the audit log key on.
+ * The reasons a pair aborts with `sync.aborted`. One vocabulary so the read
+ * adapter, the guards and the handler agree on what the `Aborted` metric and
+ * the audit log key on. The classification below is typed against it, so a new
+ * reason cannot be added without deciding which alarm carries it.
  */
 export type SyncAbortReason =
   | "invalid-config"
@@ -103,6 +104,84 @@ export type SyncAbortReason =
   // from "the directory is unreadable" without opening the log group.
   | "identity-read-failed"
   | "apply-failed";
+
+/**
+ * How loud a reason is. Two classes and no third: an abort a retry cannot fix
+ * pages on its first occurrence, and an abort the next run may not hit pages
+ * only when it happens twice in a row, because two in a row is what "the job
+ * is not converging" looks like.
+ */
+export type AbortClass = "non-transient" | "transient";
+
+/**
+ * The classification, and the only place it is written down.
+ *
+ * - **`non-transient`**: configuration and invariant violations. A retry
+ *   cannot fix a malformed pair, a target sheriff manages, a source that
+ *   cannot be represented as a set of emails, or a removal large enough that a
+ *   human has to look before anything else runs. Each stays true on the next
+ *   run, so waiting for a second abort would only add a poll interval to a
+ *   page that is already owed. `removal-cap` also keeps its own
+ *   `RemovalCapTripped` alarm, so it stays at least as loud as it was.
+ * - **`transient`**: a failure of an external read or write that the next run
+ *   may not see. `source-read-failed` and `identity-read-failed` are Google
+ *   Directory and AWS reads, and both answer 5xx and throttling responses that
+ *   clear. `apply-failed` is a write that survived the throttling retries;
+ *   every step is idempotent, so the next run retries it from the top. The
+ *   source read retries 5xx and 429 itself, a bounded number of times, before
+ *   it gives up (`source.ts`), so one flaky Google minute usually never
+ *   reaches this class at all.
+ *
+ *   **The accepted cost, stated rather than hidden:** `source-read-failed` is
+ *   one reason for both a 503 that clears and a 403 that never will (the
+ *   service account losing Groups Reader, a secret with no value, a 404 on a
+ *   renamed group). Those now page one interval later than they did before
+ *   this split. Splitting them would need a second reason in the read's
+ *   vocabulary, which the plan fixed at two, and the unchanged per-pair
+ *   heartbeat already pages at two intervals regardless of reason -- so the
+ *   worst case is the same page arriving 15 minutes later, never a permanent
+ *   failure that stays silent.
+ * - **`ambiguous-user` is transient on purpose.** It is thrown on the create
+ *   path when `CreateUser` reports a uniqueness conflict but re-resolving the
+ *   same email through `GetUserId` finds no user (`run.ts`). The plausible
+ *   cause is eventual consistency: the conflicting user exists but the
+ *   identity store has not indexed it for that lookup yet, and the next run
+ *   does see it. A genuinely duplicated address is not transient and fails
+ *   every run, so it pages on the second one and trips the per-pair heartbeat
+ *   besides. Either way nothing was written, and the class decides only when
+ *   the email is sent.
+ */
+export const ABORT_REASON_CLASS = {
+  "invalid-config": "non-transient",
+  "reserved-target": "non-transient",
+  "domain-wide-membership": "non-transient",
+  "removal-cap": "non-transient",
+  "source-read-failed": "transient",
+  "identity-read-failed": "transient",
+  "apply-failed": "transient",
+  "ambiguous-user": "transient",
+} as const satisfies Record<SyncAbortReason, AbortClass>;
+
+/**
+ * The reasons in one class, derived from the map above rather than listed
+ * again. The filter patterns and the alarm descriptions are both built from
+ * this, so a reason cannot be in the classification and missing from an alarm.
+ */
+export const reasonsInClass = (abortClass: AbortClass): SyncAbortReason[] =>
+  (Object.keys(ABORT_REASON_CLASS) as SyncAbortReason[]).filter(
+    (reason) => ABORT_REASON_CLASS[reason] === abortClass,
+  );
+
+/**
+ * The class field a `sync.aborted` line carries, so the line itself answers
+ * "should I care about this one" without an operator holding the classification
+ * in their head. Derived here for the same reason the filter pattern is
+ * generated: the classification lives in one map, and a reason added to it
+ * cannot produce a log line that disagrees with the alarm that carries it.
+ */
+export const abortClassFields = (
+  reason: SyncAbortReason,
+): { abortClass: AbortClass } => ({ abortClass: ABORT_REASON_CLASS[reason] });
 
 /**
  * The poll interval, in seconds. **Placeholder** (open question 5): the plan

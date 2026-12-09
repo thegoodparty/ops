@@ -27,6 +27,7 @@
  */
 import {
   RESERVED_TARGET_GROUP_IDS,
+  abortClassFields,
   type SyncAbortReason,
   type SyncConfig,
   type SyncMode,
@@ -606,6 +607,12 @@ export const runPair = async (
         pairId: pair.id,
         groupId: pair.targetGroupId,
         reason: aborted.reason,
+        // Which class the reason is in, so this log line answers "should I care"
+        // without the reader holding the classification in their head. The
+        // alarms filter on `reason` (see `abortFilterPattern`), so this field is
+        // for the operator, never the pager, and it is derived from the reason
+        // rather than passed in so the two cannot disagree.
+        ...abortClassFields(aborted.reason),
         detail: aborted.detail,
         mode: pair.mode,
         ...counts,
@@ -660,6 +667,7 @@ export const runSync = async (options: {
     log("sync.aborted", {
       pairId: options.override.pairId,
       reason: "invalid-config",
+      ...abortClassFields("invalid-config"),
       detail: `override names pair ${options.override.pairId}, which is not configured`,
     });
     return [];
@@ -676,7 +684,7 @@ export const runSync = async (options: {
     reason: SyncAbortReason,
     detail: string,
   ): void => {
-    log("sync.aborted", { pairId, reason, detail });
+    log("sync.aborted", { pairId, reason, ...abortClassFields(reason), detail });
     metrics.put(pairId, [
       { name: METRIC_NAMES.aborted, value: 1, dimensions: { Reason: reason } },
     ]);

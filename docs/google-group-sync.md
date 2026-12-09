@@ -450,7 +450,11 @@ no config is indistinguishable from running with an empty one.
   and applies nothing.** A failed or partially paginated read is never
   treated as an empty group. This is the guard the whole job hangs on: the
   only way a strict mirror empties a group is if the source read says the
-  group is empty, and this rule is what makes that trustworthy.
+  group is empty, and this rule is what makes that trustworthy. Before it
+  aborts, `groups.get` and each `members.list` page retry on 5xx and 429 only,
+  a bounded number of times (see "The source read retries before any of this
+  fires"): a retry repeats one request, never the read, so a page that
+  exhausts them still aborts the whole pair and returns no partial set.
 - Apply the allowlist: a member whose email is not covered is logged as
   `member.skipped` (`reason: "not-allowlisted"`) and removed from the
   effective source set. Because the mirror is strict, a skipped member who is
@@ -614,9 +618,11 @@ with `ambiguous-user` immediately, because continuing could duplicate a person
 
 On success, emit the per-pair metrics (including zeros), the `sync.completed`
 audit event with counts and duration, and the heartbeat. On abort, emit
-`sync.aborted` with the reason and the `Aborted` metric, and do not emit the
-heartbeat — the heartbeat's absence is the dead-man's switch, and an aborted
-run is exactly what it is for.
+`sync.aborted` with the reason, the class derived from it (`abortClass`) and
+the `Aborted` metric, and do not emit the heartbeat — the heartbeat's absence
+is the dead-man's switch, and an aborted run is exactly what it is for. The
+class is carried for whoever reads the log; the two abort alarms filter on the
+`reason`, generated from the same classification. See "The two abort alarms".
 
 ### 9. Name who was removed
 
@@ -795,6 +801,9 @@ remembers the earlier one.
 ## Observability
 
 Two signals, deliberately different in loudness, plus the dead-man's switch.
+The one question this section has to answer is **"should I care about this
+email"**, and the answer is "yes, unless it says the sync is retrying a
+transient failure for the second time in a row".
 
 ### CloudWatch metrics
 
@@ -813,8 +822,20 @@ evaluate.
 | `SourceMemberCount` | effective source size |
 | `TargetMemberCount` | target size before the run |
 | `Aborted` | 1 with a `Reason` dimension when a guard or read failed |
+| `AbortedTransient` | 1 from the transient class's log filter, with **no** dimensions |
 | `RemovalCapTripped` | 1 when the cap aborted the pair |
 | `RunDurationMs` | wall-clock duration |
+
+The first eight are published by the handler alone, per pair. The last four
+are not that simple: `RemovalCapTripped` is published by both, and the two
+abort rows each name two series. The handler publishes `Aborted` with
+`PairId` and `Reason`, which is what a dashboard reads. The log filters publish their own **dimensionless**
+`Aborted` and `AbortedTransient` series, and those are the only ones the two
+abort alarms read. A metric filter cannot publish a default value for a
+dimensioned metric, and a dimensionless series is what lets one alarm cover
+every pair; that is why the split is two metric names rather than one name with
+a `Class` dimension. Nothing else in the repo reads either name, so the fact
+that `Aborted` is two series does not affect any existing consumer.
 
 ### Structured logging
 
@@ -903,12 +924,116 @@ new aws.cloudwatch.MetricAlarm("groupSyncRemovals", {
 });
 ```
 
-A third alarm on `RemovalCapTripped > 0` and on `Aborted` makes the guards
-visible rather than silent. All three publish to an SNS topic subscribed to
+A third alarm on `RemovalCapTripped > 0` makes the cap visible rather than
+silent. Every alarm here publishes to an SNS topic subscribed to
 `aws-infrastructure@goodparty.org`, the same address the infrastructure budget
 and `sheriff` use; the subscription stays unconfirmed until someone accepts
 the email, which is called out in the PR body like the `sheriff` one. That topic
 is also where the removal summary goes.
+
+### The two abort alarms: a retry you can make is not a failure you have to see
+
+Aborts are not one kind of event. The reasons are typed in
+`deploy-infrastructure/group-sync/config.ts` (`ABORT_REASON_CLASS`) and split
+into two classes, with one log metric filter and one alarm per class:
+
+- **`non-transient`** -- `invalid-config`, `reserved-target`,
+  `domain-wide-membership`, `removal-cap`. A retry cannot fix any of these:
+  they are configuration or invariant violations and the next run aborts the
+  same way. They page on the **first** occurrence, one period, exactly as the
+  old `Aborted` alarm did. `removal-cap` keeps its own `RemovalCapTripped`
+  alarm as well, so it is never quieter than it was.
+- **`transient`** -- `source-read-failed`, `identity-read-failed`,
+  `apply-failed`, `ambiguous-user`. The next run may not hit any of these, and
+  every step is idempotent, so the next run converges. They page only when
+  **two consecutive runs** abort for a transient reason, i.e. when the job is
+  not converging.
+
+One cost is accepted rather than hidden: `source-read-failed` covers both a
+503 that clears and a 403 that never will (the service account losing Groups
+Reader, an empty secret, a 404 on a renamed group). Those page one interval
+later than before. Splitting the reason was not done — the read's vocabulary is
+fixed at two reasons — and the heartbeat already pages at two intervals
+whatever the reason, so the worst case is the same page 15 minutes later, not a
+permanent failure that stays silent.
+
+`ambiguous-user` sits in the transient class and that is the one judgement
+call. It is thrown on the create path when `CreateUser` reports a uniqueness
+conflict and re-resolving the same email finds no user: plausible when the
+identity store has not indexed a user it just created, and permanent when the
+address really is duplicated. The permanent case fails every run, so it still
+pages, on the second one, and the heartbeat is red beside it. Nothing is
+written either way, so the class decides only when the mail arrives.
+
+**How "two consecutive" is expressed.** One log metric filter per class, and
+its pattern is generated from the classification (`abortFilterPattern`) so the
+reasons are not restated in a second list: for the transient class it is
+`{ $.audit = "sync.aborted" && ($.reason = "source-read-failed" || $.reason =
+"identity-read-failed" || $.reason = "apply-failed" || $.reason =
+"ambiguous-user") }`. Matching `Reason` rather than a derived field means the
+filter works against the line `sync.aborted` already carries. The filter
+publishes `defaultValue: 0`, so a run that aborted nothing contributes a zero
+instead of a hole, and the alarm sets `period` to one poll interval,
+`evaluationPeriods: 2` and `datapointsToAlarm: 2`, with
+`treatMissingData: notBreaching`. The two filters publish different metric
+names, `Aborted` for the non-transient class and `AbortedTransient` for the
+transient one, so neither alarm depends on naming a dimension correctly. Every
+abort is still also published by the handler itself as `Aborted` with `PairId`
+and `Reason` dimensions, unchanged, for dashboards.
+
+Both numbers are written out even though `datapointsToAlarm` defaults to
+`evaluationPeriods`, so that "both periods must breach" is visible in the
+resource rather than a property of a default. With M = N = 2, one abort
+followed by a normal run is one breaching datapoint out of two and stays OK in
+either order; two aborts is two out of two and fires. `treatMissingData:
+notBreaching` means a gap in data can never stand in for the second half of
+"two in a row".
+
+**Exactly what the window guarantees.** The filter publishes a datapoint per
+minute and the alarm sums 15 of them, so a period is a poll interval's worth of
+aborts, and a single `sync.aborted` line has one timestamp so it can never be
+counted in two windows. The periods are not pinned to run boundaries: they
+advance a minute at a time from creation with a sliding window, so a run that
+started inside one period can log after the window moved past it. The precise
+statement is therefore **"two consecutive 15-minute evaluation windows each
+contain at least one transient abort"**, not "two adjacent scheduled runs
+failed". In practice that means two aborts in back-to-back runs may land in
+one window and count once; that case is not silent, because the unchanged
+heartbeat alarm pages when there is no success for two intervals whatever the
+reason.
+
+**Why the first transient failure can safely be quiet.** The per-pair heartbeat
+above is unchanged and is the backstop: it fires on `Success` with
+`treatMissingData: breaching` after two intervals without a success, whatever
+the reason. An aborted run withholds the heartbeat, so a pair that keeps failing
+transiently turns the heartbeat red within two intervals regardless of which
+abort alarm fired, and a pair that stops running at all turns it red too. The
+transient alarm adds the one thing the heartbeat cannot say: *which* failure it
+is, on the first interval it is a pattern rather than a fluke.
+
+### The source read retries before any of this fires
+
+The read path used to throw on its first failure while the write path retried
+throttling, and that asymmetry is what turned one flaky Google minute into a
+page. `groups.get` and every `members.list` page now retry on **5xx and 429
+only**, at most three attempts in total, with exponential backoff plus jitter
+and a five-second ceiling on the backoff a whole read can spend. A 4xx is never
+retried: a 403 or a 404 is a real answer and repeating it only spends the
+function's wall clock.
+
+The all-or-nothing property is unchanged, and it is the reason the retry is
+safe rather than a loosening: a retry repeats one request, not the read, so a
+page that exhausts its attempts still throws out of `fetchSourceMembers` and
+the pages already accumulated are discarded. The job either sees the complete
+source set or aborts; it never diffs against a partial one. On exhaustion the
+`SourceReadError("source-read-failed")` message says how many attempts were
+made, so the `sync.aborted` line explains itself.
+
+The budget is small against the function's own. `GROUP_SYNC_TIMEOUT_SECONDS` is
+300s and must stay below `POLL_INTERVAL_SECONDS` (the load-time invariant in
+`deploy-infrastructure/group-sync-lambda.ts`); the read's retry backoff is at
+most 5s of that, so a retry cannot be the reason a run outlives its timeout,
+let alone its interval.
 
 ## Secrets
 
@@ -994,6 +1119,21 @@ role and wiring (step 3). Both are `node --test` via `tsx`, picked up by
   **no** `CreateUser`, `CreateGroupMembership` or `DeleteGroupMembership`
   call. This is the single most important test in the job and it is called out
   separately because a regression here is the one that empties a group.
+- **Unit, the source-read retry.** A 503 then a success returns the complete
+  set; a persistent 503 throws after the configured number of attempts and the
+  message names the count; a 403 and a 404 are attempted once and not retried;
+  a 429 is retried; a member page is retried without duplicating the members it
+  already contributed; a page that exhausts its attempts throws and no partial
+  set is returned; an untyped error is not retried; and a read that spends its
+  backoff budget stops retrying. All of them drive the structural
+  `DirectoryClient` with the fakes above, so nothing here reaches Google.
+- **Unit, the abort split.** Every reason is in exactly one class; the two
+  per-class reason lists are the ones the requirement names; every
+  `sync.aborted` line (including the pair-skipping path) carries the class it
+  lands in; the non-transient alarm is one period and the transient alarm
+  is two periods with `datapointsToAlarm: 2`; an M-of-N evaluation over
+  `1, 0` and `0, 1` does not alarm while `1, 1` does; and both alarms keep
+  their action, with the heartbeat and removal-cap alarms pinned unchanged.
 - **Unit, idempotency.** `ConflictException` on create-user and on
   create-membership, and `ResourceNotFoundException` on delete-membership, are
   each treated as success, and a re-run of the same diff is a no-op.
