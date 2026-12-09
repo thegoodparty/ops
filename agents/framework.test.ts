@@ -4,21 +4,20 @@ import { z } from 'zod'
 import { defineAgent } from './types'
 import { getAgent, listAgents, registerAgent } from './registry'
 import { runAgent } from './run'
-import { stdoutLogger } from './telemetry'
-import { recorderFor } from './record'
 
-// No model is called in this file. Every test is about the framework's own
-// guarantees — the ones an agent file should be able to assume — so the suite
-// runs in milliseconds and needs no credentials.
+// Every test here is about a guarantee an agent file should be able to assume,
+// and none of them calls a model: the suite runs in milliseconds and needs no
+// credentials.
 
 const fakeAgent = (id: string) =>
   defineAgent({
     id,
     description: 'a test agent',
     instructions: 'do the thing',
-    model: 'anthropic/claude-opus-5-5',
+    model: 'bedrock:anthropic.claude-opus-5-5',
     input: z.object({ ticketId: z.string() }),
     output: z.object({ resolved: z.boolean() }),
+    tools: () => ({}),
   })
 
 describe('the registry', () => {
@@ -49,7 +48,7 @@ describe('runAgent input validation', () => {
     const agent = fakeAgent('input-validation')
     let called = false
     const result = await runAgent(agent, { ticketId: 42 as never }, {
-      world: { tools: () => ({}) },
+      world: { instant: new Date().toISOString(), pages: {} },
       resolveModel: () => {
         called = true
         throw new Error('the model should not be reached')
@@ -59,43 +58,18 @@ describe('runAgent input validation', () => {
     assert.equal(result.status, 'failed')
     assert.equal(result.status === 'failed' && result.reason, 'error_invalid_input')
   })
-})
 
-describe('the run recorder', () => {
-  it('writes nothing when no record directory is configured', async () => {
-    // The default has to be silence: a CLI run on a laptop should not scatter
-    // files, and a test should not touch disk.
-    delete process.env.AGENT_RUN_RECORD_DIR
-    const recorder = recorderFor('agent', 'run')
-    await recorder.step({
-      stepNumber: 1,
-      text: '',
-      toolCalls: [],
-      toolResults: [],
-      usage: { inputTokens: 1, outputTokens: 1 },
+  it('rejects an input that is not an object', async () => {
+    // One shape for every input is what lets a prompt rely on its fields
+    // existing, so a string is a definition error rather than a valid call.
+    const agent = fakeAgent('object-input')
+    const result = await runAgent(agent, 'a string' as never, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () => {
+        throw new Error('the model should not be reached')
+      },
     })
-    assert.ok(true)
-  })
-})
-
-describe('the logger', () => {
-  it('writes one parseable JSON object per line', () => {
-    const written: string[] = []
-    const original = process.stdout.write.bind(process.stdout)
-    process.stdout.write = ((chunk: string) => {
-      written.push(chunk)
-      return true
-    }) as typeof process.stdout.write
-    try {
-      stdoutLogger({ agent: 'a', run: 'r', event: 'run.start' })
-    } finally {
-      process.stdout.write = original
-    }
-    assert.equal(written.length, 1)
-    assert.deepEqual(JSON.parse(written[0] as string), {
-      agent: 'a',
-      run: 'r',
-      event: 'run.start',
-    })
+    assert.equal(result.status, 'failed')
+    assert.equal(result.status === 'failed' && result.reason, 'error_invalid_input')
   })
 })

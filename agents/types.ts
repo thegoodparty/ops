@@ -2,31 +2,45 @@ import type { ToolSet } from 'ai'
 import type { z } from 'zod'
 
 // One agent is one value. Everything the framework does for an agent — the CLI,
-// the Lambda handler, the eval runner, the trace name — is derived from this
-// value, so a new agent is a new file in `agents/` and nothing else.
+// the Lambda handler, the eval runner — is derived from it, so a new agent is a
+// new directory and no other change.
 //
-// What an agent reads is not part of its definition: it names the tools it
-// wants, and the caller supplies them bound to a world. That is what lets an
-// eval hand the same agent a fixed instant without the agent knowing.
+// An agent declares the tools it may call, and a *world* supplies them. Live,
+// the world talks to real systems; under an eval, a suite supplies a mock set.
+// The agent cannot tell the difference, which is what makes a case hermetic
+// without pinning the path the agent took.
+
+export type World = {
+  // The moment every tool must answer as of. A live run passes the wall clock;
+  // a case passes its own instant, frozen when the case was written.
+  instant: string
+  // HTML captures, keyed by page slug. Empty live; populated by a case.
+  pages: Record<string, string>
+}
+
+export type ToolFactory = (world: World) => ToolSet
 
 export type AgentDefinition<Input, Output> = {
-  // Stable identity: the registry key, the Lambda name, the S3 prefix for its
-  // runs, and `agent_name` on every trace it emits.
+  // Stable identity: the registry key, the Lambda name, and the S3 prefix for
+  // its runs.
   id: string
-  // One line saying what the agent decides, for the CLI and the Grafana agent
-  // catalogue.
+  // One line saying what the agent decides, for the CLI and for a person
+  // reading the registry.
   description: string
-  // The system prompt, verbatim. Agents keep theirs in a `.md` beside
-  // themselves and import it, so the prompt is reviewable as prose.
+  // The system prompt, verbatim.
   instructions: string
-  // Provider/model id as the AI SDK expects it, e.g. `anthropic/claude-opus-5-5`.
+  // Provider/model id. `<provider>/<model>`, e.g. `bedrock/anthropic.claude-opus-5-5`
+  // or `fireworks/accounts/fireworks/models/kimi-k3`.
   model: string
-  // What the agent decides. A run whose last step does not return this shape
-  // has failed; it does not return a partial answer.
+  // What the caller must supply. An object, always: one shape means a prompt can
+  // rely on its fields existing, and an eval case cannot accidentally test a
+  // string where production sends an object.
+  input: z.ZodType<Input & Record<string, unknown>>
+  // What the agent answers. A run whose last step does not return this shape has
+  // failed; it never returns a partial answer.
   output: z.ZodType<Output>
-  // What the caller must supply, validated before the model is called so a bad
-  // invocation fails without spending tokens.
-  input: z.ZodType<Input>
+  // The tools the agent may call, live.
+  tools: ToolFactory
   // Calls the agent may take. A run that hits it fails rather than truncates.
   maxSteps?: number
 }
@@ -38,34 +52,12 @@ export type Agent<Input, Output> = AgentDefinition<Input, Output> & {
   readonly __types?: { input: Input; output: Output }
 }
 
-// Defining an agent neither registers nor runs it. It is a plain value, so a
-// test can build one inline and an eval can hold a case's world beside it.
 export const defineAgent = <Input, Output>(
   definition: AgentDefinition<Input, Output>,
 ): Agent<Input, Output> => ({ ...definition, isAgent: true })
 
-// The world a tool answers from. Every tool takes one, and a tool that ignores
-// `instant` is a bug no eval can catch — which is why it is a required field
-// rather than an optional override.
-export type ToolContext = {
-  // The moment this call must answer *as of*. A live run passes "now"; an eval
-  // passes the case's instant, and the world behind the tools decides whether
-  // that means time travel, a ref lookup, or a saved file.
-  instant: Date
-  // The run's own id, so a tool that writes can attribute what it wrote.
-  runId: string
-}
-
-// A world builds the tools an agent may call, for one instant. Production
-// builds a live world; an eval builds one from a case. Same interface, so the
-// agent cannot tell them apart.
-export type World = {
-  tools: (ctx: ToolContext) => ToolSet
-}
-
 // One run's outcome. Failures carry a closed reason because callers branch on
-// it — a shadow run that could not decide is not the same as one that decided
-// "not resolved".
+// it: a run that could not decide is not the same as one that decided "no".
 export type RunResult<Output> =
   | {
       status: 'complete'
