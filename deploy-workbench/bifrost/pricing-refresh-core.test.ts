@@ -9,6 +9,8 @@ import {
   type PricingRefreshGateway,
   type ServedModel,
 } from "./pricing-refresh-core";
+import { UNMANAGED_PROVIDERS } from "./governance-desired-state";
+import { readBifrostConfig } from "../ecs";
 import { JanitorFailure } from "./vk-janitor-core";
 
 /**
@@ -164,6 +166,52 @@ describe("the models the file serves", () => {
     assert.deepEqual(
       models.map((entry) => `${entry.id}=>${entry.source}`),
       ["legacy-alias=>wire-model", "plain-model=>plain-model"],
+    );
+  });
+
+  it("leaves an unmanaged provider out of the set it checks, and puts it back when it is managed", () => {
+    // Step 5 of `docs/foundry-backup-provider.md`: `azure` is configured on the
+    // gateway and deliberately unreachable, and its model is a Foundry
+    // deployment name no pricing datasheet has a row for. Checking it would
+    // report it bare on every five-minute tick, hold
+    // `bifrost-vk-janitor-pricing-bare` in ALARM for the whole dormant period,
+    // and let that noise hide a real bare-model regression on Bedrock or
+    // Fireworks. The exclusion is driven by `UNMANAGED_PROVIDERS`, so both
+    // directions are asserted here: in the list, excluded; out of it, checked
+    // like any other provider.
+    const config = readBifrostConfig();
+    assert.ok(
+      (UNMANAGED_PROVIDERS as readonly string[]).includes("azure"),
+      "azure is no longer in UNMANAGED_PROVIDERS, so this test would prove nothing",
+    );
+    const azureModels = JSON.parse(config).providers.azure.keys.flatMap(
+      (key: { models: string[] }) => key.models,
+    );
+    assert.ok(azureModels.length > 0, "config.json's azure key serves no models");
+
+    const served = servedModels(config);
+    assert.deepEqual(
+      served.filter((entry) => entry.provider === "azure"),
+      [],
+      "an unmanaged provider's models would be reported bare forever, and the alarm's signal would be lost",
+    );
+    // Everything managed is still there: the exclusion is one provider, not the
+    // loop.
+    assert.ok(served.some((entry) => entry.provider === "bedrock"));
+    assert.ok(served.some((entry) => entry.provider === "fireworks"));
+
+    // The other direction, on a fixture rather than by editing the shipped
+    // list: the same provider, renamed to one nobody excluded, is checked.
+    const renamed = JSON.parse(config) as {
+      providers: Record<string, unknown>;
+    };
+    renamed.providers["azure-managed"] = renamed.providers.azure;
+    delete renamed.providers.azure;
+    assert.ok(
+      servedModels(JSON.stringify(renamed)).some(
+        (entry) => entry.provider === "azure-managed",
+      ),
+      "a provider that is not in UNMANAGED_PROVIDERS must be checked; the exclusion is a list, not a name",
     );
   });
 });

@@ -139,6 +139,7 @@
  */
 
 import { JanitorFailure } from "./vk-janitor-core";
+import { UNMANAGED_PROVIDERS } from "./governance-desired-state";
 
 /**
  * One name the gateway serves, and the datasheet row it is expected to take its
@@ -239,6 +240,24 @@ const record = (value: unknown): Record<string, unknown> =>
  * gateway's own list also carries datasheet rows for models no key allows, and
  * checking those would report every unpriced model in the catalog as a fault.
  *
+ * **An unmanaged provider is not served, so it is not checked.** Step 5 of
+ * `docs/foundry-backup-provider.md` configures `azure` and keeps every managed
+ * key away from it (`UNMANAGED_PROVIDERS`), and its model is a Foundry
+ * deployment name no pricing datasheet has a row for — the plan's §11 names
+ * that as a known gap, and step 6 is where the price is established. Leaving it
+ * in this list would report it bare on every tick, hold
+ * `bifrost-vk-janitor-pricing-bare` in ALARM for the whole dormant period, and
+ * let that noise hide a real bare-model regression on Bedrock or Fireworks,
+ * which is the failure the alarm exists for. Skipping it is the narrow
+ * statement: the check is about what the fleet can ask for.
+ *
+ * The exclusion is driven by `UNMANAGED_PROVIDERS` rather than by the name
+ * `azure`, so a second unmanaged provider is one entry in that list and a
+ * provider that becomes reachable is one entry removed — and
+ * `pricing-refresh-core.test.ts` pins both directions of that, so removing
+ * `azure` from the list is a test that starts checking it again rather than a
+ * silent change.
+ *
  * An alias's `source` is its `model_name` — the field `resolvePricing` reads
  * first, and the one `docs/bifrost-fireworks-model-metadata.md` names as what
  * gp-pi copies from. Both alias wire shapes are accepted (`{model_id,
@@ -248,10 +267,12 @@ const record = (value: unknown): Record<string, unknown> =>
 export const servedModels = (configText: string): ServedModel[] => {
   const config = record(JSON.parse(configText) as unknown);
   const out: ServedModel[] = [];
+  const unmanaged = new Set<string>(UNMANAGED_PROVIDERS);
 
   for (const [provider, rawProvider] of Object.entries(
     record(config.providers),
   )) {
+    if (unmanaged.has(provider)) continue;
     const keys = record(rawProvider).keys;
     if (!Array.isArray(keys)) continue;
     for (const rawKey of keys) {
