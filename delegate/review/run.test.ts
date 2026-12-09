@@ -140,7 +140,7 @@ test("a gated record carries the findings verdict beside the gating result", () 
       changedFiles: ["foo.ts"],
       priorFindings: [],
     },
-    output: { status: "complete", findings: [], summary: "clean" },
+    output: { status: "complete", findings: [], summary: "No blocking issues." },
     verdict: "comment",
     action: "commented",
     gates: ["no_binding"],
@@ -483,11 +483,11 @@ test("latestCompletedRecord skips failed runs", () => {
 
 test("parseReviewOutput prefers structured output", () => {
   const out = parseReviewOutput({
-    structuredOutput: { status: "complete", findings: [], summary: "clean" },
+    structuredOutput: { status: "complete", findings: [], summary: "No blocking issues." },
     output: "not json",
   });
   assert.deepEqual(out, {
-    output: { status: "complete", findings: [], summary: "clean" },
+    output: { status: "complete", findings: [], summary: "No blocking issues." },
     droppedFindingCount: 0,
   });
 });
@@ -518,13 +518,13 @@ test("parseReviewOutput keeps a valid planConsistency on the tolerant path", () 
     departure: { plan: "raise the worker log group's retention", diff: "rewrites the playwright bucket" },
   };
   const kept = parseReviewOutput({
-    output: JSON.stringify({ status: "complete", findings: [], summary: "clean", planConsistency: answer }),
+    output: JSON.stringify({ status: "complete", findings: [], summary: "No blocking issues.", planConsistency: answer }),
   });
   assert.ok(!("error" in kept));
   assert.deepEqual(kept.output, {
     status: "complete",
     findings: [],
-    summary: "clean",
+    summary: "No blocking issues.",
     planConsistency: answer,
   });
 
@@ -534,7 +534,7 @@ test("parseReviewOutput keeps a valid planConsistency on the tolerant path", () 
     uncertainty: { unknown: "whether the task has a stable address", settle: "the task's service registration" },
   };
   const keptUnclear = parseReviewOutput({
-    output: JSON.stringify({ status: "complete", findings: [], summary: "clean", planConsistency: unclear }),
+    output: JSON.stringify({ status: "complete", findings: [], summary: "No blocking issues.", planConsistency: unclear }),
   });
   assert.ok(!("error" in keptUnclear));
   assert.ok(keptUnclear.output?.status === "complete");
@@ -543,10 +543,10 @@ test("parseReviewOutput keeps a valid planConsistency on the tolerant path", () 
   // An absent answer is still a complete review: an ungated run never asks the
   // question, and a gated one treats no answer as its own flag.
   const absent = parseReviewOutput({
-    output: JSON.stringify({ status: "complete", findings: [], summary: "clean" }),
+    output: JSON.stringify({ status: "complete", findings: [], summary: "No blocking issues." }),
   });
   assert.ok(!("error" in absent));
-  assert.deepEqual(absent.output, { status: "complete", findings: [], summary: "clean" });
+  assert.deepEqual(absent.output, { status: "complete", findings: [], summary: "No blocking issues." });
 });
 
 // ops#414's review 5701013152 is the case this exists for: an `inconsistent`
@@ -558,7 +558,7 @@ test("parseReviewOutput rejects a verdict without its justification", () => {
     output: JSON.stringify({
       status: "complete",
       findings: [],
-      summary: "clean",
+      summary: "No blocking issues.",
       planConsistency: { verdict: "inconsistent", reasoning: "the plan names worker.ts" },
     }),
   });
@@ -570,7 +570,7 @@ test("parseReviewOutput rejects a verdict without its justification", () => {
     output: JSON.stringify({
       status: "complete",
       findings: [],
-      summary: "clean",
+      summary: "No blocking issues.",
       planConsistency: { verdict: "unclear", reasoning: "not enough detail" },
     }),
   });
@@ -583,7 +583,7 @@ test("parseReviewOutput rejects a verdict without its justification", () => {
     structuredOutput: {
       status: "complete",
       findings: [],
-      summary: "clean",
+      summary: "No blocking issues.",
       planConsistency: { verdict: "inconsistent", reasoning: "the plan names worker.ts" },
     },
     output: "",
@@ -596,7 +596,7 @@ test("parseReviewOutput rejects a verdict without its justification", () => {
     output: JSON.stringify({
       status: "complete",
       findings: [],
-      summary: "clean",
+      summary: "No blocking issues.",
       planConsistency: { verdict: "inconsistent", reasoning: "r", departure: { plan: "p", diff: "" } },
     }),
   });
@@ -610,7 +610,7 @@ test("a stored answer written before the requirement still parses; new output do
   const legacy = {
     status: "complete",
     findings: [],
-    summary: "s",
+    summary: "Reviewed the change.",
     planConsistency: { verdict: "inconsistent", reasoning: "the plan names worker.ts" },
   };
   assert.equal(StoredReviewOutputSchema.safeParse(legacy).success, true);
@@ -650,10 +650,10 @@ Done.`,
 
 test("parseReviewOutput ignores an unmatched quote in the prose", () => {
   const out = parseReviewOutput({
-    output: `Here's the "result:\n{"status":"complete","findings":[],"summary":"clean"}`,
+    output: `Here's the "result:\n{"status":"complete","findings":[],"summary":"No blocking issues."}`,
   });
   assert.deepEqual(out, {
-    output: { status: "complete", findings: [], summary: "clean" },
+    output: { status: "complete", findings: [], summary: "No blocking issues." },
     droppedFindingCount: 0,
   });
 });
@@ -661,10 +661,10 @@ test("parseReviewOutput ignores an unmatched quote in the prose", () => {
 test("parseReviewOutput survives an unmatched brace in the prose", () => {
   const out = parseReviewOutput({
     output: "the handler `function f() {` returns early, so no finding.\n\n" +
-      '{"status":"complete","findings":[],"summary":"clean"}',
+      '{"status":"complete","findings":[],"summary":"No blocking issues."}',
   });
   assert.deepEqual(out, {
-    output: { status: "complete", findings: [], summary: "clean" },
+    output: { status: "complete", findings: [], summary: "No blocking issues." },
     droppedFindingCount: 0,
   });
 });
@@ -739,12 +739,12 @@ test("parseReviewOutput accepts valid findings without a summary", () => {
 
 test("parseReviewOutput counts a non-array findings value as one bad finding", () => {
   const out = parseReviewOutput({
-    structuredOutput: { status: "complete", findings: "oops", summary: "clean" },
+    structuredOutput: { status: "complete", findings: "oops", summary: "No blocking issues." },
     output: "",
   });
   assert.ok(!("error" in out));
   assert.equal(out.droppedFindingCount, 1);
-  assert.deepEqual(out.output, { status: "complete", findings: [], summary: "clean" });
+  assert.deepEqual(out.output, { status: "complete", findings: [], summary: "No blocking issues." });
 });
 
 test("parseReviewOutput does not approve when findings is missing", () => {
@@ -763,7 +763,7 @@ test("parseReviewOutput does not approve when findings is missing", () => {
 
 test("parseReviewOutput prefers an earlier strict object over a trailing summary-only one", () => {
   const out = parseReviewOutput({
-    output: `{"status":"complete","findings":[${JSON.stringify(goodFinding)}],"summary":"one bug"}\n{"status":"complete","summary":"clean"}`,
+    output: `{"status":"complete","findings":[${JSON.stringify(goodFinding)}],"summary":"one real bug"}\n{"status":"complete","summary":"No blocking issues."}`,
   });
   assert.ok(!("error" in out));
   assert.equal(out.droppedFindingCount, 0);
@@ -771,19 +771,62 @@ test("parseReviewOutput prefers an earlier strict object over a trailing summary
   if (out.output.status === "complete") {
     assert.equal(out.output.findings.length, 1);
     assert.equal(out.output.findings[0].path, "src/a.ts");
-    assert.equal(out.output.summary, "one bug");
+    assert.equal(out.output.summary, "one real bug");
   }
 });
 
 test("parseReviewOutput prefers a findings array over a trailing bare summary", () => {
   const malformed = { ...goodFinding, line: -1 };
   const out = parseReviewOutput({
-    output: `{"status":"complete","findings":[${JSON.stringify(malformed)}],"summary":"lossy"}\n{"status":"complete","summary":"clean"}`,
+    output: `{"status":"complete","findings":[${JSON.stringify(malformed)}],"summary":"a lossy summary"}\n{"status":"complete","summary":"No blocking issues."}`,
   });
   assert.ok(!("error" in out));
   assert.equal(out.droppedFindingCount, 1);
   assert.equal(out.output.status, "complete");
-  if (out.output.status === "complete") assert.equal(out.output.summary, "lossy");
+  if (out.output.status === "complete") assert.equal(out.output.summary, "a lossy summary");
+});
+
+// Run 24fa5369 on omni#4394: the subagents confirmed a blocker, and the final
+// answer was this. It must never reach GitHub as a review.
+test("parseReviewOutput rejects the placeholder answer omni#4394 posted", () => {
+  const out = parseReviewOutput({
+    structuredOutput: {
+      status: "complete",
+      findings: [{ path: "x", line: 1, body: "x", category: "bugs", confidence: "high" }],
+      summary: "x",
+    },
+    output: "",
+  });
+  assert.ok("error" in out);
+  assert.match(out.error, /placeholder: summary "x"/);
+});
+
+test("parseReviewOutput rejects a one-word summary with no findings, which would otherwise approve", () => {
+  const out = parseReviewOutput({
+    structuredOutput: { status: "complete", findings: [], summary: "x" },
+    output: "",
+  });
+  assert.ok("error" in out);
+  assert.match(out.error, /placeholder/);
+});
+
+test("parseReviewOutput rejects a finding whose body is one word", () => {
+  const out = parseReviewOutput({
+    structuredOutput: {
+      status: "complete",
+      findings: [{ ...goodFinding, body: "x" }],
+      summary: "One blocker in the guard.",
+    },
+    output: "",
+  });
+  assert.ok("error" in out);
+  assert.match(out.error, /placeholder: finding body "x" at src\/a.ts:3/);
+});
+
+test("parseReviewOutput still passes a failed answer through, whatever its length", () => {
+  const out = parseReviewOutput({ structuredOutput: { status: "failed", reason: "timeout" }, output: "" });
+  assert.ok(!("error" in out));
+  assert.equal(out.output.status, "failed");
 });
 
 // --- the shared review pass ---
@@ -800,13 +843,13 @@ const passBundle = (): ReviewRecord["bundle"] => ({
   headSha: "bbbbbb",
   author: "swain",
   title: "t",
-  body: "b",
+  body: "A real bug.",
   diff: "diff --git a/foo.ts b/foo.ts\n--- a/foo.ts\n+++ b/foo.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n",
   changedFiles: ["foo.ts"],
   priorFindings: [],
 });
 
-const clean = { status: "complete" as const, findings: [], summary: "clean" };
+const clean = { status: "complete" as const, findings: [], summary: "No blocking issues." };
 
 // A schema mismatch arrives from the call layer as `error_agent` with the
 // conversation attached, so the repair turn keys on the conversation and not on
@@ -834,6 +877,27 @@ test("a schema failure the model can be asked about again is repaired, and both 
   assert.equal(pass.status, "complete");
   // The understated-cost bug: a repaired run has to record both calls.
   assert.equal(pass.costUsd, 0.75);
+});
+
+test("a placeholder answer fails the pass instead of becoming a review", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  const placeholder = {
+    status: "complete",
+    findings: [{ path: "x", line: 1, body: "x", category: "bugs", confidence: "high" }],
+    summary: "x",
+  };
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    repair: true,
+    run: async (config) =>
+      config.name === "postmortem-selector"
+        ? { agent: config.name, output: '{"ids":[]}', durationMs: 1 }
+        : { agent: config.name, output: JSON.stringify(placeholder), structuredOutput: placeholder, durationMs: 1, costUsd: 0.56 },
+  });
+
+  assert.equal(pass.status, "failed");
+  if (pass.status === "failed") assert.match(pass.reason, /placeholder/);
+  assert.equal(pass.costUsd, 0.56);
 });
 
 test("a failure carrying no conversation is terminal even when a repair turn is offered", async () => {
@@ -917,7 +981,7 @@ const approvedAtA: ReviewRecord = {
     changedFiles: [],
     priorFindings: [],
   },
-  output: { status: "complete", findings: [], summary: "clean" },
+  output: { status: "complete", findings: [], summary: "No blocking issues." },
   verdict: "approve",
   gates: [],
   findings: [],
@@ -1011,7 +1075,7 @@ test("the verdict at B is recomputed from B's inputs, never taken from A", () =>
     {
       status: "complete",
       findings: [],
-      summary: "clean",
+      summary: "No blocking issues.",
       planConsistency: {
         verdict: "inconsistent",
         reasoning: "the step names the log group",
@@ -1030,7 +1094,7 @@ test("the verdict at B is recomputed from B's inputs, never taken from A", () =>
     {
       status: "complete",
       findings: [],
-      summary: "clean",
+      summary: "No blocking issues.",
       planConsistency: { verdict: "consistent", reasoning: "step 1's own words" },
     },
     { gating: gatingAtB },
