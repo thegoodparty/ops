@@ -19,7 +19,7 @@ export interface CreateAgentsArgs {
   provider: aws.Provider;
   // The bundle from `npm run build:agents`.
   code: pulumi.asset.Archive;
-  secretArn: pulumi.Input<string>;
+
   /// The VPC the functions run in. A browser session and a warehouse query both
   /// leave through it.
   subnetIds: pulumi.Output<string[]> | string[];
@@ -38,13 +38,27 @@ const agentIds = (root: string): string[] => {
 };
 
 export const createAgents = (args: CreateAgentsArgs) => {
-  const { provider, code, secretArn, subnetIds, securityGroupIds } = args;
+  const { provider, code, subnetIds, securityGroupIds } = args;
   const root = join(__dirname, "..", "..", "agents");
   const ids = agentIds(root);
 
   // One bucket for every agent's run record, keyed by agent and run, so a verdict
   // and its transcript are found together. This account has no other S3 usage, so
   // the name does not need a stack suffix to be unique.
+  // The third-party credentials an agent needs, created here and filled by hand
+  // the way the swarm's secret is: Pulumi creates the name, a person sets the
+  // value. A require() on a stack config would make every preview of this stack
+  // fail until someone set it, which is not a state a shared stack should be in.
+  const secret = new aws.secretsmanager.Secret(
+    "agentSecrets",
+    {
+      name: "AGENT_SECRETS",
+      description:
+        "Internal agent credentials: Grafana, Databricks and ClickUp. Filled by hand.",
+    },
+    { provider, protect: true },
+  );
+
   const runs = new aws.s3.Bucket(
     "agent-runs",
     {
@@ -164,7 +178,7 @@ export const createAgents = (args: CreateAgentsArgs) => {
                 {
                   Effect: "Allow",
                   Action: ["secretsmanager:GetSecretValue"],
-                  Resource: [secretArn],
+                  Resource: [secret.arn],
                 },
               ],
             }),
@@ -219,7 +233,7 @@ export const createAgents = (args: CreateAgentsArgs) => {
   void subnetIds
   void securityGroupIds
 
-  return { runs, lambdas };
+  return { runs, secret, lambdas };
 };
 
 export const agentFunctionNames = (agents: ReturnType<typeof createAgents>) =>

@@ -228,12 +228,12 @@ const agents = createAgents({
   // The S3 sources need no VPC, and the browser session is reached over the
   // public endpoint, so the function runs outside it. Set these two only if a
   // future source needs a private address.
-  secretArn: config.require("agentSecretArn"),
   subnetIds: [],
   securityGroupIds: [],
 });
 
 export const agentRunsBucket = agents.runs.bucket;
+export const agentSecretsArn = agents.secret.arn;
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 
 
