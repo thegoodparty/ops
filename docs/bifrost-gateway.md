@@ -1034,7 +1034,12 @@ What an engineer keeps:
   the model list, and "why is my agent slow" still work;
 - the CloudWatch reads the workbench account already granted, which is how a
   gateway-side failure is diagnosed;
-- the virtual-key mint function URL, which is how a person gets a key.
+- the virtual-key mint function URL, which is how a person gets a key;
+- the AWS-managed AgentCore web search tool, one action on the tool's ARN, which
+  `gp-pi`'s `web_search` tool calls (it moved there from Brave). That is not a
+  model invoke and does not weaken the decision above; the `gp-pi` half of the
+  migration is a draft PR waiting on this grant, and the Brave secret it used
+  to need stays readable for the consumers that still read it.
 
 Break-glass is deliberately unaffected. `AdministratorAccess` in this account
 still invokes anything, and that is the recovery path rather than a gap: the

@@ -727,6 +727,16 @@ The same action is allowed by `GpApiPreviewRoleBoundary` so gp-api's preview
 ECS task role can use it after Omni grants it. Merge and apply the ops change
 before the Omni grant. The boundary does not grant permission by itself.
 
+`WorkbenchAccess` holds it too, which is the sandbox's path: `gp-pi`'s
+`web_search` tool moves onto this API from Brave, and the container's
+`WorkbenchAccess` session is the only AWS identity it has. That is the `ops`
+half of the migration and ships first, because the `gp-pi` change needs the
+grant applied before its tool can call anything. Additive: the Brave secret and
+its read grant stay, since other consumers read that key. All four principals
+share the one `agentCoreWebSearch` statement in
+`deploy/components/identity-center/policies.ts`, so they cannot drift apart,
+and each set's own test pins the shape.
+
 ## Design: the workflows that should not hold credentials at all
 
 Three cases, all of them the pattern PR #90 applied to this repo's

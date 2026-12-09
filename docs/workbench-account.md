@@ -481,6 +481,17 @@ Facts discovered during implementation go here as they are learned:
   The name is a seam with `etc/pi/extensions/gp-websearch.ts` in the `gp-pi`
   repo; renaming it on either side without the other is an AccessDenied at the
   first search.
+- **AgentCore web search, which `gp-pi`'s `web_search` tool moved to from
+  Brave (2026-12-09).** The tool is an AWS-owned managed resource, so its ARN is
+  `arn:aws:bedrock-agentcore:us-west-2:aws:tool/web-search.v1` with the literal
+  string `aws` in the account field. That is not this account's id and is not a
+  variable: built from `WORKBENCH_ACCOUNT_ID` the ARN is well-formed, matches
+  nothing, and fails as an `AccessDenied` on the first query rather than at the
+  apply. The grant is one action, `bedrock-agentcore:InvokeWebSearch`, on that
+  one ARN, in `workbenchAccess` and in `EngineerAccess` through the shared
+  `agentCoreWebSearch` statement. The Brave secret and its read grant stay:
+  other consumers read that key, and the `gp-pi` change retires the tool's use
+  of it rather than the key.
 - Workbench account assignments, both created 2026-09-22 12:55 UTC:
   `Engineers` (`383193a0-7001-70d9-a321-ffe6d8af7378`) to `WorkbenchAccess`,
   and `Admins` (`88c1b330-a001-707a-06ca-94e289013bf5`) to
@@ -1437,7 +1448,8 @@ the model list:
   `scripts/enable-bedrock-models.ts`, so editing the list is enough to trigger
   it.
 - **`deploy.yml`** applies the `WorkbenchAccess` permission set, which holds no
-  Bedrock invoke: the catalog reads and a Deny on the invoke family. A model
+  Bedrock model invoke: the catalog reads and a Deny on the invoke family, plus
+  the one `bedrock-agentcore` action the sandbox's web search calls. A model
   change no longer depends on it running, and the Deny it applies names no
   model. It has no path filter, so it runs on every merge to `main` anyway.
 
@@ -1594,6 +1606,15 @@ models — and this permission set's size stopped being the thing to watch. The
 reason it is worth recording as a number at all is the opposite of the original
 note: the limit was never the constraint, and the 412 bytes the rollover cost
 were a hint that the list had two readers when it only needed one.
+
+**Re-measured on 2026-12-09, after the web-search grant.** Eleven statements at
+**3,690 bytes** of the 10240-byte limit: the ten above plus
+`AgentCoreWebSearch`, one action on the AWS-owned tool ARN. That is 163 bytes
+over the 3,527 the composed document actually measured at on the same day, which
+is not the 3,482 recorded above: statements landed after that measurement was
+taken, and the point of the series is that anyone checking has to measure rather
+than continue it. Nothing here is near the limit any more, and the web-search
+grant adds one action rather than another account resource.
 
 ### Removing a model, and what removal does not do
 
