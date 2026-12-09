@@ -11,7 +11,8 @@ own.
 
 ## Repo Structure
 
-- `delegate/` — AI agent framework on the Vercel AI SDK
+- `delegate/` — PR-review bot on the Vercel AI SDK. Its `delegate/framework/` harness is being replaced by the proposed internal agent framework below; the review logic, dispatch and gating stay.
+- `agents/`, `evals/` — **planned, not created**: the proposed internal agent framework (one file per agent, a directory of cases per agent). Design in [`docs/internal-agent-framework.md`](./docs/internal-agent-framework.md). Nothing exists under either path yet.
 - `scripts/` — Operational automation scripts, run via `npm run script <name>`
 - `utils/` — Shared utilities (Grafana log search, People API client)
 - `deploy/` — Pulumi IaC for AWS infrastructure (ECS, Lambda, etc.)
@@ -150,7 +151,7 @@ GitHub webhook → Lambda (webhook handler) → ECS Fargate task → review/run.
 
 ### Key directories
 
-- `delegate/framework/` — Agent execution engine
+- `delegate/framework/` — Agent execution engine (being replaced by the proposed internal agent framework; see [`docs/internal-agent-framework.md`](./docs/internal-agent-framework.md))
 - `delegate/agents/` — Agent definitions (`pr-reviewer` and its subagents)
 - `delegate/lambdas/` — Lambda webhook handler with GitHub signature verification, ECS dispatch
 - `delegate/worker/` — Fargate container entrypoint, GitHub App auth, Dockerfile. The entrypoint enforces a hard wall-clock deadline (`AGENT_DEADLINE_MS`, default 45m) that aborts the agent and exits the task — ECS has no native per-task timeout, and the SDK's `maxTurns`/`maxBudgetUsd` caps only fire between turns, so a hung tool call would otherwise run forever. The entrypoint runs only `pr-reviewer` and rejects any other job. It checks out the PR's repo at the exact reviewed head SHA at `/app/review` before the agent starts, so the agent never clones mid-run — repo-agnostic, and the head SHA is resolved from the live PR on the re-review path where dispatch omits it.
