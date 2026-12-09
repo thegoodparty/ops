@@ -1,7 +1,7 @@
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createFireworks } from "@ai-sdk/fireworks";
-import type { LanguageModel, ModelMessage } from "ai";
+import type { LanguageModel, LanguageModelMiddleware } from "ai";
 
 // Which provider a model key names.
 //
@@ -33,38 +33,36 @@ const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
  * `cacheControl` puts one breakpoint on the last block, and the provider moves
  * it forward as the conversation grows, so each tool step reads the previous
  * step's prompt at the cache rate. Bedrock does not read this key: there the
- * breakpoint is a `cachePoint` on a message, which `withBedrockCachePoint` adds.
+ * breakpoint is a `cachePoint` on a content part, which `withBedrockCachePoint` adds.
  */
 export const PROVIDER_OPTIONS = {
   anthropic: { cacheControl: { type: "ephemeral" } },
   bedrock: { structuredOutputMode: "outputFormat" },
 } as const;
 
+type ModelPrompt = Parameters<NonNullable<LanguageModelMiddleware["transformParams"]>>[0]["params"]["prompt"];
+
 /**
- * The step's messages with a Bedrock cache point on the last one.
+ * The step's prompt with one Bedrock cache point after its last content part,
+ * covering everything before it, tools and system included.
  *
- * `@ai-sdk/amazon-bedrock` has no request-level cache option and does not
- * translate Anthropic's `cacheControl`: it writes a `cachePoint` block only
- * where a message's own `providerOptions.bedrock.cachePoint` asks for one. So
- * without this every step of a `bedrock:` run pays the full input rate for the
- * whole conversation, which is the spend-cap failure `PROVIDER_OPTIONS`
- * describes. Called per step from `prepareStep`, whose messages override is
- * that step's alone, so the point moves forward with the conversation and a
- * request never carries more than this one (Bedrock allows four). The point
- * covers everything before it, tools and system included. The input is not
- * mutated: it is the SDK's own history.
+ * AI SDK 7 carries `prepareStep` message overrides into later steps. Mark the
+ * converted prompt in model middleware instead, so the point moves forward
+ * without the old points accumulating in the conversation.
  */
-export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] => {
-  const last = messages.at(-1);
-  if (last === undefined) return messages;
+export const withBedrockCachePoint = (prompt: ModelPrompt): ModelPrompt => {
+  const last = prompt.at(-1);
+  if (last === undefined || last.role === "system") return prompt;
+  const part = last.content.at(-1);
+  if (part === undefined || part.type === "tool-approval-response") return prompt;
   const marked = {
-    ...last,
+    ...part,
     providerOptions: {
-      ...last.providerOptions,
-      bedrock: { ...last.providerOptions?.bedrock, cachePoint: { type: "default" } },
+      ...part.providerOptions,
+      bedrock: { ...part.providerOptions?.bedrock, cachePoint: { type: "default" } },
     },
-  } as ModelMessage;
-  return [...messages.slice(0, -1), marked];
+  };
+  return [...prompt.slice(0, -1), { ...last, content: [...last.content.slice(0, -1), marked] } as typeof last];
 };
 
 /**

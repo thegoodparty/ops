@@ -61,9 +61,13 @@ jobs:
       # Install BEFORE assuming the role, the ordering deploy.yml documents.
       # `npm ci` runs dependency install scripts, and the credentials below
       # reach administrator in the infrastructure account, so nothing that
-      # does not need them should run after them. Nothing else here needs a
-      # build: Pulumi compiles index.ts itself.
+      # does not need them should run after them.
       - run: npm ci
+
+      # Pulumi compiles index.ts itself, but an agent Lambda's code is a bundle
+      # this step produces. It is built here, before the credentials, so nothing
+      # in the bundle can be produced by a process holding them.
+      - run: npm run build:agents
 
       - name: Install Pulumi
         uses: pulumi/actions@v6

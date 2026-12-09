@@ -162,7 +162,7 @@ test("every call carries Anthropic's cache breakpoint and Bedrock's pinned outpu
 });
 
 test("a Bedrock request built from withBedrockCachePoint ends its last message in a cachePoint block", async () => {
-  // The wire check behind the per-step marking: the provider turns a message's
+  // The wire check behind the per-step marking: the provider turns a part's
   // `providerOptions.bedrock.cachePoint` into a `cachePoint` content block, and
   // nothing else in the request asks for caching (it does not read
   // `PROVIDER_OPTIONS.anthropic`). Without the marking the body has none.
@@ -172,15 +172,15 @@ test("a Bedrock request built from withBedrockCachePoint ends its last message i
     { role: "system", content: "sys" },
     { role: "user", content: [{ type: "text", text: "first" }] },
     { role: "assistant", content: [{ type: "text", text: "ok" }] },
-    { role: "user", content: [{ type: "text", text: "second" }] },
-  ];
+    { role: "user", content: [{ type: "text", text: "second" }, { type: "text", text: "third" }] },
+  ] satisfies Parameters<typeof withBedrockCachePoint>[0];
   try {
     const model = () => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
     const bare = await capture(model(), { prompt, providerOptions: PROVIDER_OPTIONS });
     assert.doesNotMatch(bare.body, /cachePoint/);
 
     const marked = await capture(model(), {
-      prompt: withBedrockCachePoint(prompt as never),
+      prompt: withBedrockCachePoint(prompt),
       providerOptions: PROVIDER_OPTIONS,
     });
     const body = JSON.parse(marked.body) as { messages: Array<{ role: string; content: unknown[] }> };
@@ -195,16 +195,22 @@ test("a Bedrock request built from withBedrockCachePoint ends its last message i
   }
 });
 
-test("withBedrockCachePoint marks only the last message, keeps its other options, and mutates nothing", () => {
+test("withBedrockCachePoint marks only the last part, keeps its other options, and mutates nothing", () => {
   const input = [
-    { role: "user", content: "a" },
-    { role: "user", content: "b", providerOptions: { anthropic: { x: 1 }, bedrock: { y: 2 } } },
-  ] as never[];
+    { role: "user", content: [{ type: "text", text: "a" }] },
+    { role: "user", content: [
+      { type: "text", text: "b" },
+      { type: "text", text: "c", providerOptions: { anthropic: { x: 1 }, bedrock: { y: 2 } } },
+    ] },
+  ] satisfies Parameters<typeof withBedrockCachePoint>[0];
   const before = JSON.stringify(input);
-  const out = withBedrockCachePoint(input) as Array<{ providerOptions?: Record<string, unknown> }>;
+  const out = withBedrockCachePoint(input);
   assert.equal(JSON.stringify(input), before);
   assert.equal(out[0], input[0]);
-  assert.deepEqual(out[1].providerOptions, { anthropic: { x: 1 }, bedrock: { y: 2, cachePoint: { type: "default" } } });
+  assert.deepEqual(out[1], { role: "user", content: [
+    input[1].content[0],
+    { type: "text", text: "c", providerOptions: { anthropic: { x: 1 }, bedrock: { y: 2, cachePoint: { type: "default" } } } },
+  ] });
   assert.deepEqual(withBedrockCachePoint([]), []);
   assert.equal(isBedrockKey("bedrock:claude-opus-5-5"), true);
   assert.equal(isBedrockKey("claude-opus-5-5"), false);

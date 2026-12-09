@@ -25,7 +25,10 @@ import type { ModelMessage } from "ai";
  * not, and the safety it gives up is the schema's, which the tool itself owns.
  */
 export type Tool = {
-  description?: string;
+  // `ai` 7 types a tool's description as a value or a function of its context, so
+  // the narrower `string` here stopped a real tool being assignable. `unknown`
+  // accepts either without this contract having to track the SDK's shape.
+  description?: unknown;
   inputSchema?: unknown;
   // `any`, not the input schema's inferred type — see above.
   execute?: (input: any, options?: any) => any;
