@@ -372,6 +372,14 @@ export const GATEWAY_SECRET_KEYS = [
   "BIFROST_ADMIN_PASSWORD",
   "BIFROST_SETUP_TOKEN",
   "FIREWORKS_API_KEY",
+  // Step 5 of `docs/foundry-backup-provider.md`: the Azure provider's Entra
+  // service principal, resolved into the container so `config.json`'s
+  // `env.AZURE_*` references resolve. The values are the step's sentinel
+  // until step 6 writes the real credential, and the key list is the same in
+  // both states — which is why this is here rather than deferred.
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_ID",
+  "AZURE_CLIENT_SECRET",
 ] as const;
 
 /**
@@ -742,7 +750,7 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * commit; the file has since grown to 3,689, so the real figures are higher and
  * the conclusion is unchanged. Only a single deployment fit, at 4,061 with 35
  * bytes to spare, and §5.4 says a one-model fallback is not a fallback. The
- * file is 4,121 bytes today, so there are **4,071 bytes** of headroom under the
+ * file is 4,598 bytes today, so there are **3,594 bytes** of headroom under the
  * new ceiling rather than the 407 the standard tier left. The tier changes none
  * of the name, the type or the value, and no boot-only leaf moves with it, so
  * the change does not replace the task definition.
@@ -755,6 +763,11 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * four of the remaining bytes on 2026-12-01, the `framework.pricing` block
  * that shortens the pricing sync interval to an hour took 81 more, and the
  * `network_config` timeouts both providers now carry took 432 on 2026-12-07.
+ * Step 5 of the same plan added the Azure provider's key and its
+ * `azure_key_config` block on 2026-12-10: 477 bytes, of which the endpoint
+ * literal is the only literal value and the three credentials are `env.`
+ * references — the cheapest form the block has. See
+ * `deploy-workbench/bifrost/config.json`.
  * Every addition is still counted. `BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES`
  * below pins the ceiling and `ecs.test.ts` fails the suite before the file
  * crosses it. Past 8 KiB the answer is not another tier but a different store
@@ -795,7 +808,7 @@ export const BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES = 4096;
  * The Advanced tier's content limit for `/bifrost/config`, in bytes.
  *
  * Named rather than written into a comment because `bifrost/config.json` is
- * 4,121 bytes today, which leaves 4,071 bytes of headroom: the margin is
+ * 4,598 bytes today, which leaves 3,594 bytes of headroom: the margin is
  * measured, so the suite fails when it is crossed rather than a reviewer. An
  * over-limit value is rejected by `PutParameter` rather than truncated, so the
  * apply fails loudly, but only after a merge. 8 KiB is the tier's own fixed
@@ -859,6 +872,20 @@ export const BIFROST_BOOT_ONLY_PATHS = [
   { path: "encryption_key", subtree: false },
   { path: "setup_token", subtree: false },
   { path: "providers.*.keys[].value", subtree: false },
+  // Step 5 of `docs/foundry-backup-provider.md`. Boot-only, and the whole
+  // `azure_key_config` subtree rather than its four leaves, because every leaf
+  // is read when the provider is constructed: `endpoint` is where requests are
+  // sent, and the triplet is the Entra credential the adapter builds its token
+  // source from at start.
+  //
+  // Unclaimed would be the silent failure the plan names: unclassified leaves
+  // are treated as *live* by this digest, so editing the endpoint would update
+  // the SSM parameter, register no task revision, and leave every running task
+  // on the old value — and the config reconciler cannot create or converge a
+  // provider (`config-convergence-core.ts`), so nothing else would apply it
+  // either. Every check would stay green. `ecs.test.ts` pins the classification
+  // against the digest's own input for that reason.
+  { path: "providers.*.keys[].azure_key_config", subtree: true },
   { path: "source_of_truth", subtree: false },
 ] as const satisfies readonly BifrostConfigPathRule[];
 

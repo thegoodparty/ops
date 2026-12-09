@@ -120,6 +120,37 @@ import { isEmailShaped } from "./key-name";
 /** The sentinel that says "keep the template's value for this field". */
 export const GOVERNANCE_INHERIT = "inherit";
 
+/**
+ * Providers a managed key must never reach, by name.
+ *
+ * Step 5 of `docs/foundry-backup-provider.md`. A provider is in `config.json`
+ * so the gateway can serve it; this list is the other half, and it is what
+ * keeps a managed key from asking for it. Both the template and the overrides
+ * document feed `provider_configs` — the mint composes one and the reconciler
+ * sends the other in full on every tick — so both are checked against this
+ * list rather than against each other:
+ *
+ * - `checkProviderConfig` refuses an entry naming one of these, which closes
+ *   the overrides path (`provider_configs` in an override replaces the
+ *   template's list wholesale).
+ * - `vk-mint-template.test.ts` asserts no provider the template names is in
+ *   this list. That is a different assertion from "the template's providers
+ *   are `config.json`'s": once `azure` is configured, a template that added it
+ *   would pass both inclusion checks and give every managed key Azure.
+ *
+ * It is **not a general escape hatch**. One entry, with the document that
+ * decided it, is the whole list; a second name is a diff a reviewer sees beside
+ * the template, which is where the decision belongs. And it is not the
+ * enforcement either: Bifrost refuses a request that names a provider outside
+ * the key's own `provider_configs` (plan §2), so this list keeps the managed
+ * keys' lists honest and the permit gate is what makes Azure unreachable.
+ */
+export const UNMANAGED_PROVIDERS = ["azure"] as const;
+
+/** Whether a provider name is one a managed key must not be given. */
+export const isUnmanagedProvider = (provider: string): boolean =>
+  (UNMANAGED_PROVIDERS as readonly string[]).includes(provider);
+
 export type GovernanceInherit = typeof GOVERNANCE_INHERIT;
 
 /** One budget, as the create/update routes take it (`CreateBudgetRequest`). */
@@ -429,6 +460,18 @@ const checkProviderConfig = (
     problems.push({
       path: `${path}.provider`,
       message: "must name the provider, e.g. \"bedrock\"",
+    });
+  } else if (isUnmanagedProvider(value.provider)) {
+    // Step 5 of `docs/foundry-backup-provider.md`: the provider is configured on
+    // the gateway so it can be served, and deliberately not reachable by a
+    // managed key. `provider_configs` in an override replaces the template's
+    // list wholesale and the janitor re-sends it in full on every tick, so an
+    // entry here would not merely survive — it would be *maintained*. The only
+    // way to grant it later is the deliberate change the plan names (an Azure
+    // entry in the template, or a hand-minted key outside the janitor).
+    problems.push({
+      path: `${path}.provider`,
+      message: `${value.provider} is unmanaged by decision — a managed key must not reach this provider (docs/foundry-backup-provider.md)`,
     });
   }
 

@@ -139,14 +139,27 @@ export const parameterValue = (text: string): string => stripMetadata(text);
 export const createBifrostGovernanceParameters = (args: {
   provider: aws.Provider;
   tags: Record<string, string>;
+  /**
+   * The documents to publish, defaulting to the committed files.
+   *
+   * A parameter rather than a hard-coded read, because the validation this
+   * function runs is the only thing that stops a bad overrides document
+   * reaching the parameter — and it runs *before* any resource is created, so
+   * a test can call this with a deliberately bad document and a fake provider
+   * and see the refusal without a Pulumi runtime. That is the call-site test
+   * step 5 of `docs/foundry-backup-provider.md` adds; without the seam the
+   * test could only rewrite the committed file, which a credential-free
+   * `npm test` must not do.
+   */
+  documents?: { template?: string; overrides?: string };
 }): {
   template: aws.ssm.Parameter;
   overrides: aws.ssm.Parameter;
 } => {
   const { provider, tags } = args;
 
-  const templateText = readVkMintTemplate();
-  const overridesText = readGovernanceOverrides();
+  const templateText = args.documents?.template ?? readVkMintTemplate();
+  const overridesText = args.documents?.overrides ?? readGovernanceOverrides();
 
   // Apply-time validation, over the committed text. A problem throws here, so
   // the apply fails with the paths in the document that caused it, rather than

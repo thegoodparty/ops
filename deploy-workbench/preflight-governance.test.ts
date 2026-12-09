@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import { MANAGEMENT_ACCOUNT_ID } from "../utils/accounts";
@@ -347,5 +349,88 @@ describe("the deploy job can actually run it", () => {
       "utf8",
     );
     assert.match(deployWorkflow, /- run: npm test/);
+  });
+});
+
+describe("the script itself, which is the call site deploy.sh runs", () => {
+  /**
+   * Step 5 of `docs/foundry-backup-provider.md` (§7.1). Every earlier test drove
+   * `checkGovernanceOverrides` directly, so the script's own call to it could be
+   * deleted and the suite would stay green — and `deploy.sh` would publish a
+   * document the janitor `400`s against on every tick. This spawns the script
+   * the way `deploy.sh` does, against a temporary document that must be
+   * refused.
+   *
+   * `--overrides` is the seam that makes this possible: `overridesPath()` is
+   * hard-wired to the committed file, and a test that rewrote that file is a
+   * test a credential-free `npm test` must not contain. A deploy passes no
+   * flag, so the deployed behaviour still reads the committed document.
+   */
+
+  const runScript = (
+    args: string[],
+  ): { status: number | null; output: string } => {
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx", path.resolve(__dirname, "scripts/preflight-governance.ts"), ...args],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: os.homedir(),
+          // No reader role, so the run takes the shape-only branch rather than
+          // trying to assume a role this test cannot hold.
+          READER_ROLE_ARN: "",
+        },
+      },
+    );
+    return {
+      status: result.status,
+      output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+    };
+  };
+
+  /** `tsx` has to be resolvable from the child, or the import fails before the script runs. */
+  const missingSpawnTools = (): string | false =>
+    fs.existsSync(path.resolve(__dirname, "../node_modules/tsx"))
+      ? false
+      : "needs the repository's tsx install to spawn the script";
+
+  const withDocument = (contents: string): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "preflight-governance-"));
+    const file = path.join(dir, "overrides.json");
+    fs.writeFileSync(file, contents);
+    return file;
+  };
+
+  it("exits non-zero on a document naming an unmanaged provider", { skip: missingSpawnTools() }, () => {
+    // The end-to-end half of the guard: the document `deploy.sh` would publish
+    // is refused by the script, before the apply writes the parameter.
+    const file = withDocument(
+      JSON.stringify({
+        "someone@goodparty.org": {
+          provider_configs: [{ provider: "azure", key_ids: ["*"] }],
+        },
+      }),
+    );
+    try {
+      const { status, output } = runScript(["--overrides", file]);
+      assert.notEqual(status, 0, output);
+      assert.match(output, /azure/, output);
+      assert.match(output, /unmanaged by decision/, output);
+      assert.match(output, /provider_configs\[0\]\.provider/, output);
+      // The file named is the one it read, not the committed one: a failure
+      // that names the wrong document sends the reader to the wrong file.
+      assert.ok(output.includes(file), output);
+    } finally {
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  it("exits zero on the committed document, which is the deploy's own path", { skip: missingSpawnTools() }, () => {
+    const { status, output } = runScript([]);
+    assert.equal(status, 0, output);
+    assert.match(output, /governance-overrides\.json is valid/, output);
+    assert.match(output, /shape only/, output);
   });
 });

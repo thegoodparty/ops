@@ -14,6 +14,7 @@ import {
   GOVERNANCE_OVERRIDES_PATH,
   RECONCILER_PARAMETER_NAMES,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
+  createBifrostGovernanceParameters,
   parameterValue,
   readGovernanceOverrides,
   readVkMintTemplate,
@@ -25,6 +26,7 @@ import {
   validateGovernanceOverrides,
   checkGovernanceOverrides,
   formatGovernanceProblems,
+  UNMANAGED_PROVIDERS,
   type GovernanceBudget,
   type GovernanceOverrides,
   type GovernanceProviderConfig,
@@ -539,6 +541,69 @@ describe("the validation refuses what the gateway would refuse later (decision 1
     assert.match(found[0].message, /inherit/);
   });
 
+  it("refuses an override that names an unmanaged provider, and still accepts a legitimate one", () => {
+    // Step 5 of `docs/foundry-backup-provider.md`. `provider_configs` in an
+    // override replaces the template's list wholesale and the janitor re-sends
+    // the composition in full on every tick, so an `azure` entry here would
+    // not merely survive — it would be actively maintained, on every key, for
+    // as long as the override exists. The refusal is the only thing between a
+    // one-line document edit and the plan's central constraint.
+    assert.ok(
+      (UNMANAGED_PROVIDERS as readonly string[]).includes("azure"),
+      "azure is not in UNMANAGED_PROVIDERS, so nothing refuses it",
+    );
+
+    const refused = problemsFor({
+      provider_configs: [
+        {
+          provider: "azure",
+          allowed_models: ["gpt-6.2-sol"],
+          key_ids: ["*"],
+        },
+      ],
+    });
+    assert.equal(refused.length, 1, JSON.stringify(refused));
+    assert.equal(refused[0].path, "someone@goodparty.org.provider_configs[0].provider");
+    assert.match(refused[0].message, /unmanaged by decision/);
+    assert.match(refused[0].message, /foundry-backup-provider\.md/);
+
+    // The composition never runs on a refused document, but the refusal must
+    // be enough on its own: `composeGovernanceDesiredState` itself is not the
+    // guard, and a caller that skipped validation would compose Azure in. That
+    // is why the refusal is here, in the validator both callers run before the
+    // write, and not in the merge.
+    const composed = composeGovernanceDesiredState(TEMPLATE, {
+      provider_configs: [{ provider: "azure", key_ids: ["*"] }],
+    });
+    assert.deepEqual(
+      composed.provider_configs?.map((entry) => entry.provider),
+      ["azure"],
+      "this test is only meaningful while the merge is not the guard",
+    );
+
+    // A guard that refuses everything is not a guard: the legitimate shapes the
+    // document's comment shows still pass, and both managed providers still
+    // pass by name.
+    assert.deepEqual(
+      problemsFor({
+        provider_configs: [
+          {
+            provider: "bedrock",
+            allowed_models: ["global.anthropic.claude-sonnet-5-5"],
+            key_ids: ["*"],
+            budgets: [{ max_limit: 2000, reset_duration: "1M" }],
+          },
+          { provider: "fireworks", key_ids: ["*"] },
+        ],
+        calendar_aligned: true,
+      }),
+      [],
+    );
+    // And the sentinel is still honoured for the field it exists for, which is
+    // not a provider name and must not be refused by this check.
+    assert.deepEqual(problemsFor({ provider_configs: "inherit" }), []);
+  });
+
   it("refuses an email that is not an email, and one that is not lowercase", () => {
     const notAnEmail = validateGovernanceOverrides({ "jeff": {} });
     assert.equal(notAnEmail.length, 1);
@@ -767,6 +832,90 @@ describe("the committed documents and their parameters", () => {
         text.toLowerCase().includes(phrase.toLowerCase()),
         `the document's own explanation no longer mentions "${phrase}"`,
       );
+    }
+  });
+});
+
+describe("the call sites that make the validation run", () => {
+  /**
+   * Step 5 of `docs/foundry-backup-provider.md` (§7.1). The guard is only as
+   * good as its call sites: every existing test called
+   * `checkGovernanceOverrides` directly, so the three call sites below could be
+   * deleted and the suite would stay green. Each test here drives the call site
+   * rather than the function it calls.
+   */
+
+  it("throws from createBifrostGovernanceParameters on a bad overrides document", () => {
+    // The Pulumi program's call site. `createBifrostGovernanceParameters` runs
+    // the validation as the program is evaluated, so a bad document fails a
+    // preview instead of publishing a parameter the janitor would `400`
+    // against on every tick. Driven with a fake provider and a deliberately bad
+    // document: the validation runs before any resource is constructed, so
+    // nothing here reaches AWS or a Pulumi runtime.
+    const bad = JSON.stringify({
+      "someone@goodparty.org": {
+        provider_configs: [{ provider: "azure", key_ids: ["*"] }],
+      },
+    });
+
+    assert.throws(
+      () =>
+        createBifrostGovernanceParameters({
+          provider: {} as never,
+          tags: {},
+          documents: { overrides: bad },
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes("governance-overrides.json") &&
+        error.message.includes("azure") &&
+        /unmanaged by decision/.test(error.message),
+      "a bad overrides document must throw before any parameter is created",
+    );
+
+    // And the refusal is the *validation's*, not an incidental failure: with a
+    // good document the same call gets past it and fails later, at the
+    // resource, which is how a Pulumi program without a runtime behaves.
+    assert.throws(
+      () =>
+        createBifrostGovernanceParameters({
+          provider: {} as never,
+          tags: {},
+          documents: { overrides: "{}" },
+        }),
+      (error: unknown) =>
+        !(error instanceof Error) || !/unmanaged by decision/.test(error.message),
+      "an empty overrides document must not be refused by the validation",
+    );
+  });
+
+  it("is still called from index.ts, which is the call the test above cannot see", () => {
+    // Deleting the call from `index.ts` would leave the test above green and
+    // publish nothing. A source-level assertion is what this repository already
+    // uses for that class of wiring (`bifrost-vk-mint.test.ts`,
+    // `bifrost-vk-janitor.test.ts`, `alarms.test.ts` all read `index.ts`).
+    const indexSource = fs.readFileSync(path.resolve(__dirname, "index.ts"), "utf8");
+    assert.match(
+      indexSource,
+      /import \{ createBifrostGovernanceParameters \} from "\.\/governance-parameters";/,
+      "index.ts no longer imports createBifrostGovernanceParameters",
+    );
+    const call = /const governance = createBifrostGovernanceParameters\(\{([\s\S]*?)\n\}\);/.exec(
+      indexSource,
+    );
+    assert.ok(call, "index.ts no longer calls createBifrostGovernanceParameters");
+    // The provider is the workbench one, and both parameters it returns are
+    // used by the mint's grant — a call whose result is discarded would create
+    // the parameters and wire nothing to them.
+    assert.match(call[1], /provider,/);
+    assert.match(call[1], /tags:/);
+    for (const use of [
+      "governance.template.name",
+      "governance.overrides.name",
+      "templateParameter: governance.template",
+      "overridesParameter: governance.overrides",
+    ]) {
+      assert.ok(indexSource.includes(use), `index.ts no longer uses ${use}`);
     }
   });
 });

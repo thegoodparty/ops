@@ -165,8 +165,11 @@ export const SHAPE_ONLY_NOTE =
   "shape only; membership in Engineers was not checked, because no member set was given. Pass --members a@x,b@x, or set GOVERNANCE_OVERRIDES_MEMBERS in deploy.sh's environment, to check it. The reader-role check needs bifrost-vk-reader, which only the two Lambdas and a breakglass session can assume, so the deploy job cannot run it";
 
 /** The line a failed run prints, with the file named. */
-export const formatCheckFailure = (problems: readonly GovernanceProblem[]): string =>
-  `${GOVERNANCE_OVERRIDES_FILE} has ${problems.length} problem${
+export const formatCheckFailure = (
+  problems: readonly GovernanceProblem[],
+  document: string = GOVERNANCE_OVERRIDES_FILE,
+): string =>
+  `${document} has ${problems.length} problem${
     problems.length === 1 ? "" : "s"
   }:\n${formatGovernanceProblems(problems)}`;
 
@@ -317,6 +320,23 @@ const main = async (): Promise<void> => {
       arg === "--members" && args[index + 1] ? [args[index + 1]] : [],
     )[0];
 
+  // The document under test, defaulting to the committed one.
+  //
+  // Step 5 of `docs/foundry-backup-provider.md` adds this so the call-site test
+  // can hand the script a deliberately bad document: `overridesPath()` is
+  // hard-wired to the committed file, and a test that rewrote that file is a
+  // test a credential-free `npm test` must not contain. A deploy never passes
+  // the flag, so the deployed behaviour is the committed file.
+  const overridesArgument = process.argv
+    .slice(2)
+    .flatMap((arg, index, args) =>
+      arg === "--overrides" && args[index + 1] ? [args[index + 1]] : [],
+    )[0];
+  const documentPath = overridesArgument ?? overridesPath();
+  // The name a failure prints, so a test run against a temporary document says
+  // which file it actually read rather than naming the committed one.
+  const document = overridesArgument ?? GOVERNANCE_OVERRIDES_FILE;
+
   const explicitMembers = memberArgument
     ? new Set(
         memberArgument
@@ -326,7 +346,7 @@ const main = async (): Promise<void> => {
       )
     : undefined;
 
-  const text = readFileSync(overridesPath(), "utf8");
+  const text = readFileSync(documentPath, "utf8");
 
   if (explicitMembers) {
     const problems = checkGovernanceOverrides(text, {
@@ -334,8 +354,8 @@ const main = async (): Promise<void> => {
     });
     console.log(
       problems.length === 0
-        ? `${GOVERNANCE_OVERRIDES_FILE} is valid, against the ${explicitMembers.size} member(s) named on the command line`
-        : formatCheckFailure(problems),
+        ? `${document} is valid, against the ${explicitMembers.size} member(s) named on the command line`
+        : formatCheckFailure(problems, document),
     );
     if (problems.length > 0) process.exitCode = 1;
     return;
@@ -348,8 +368,8 @@ const main = async (): Promise<void> => {
     const problems = checkGovernanceOverrides(text);
     console.log(
       problems.length === 0
-        ? `${GOVERNANCE_OVERRIDES_FILE} is valid (${SHAPE_ONLY_NOTE})`
-        : formatCheckFailure(problems),
+        ? `${document} is valid (${SHAPE_ONLY_NOTE})`
+        : formatCheckFailure(problems, document),
     );
     if (problems.length > 0) process.exitCode = 1;
     return;
@@ -361,8 +381,8 @@ const main = async (): Promise<void> => {
   });
   console.log(
     found.length === 0
-      ? `${GOVERNANCE_OVERRIDES_FILE} is valid (membership checked against the Engineers group)`
-      : formatCheckFailure(found),
+      ? `${document} is valid (membership checked against the Engineers group)`
+      : formatCheckFailure(found, document),
   );
   if (found.length > 0) process.exitCode = 1;
 };

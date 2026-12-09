@@ -33,15 +33,56 @@ test("the shipped CODEOWNERS still has a `*` default with owners", () => {
 });
 
 test("each de-owned tree resolves to unowned", () => {
+  // `deploy-workbench/index.ts` and `deploy-workbench/bifrost/vk-reader.ts`
+  // used to be here. Step 5 of `docs/foundry-backup-provider.md` re-owned
+  // `deploy-workbench/index.ts` and the managed-key guard's call chain (the
+  // `bifrost/` directory, both callers, both Lambda modules, the two wiring
+  // tests), so both moved to the `owned` block below. What stays unowned is the
+  // rest of the tree, which is what these two paths now pin.
   for (const path of [
-    "deploy-workbench/index.ts",
-    "deploy-workbench/bifrost/vk-reader.ts",
+    "deploy-workbench/Pulumi.yaml",
+    "deploy-workbench/discovery.ts",
     "deploy-org/index.ts",
     "deploy-org/policies.ts",
     "deploy-infrastructure/index.ts",
     "deploy-infrastructure/sheriff-lambda.ts",
   ]) {
     assert.equal(ownership(path), "unowned", path);
+  }
+});
+
+test("the managed-key guard's call chain is re-owned, so the bot cannot approve it away", () => {
+  // Step 5 of `docs/foundry-backup-provider.md`, §7.1. The guard is not an
+  // enforcement layer — Bifrost refuses an Azure request itself — it is the
+  // set of files that decide which `provider_configs` a managed key is given.
+  // Two PRs, neither touching the validator, would otherwise be enough to give
+  // every key Azure with no human review: delete the call, then add `azure` to
+  // `governance-overrides.json`; or delete the template's disjointness
+  // assertion and add it there.
+  //
+  // This is the block that pins the *position* of the re-own as well as the
+  // paths: moved above the owner-less `/deploy-workbench/` line, the last-match
+  // rule silently resolves every one of these back to unowned, which is the
+  // failure the resolver test exists for.
+  for (const path of [
+    "deploy-workbench/bifrost/governance-desired-state.ts",
+    "deploy-workbench/bifrost/vk-mint-template.json",
+    "deploy-workbench/bifrost/governance-overrides.json",
+    "deploy-workbench/bifrost/vk-mint-core.ts",
+    "deploy-workbench/bifrost/vk-janitor-core.ts",
+    "deploy-workbench/bifrost/vk-mint-handler.ts",
+    "deploy-workbench/bifrost/vk-janitor-handler.ts",
+    "deploy-workbench/governance-parameters.ts",
+    "deploy-workbench/governance-parameters.test.ts",
+    "deploy-workbench/scripts/preflight-governance.ts",
+    "deploy-workbench/preflight-governance.test.ts",
+    "deploy-workbench/bifrost-vk-mint.ts",
+    "deploy-workbench/bifrost-vk-janitor.ts",
+    "deploy-workbench/index.ts",
+    "deploy-workbench/bifrost-vk-mint.test.ts",
+    "deploy-workbench/bifrost-vk-janitor.test.ts",
+  ]) {
+    assert.equal(ownership(path), "owned", path);
   }
 });
 

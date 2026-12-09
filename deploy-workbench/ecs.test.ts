@@ -589,6 +589,13 @@ describe("bifrost ecs", () => {
       "BIFROST_ADMIN_PASSWORD",
       "BIFROST_SETUP_TOKEN",
       "FIREWORKS_API_KEY",
+      // Step 5 of `docs/foundry-backup-provider.md`: the Azure provider's Entra
+      // service principal, resolved from the same secret so `config.json`'s
+      // `env.AZURE_*` references resolve inside the task. The values are a
+      // sentinel until step 6; the key list is the same either way.
+      "AZURE_TENANT_ID",
+      "AZURE_CLIENT_ID",
+      "AZURE_CLIENT_SECRET",
     ]);
     assert.deepEqual([...OAUTH2_PROXY_SECRET_KEYS], [
       "OAUTH2_PROXY_CLIENT_ID",
@@ -1602,6 +1609,96 @@ describe("bifrost ecs", () => {
     }
   });
 
+  it("classifies azure_key_config boot-only, and the digest sees it", () => {
+    // Step 5 of `docs/foundry-backup-provider.md`. Every leaf of
+    // `providers.azure.keys[].azure_key_config.*` was claimed by *neither* list
+    // before this change, and unclaimed is treated as live by the digest. The
+    // reconciler cannot create providers (`config-convergence-core.ts`), so the
+    // wrong classification is a config change that updates the SSM parameter,
+    // never rolls the task, and leaves every check green — the exact silent
+    // failure the plan's classification paragraph names.
+    //
+    // Asserted against the digest's own input, not against the rule list, and
+    // through the same path builder `bifrostConfigClaimedLeaves` uses. A
+    // pattern that matched nothing would leave the leaves unclaimed and fail
+    // the drift test above, but a rule that matched the *wrong* leaves would
+    // pass that one; this is the empirical half.
+    for (const rule of BIFROST_BOOT_ONLY_PATHS) {
+      if (rule.path.includes("azure")) {
+        assert.deepEqual(
+          { path: rule.path, subtree: rule.subtree },
+          { path: "providers.*.keys[].azure_key_config", subtree: true },
+          "the azure rule must be the whole azure_key_config subtree",
+        );
+      }
+    }
+    assert.ok(
+      (BIFROST_BOOT_ONLY_PATHS as readonly { path: string }[]).some(
+        (rule) => rule.path === "providers.*.keys[].azure_key_config",
+      ),
+      "azure_key_config is not in BIFROST_BOOT_ONLY_PATHS, so an endpoint or credential-reference edit would never roll the task",
+    );
+    assert.ok(
+      !(BIFROST_LIVE_PATHS as readonly { path: string }[]).some((rule) =>
+        rule.path.includes("azure"),
+      ),
+      "azure_key_config is live, so the digest would not cover it and the reconciler cannot create the provider",
+    );
+
+    // The four leaves, by the path the digest actually emits.
+    const digestLines = bifrostConfigDigestInput().split("\n");
+    for (const leaf of [
+      "providers.azure.keys[0].azure_key_config.endpoint=",
+      'providers.azure.keys[0].azure_key_config.client_id="env.AZURE_CLIENT_ID"',
+      'providers.azure.keys[0].azure_key_config.client_secret="env.AZURE_CLIENT_SECRET"',
+      'providers.azure.keys[0].azure_key_config.tenant_id="env.AZURE_TENANT_ID"',
+    ]) {
+      assert.ok(
+        digestLines.some((line) => line.startsWith(leaf)),
+        `the boot-only digest is missing ${leaf}\n${bifrostConfigDigestInput()}`,
+      );
+      assert.ok(
+        bifrostConfigLeafPaths().some((at) => leaf.startsWith(`${at}=`)),
+        `${leaf} is not a leaf of the file, so this assertion would be vacuous`,
+      );
+    }
+    // Every leaf of the block, and no rule left claiming none of them.
+    const azureLeaves = bifrostConfigLeafPaths().filter((at) =>
+      at.startsWith("providers.azure.keys[0].azure_key_config."),
+    );
+    assert.equal(azureLeaves.length, 4, azureLeaves.join("\n"));
+    for (const at of azureLeaves) {
+      assert.ok(
+        digestLines.some((line) => line.startsWith(`${at}=`)),
+        `${at} is unclassified or live, and it is read when the provider is constructed`,
+      );
+    }
+
+    // And the value that proves it: an endpoint edit moves the digest, so the
+    // task rolls. This is the assertion that fails if the rule matched nothing.
+    const before = bifrostConfigVersion();
+    assert.notEqual(
+      bifrostConfigVersion(
+        editedBifrostConfig((doc) => {
+          doc.providers.azure.keys[0].azure_key_config.endpoint =
+            "https://some-other-resource.services.ai.azure.com";
+        }),
+      ),
+      before,
+      "an azure_key_config.endpoint edit registers no new task definition, so it would never reach the running gateway",
+    );
+    assert.notEqual(
+      bifrostConfigVersion(
+        editedBifrostConfig((doc) => {
+          doc.providers.azure.keys[0].azure_key_config.client_id =
+            "env.AZURE_CLIENT_ID_ROTATED";
+        }),
+      ),
+      before,
+      "an azure_key_config.client_id edit registers no new task definition",
+    );
+  });
+
   it("registers no new digest for a provider metadata, alias or model-catalog edit", () => {
     // The first visible evidence the split is real (success criterion 1): these
     // are exactly the edits that used to roll the task, and that
@@ -1874,9 +1971,14 @@ describe("bifrost ecs", () => {
     // again after the `framework.pricing` block that shortens the pricing sync
     // interval, then on 2026-12-07 after both providers took a `network_config`:
     // 4,121 bytes, 4,071 of headroom under the new ceiling, where the standard
-    // tier gave 407 before the Ergo swap. The number is asserted rather than
-    // left to a comment, because the failure mode of getting it wrong is a
-    // rejected `PutParameter` in an apply that has already merged.
+    // tier gave 407 before the Ergo swap. Step 5 of the same plan added the
+    // Azure provider block on 2026-12-10: 4,598 bytes, 3,594 of headroom. The
+    // number is asserted rather than left to a comment, because the failure
+    // mode of getting it wrong is a rejected `PutParameter` in an apply that
+    // has already merged. The step-5 block is the cheapest form it can take —
+    // one deployment name and env references for the three credentials, with
+    // the endpoint as the only literal — so this is the budget the plan's 8 KiB
+    // was chosen for and not a temporary shape.
     assert.equal(BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES, 4096);
     assert.equal(BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES, 8192);
     const bytes = Buffer.byteLength(BIFROST_CONFIG_SOURCE, "utf8");
@@ -1894,8 +1996,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      4071,
-      "the 4,071-byte headroom in the ecs.ts comment block must be the measured one",
+      3594,
+      "the 3,594-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 
