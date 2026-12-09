@@ -149,9 +149,19 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
           # Whether the model deployments are created. Not a variable on purpose:
-          # the subscription is on Foundry's Free Tier, where 0 TPM means the
-          # deployment cannot be created at all (§3.2b), and this workflow applies
-          # automatically. Turning it on is a deliberate commit once the tier
-          # moves, not a repository setting somebody can flip.
-          AZURE_CREATE_DEPLOYMENTS: "0"
+          # a repository setting is invisible in review and can be changed in
+          # the UI without a diff, so the value is a committed one.
+          #
+          # "1" since 2026-12-09. The subscription's Foundry quota tier moved to
+          # Tier 1 on 2026-12-07 (§3.2b of docs/foundry-backup-provider.md),
+          # which allocates 250,000 TPM to `gpt-6.2-sol` on `GlobalStandard`, so
+          # the deployment this stack has always described can be created. This
+          # workflow applies on push to `main`, so the merge that set this is
+          # the apply that creates it.
+          #
+          # "0" held for one merge, and the reason was real: the tier then
+          # refused a deployment outright (§3.2b), and this workflow applies
+          # automatically, so `main` would have gone red on every merge for a
+          # reason no code change fixes. That constraint expired with the tier.
+          AZURE_CREATE_DEPLOYMENTS: "1"
         run: ./deploy.sh

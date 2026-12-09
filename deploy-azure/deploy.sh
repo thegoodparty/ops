@@ -70,9 +70,10 @@ export PULUMI_CONFIG_PASSPHRASE
 
   # Whether the model deployments are created. Defaults to false in the program
   # and is set explicitly here so the stack's config never depends on a default
-  # having been left alone. `AZURE_CREATE_DEPLOYMENTS=1` once the subscription
-  # holds Foundry quota (§3.2b); until then the account is created and the
-  # deployment is not, which keeps main green.
+  # having been left alone. The workflow passes `AZURE_CREATE_DEPLOYMENTS=1`
+  # since the subscription moved to Foundry's Tier 1 (§3.2b), and the flag is
+  # still honoured rather than hard-coded true: a local run or a preview that
+  # does not set it creates the account and no deployment.
   if [ "$AZURE_CREATE_DEPLOYMENTS" = "1" ]; then
     pulumi config set azure-native:createDeployments true
   else
