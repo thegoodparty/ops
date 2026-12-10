@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  COGNITIVE_SERVICES_OPENAI_USER_ROLE_GUID,
-  cognitiveServicesOpenAiUserRoleId,
+  FOUNDRY_USER_ROLE_GUID,
+  foundryUserRoleId,
   RUNTIME_APP_NAME_CONFIG_KEY,
   RUNTIME_APP_NAME_DEFAULT,
 } from "./runtime";
@@ -72,7 +72,7 @@ describe("the runtime identity is declared, not portal-made", () => {
 
   // §7.1 item 14's scope: the account, not the resource group. The difference
   // matters because the grant is what a dormant fallback holds for years.
-  it("grants Cognitive Services OpenAI User on the account", () => {
+  it("grants Foundry User on the account", () => {
     assert.match(RUNTIME_CODE, /new azure\.authorization\.RoleAssignment\(/);
     assert.match(RUNTIME_CODE, /scope:\s*accountId/);
     assert.match(INDEX_CODE, /accountId:\s*foundry\.account\.id/);
@@ -90,12 +90,22 @@ describe("the runtime identity is declared, not portal-made", () => {
   // The guid is Microsoft's, not a guess: verified against the built-in-roles
   // page for AI + machine learning (read 2026-12-10). Pinned as a literal
   // because a typo here is a grant that never applies.
-  it("names the role by definition id, verified against Microsoft's page", () => {
+  //
+  // Foundry User rather than Cognitive Services OpenAI User, and the reason is
+  // pinned in the code rather than only here: the account is `AIServices`, so
+  // the OpenAI-only role would leave every non-OpenAI deployment §5.2 maps onto
+  // it unreachable. The old guid must not come back as a quiet "narrowing".
+  it("names Foundry User by definition id, verified against Microsoft's page", () => {
     assert.equal(
-      COGNITIVE_SERVICES_OPENAI_USER_ROLE_GUID,
-      "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+      FOUNDRY_USER_ROLE_GUID,
+      "53ca6127-db72-4b80-b1b0-d745d6d5456d",
     );
     assert.equal(/roleDefinitionName/.test(RUNTIME_CODE), false);
+    assert.equal(
+      /5e0bd9bd-7b93-4f28-af87-19fc36ad61bd/.test(RUNTIME_CODE),
+      false,
+      "the OpenAI-only role reaches the OpenAI surface only; the account is AIServices",
+    );
   });
 
   // Same correction `foundry.ts` carries: a built-in assignment is stored
@@ -105,14 +115,14 @@ describe("the runtime identity is declared, not portal-made", () => {
   it("builds the role definition id in subscription scope", async () => {
     assert.match(
       RUNTIME_CODE,
-      /cognitiveServicesOpenAiUserRoleId = \(\s*subscriptionId: pulumi\.Input<string>,?\s*\) =>\s*pulumi\.interpolate`\/subscriptions\/\$\{subscriptionId\}\/providers\/Microsoft\.Authorization\/roleDefinitions\/\$\{COGNITIVE_SERVICES_OPENAI_USER_ROLE_GUID\}`/,
+      /foundryUserRoleId = \(subscriptionId: pulumi\.Input<string>\) =>\s*pulumi\.interpolate`\/subscriptions\/\$\{subscriptionId\}\/providers\/Microsoft\.Authorization\/roleDefinitions\/\$\{FOUNDRY_USER_ROLE_GUID\}`/,
     );
     const resolved = await new Promise<string>((resolve) => {
-      cognitiveServicesOpenAiUserRoleId("5a6b3a19-c607-4789-86ea-3c07d751956d").apply(resolve);
+      foundryUserRoleId("5a6b3a19-c607-4789-86ea-3c07d751956d").apply(resolve);
     });
     assert.equal(
       resolved,
-      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/providers/Microsoft.Authorization/roleDefinitions/5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+      "/subscriptions/5a6b3a19-c607-4789-86ea-3c07d751956d/providers/Microsoft.Authorization/roleDefinitions/53ca6127-db72-4b80-b1b0-d745d6d5456d",
     );
   });
 

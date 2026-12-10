@@ -223,9 +223,10 @@ export const foundryRuntimeServicePrincipalObjectId =
  * Exported for the same reason the account identity's assignment name is: so a
  * reader can see in `pulumi stack output` that the runtime role is a managed
  * resource rather than something a runbook did. The scope and role definition
- * are not outputs; they are named by the resource's own id.
+ * are not outputs; they are named by the resource's own id — which is how a
+ * reader confirms the grant is `Foundry User` after an apply.
  */
-export const foundryRuntimeRoleAssignmentName = runtime.openAiUser.name;
+export const foundryRuntimeRoleAssignmentName = runtime.roleAssignment.name;
 
 /**
  * The deployments that exist, by name.

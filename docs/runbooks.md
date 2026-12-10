@@ -445,7 +445,7 @@ not part of this.
 
 **The app registration is the stack's, and the secret is not.** Since step 4c of
 the plan the app registration, its service principal and its
-`Cognitive Services OpenAI User` grant are `deploy-azure/runtime.ts`'s
+`Foundry User` grant are `deploy-azure/runtime.ts`'s
 (§7.1 item 14), so two of the three values come from the stack rather than from a
 portal blade:
 

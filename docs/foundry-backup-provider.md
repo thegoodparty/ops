@@ -33,7 +33,21 @@
 > `azure-native` is the ARM API) and a Graph application permission on the
 > deploy SP, which is a **new human bootstrap that blocks the merge**. The
 > client secret stays a hand-minted value outside state, and §7.2, §7.3 and
-> step 6 say what that means for rotation. Repository facts were
+> step 6 say what that means for rotation. **Revised again the same day, before
+> the step applied:** the runtime grant is `Foundry User`, not
+> `Cognitive Services OpenAI User`. §5.0 makes the account a
+> `kind: "AIServices"` Foundry resource so that §5.2's Grok and DeepSeek rows
+> can be deployed onto it, and the OpenAI-only role's data actions are all
+> `Microsoft.CognitiveServices/accounts/OpenAI/...` — Microsoft's own Foundry
+> Entra ID page says it "grants only access to OpenAI models". A grant chosen
+> for the wider account would have made every non-OpenAI deployment unreachable
+> the day it existed, and choosing the right one now costs nothing while a
+> later correction costs a delete-and-recreate. The deploy SP's condition still
+> admits **two** role definitions (Foundry Owner plus `Foundry User`), so the
+> bootstrap costs one GUID substitution and no extra step — §7.1's widening had
+> not been run when the role changed. The two real differences between the
+> roles are recorded in §5.0, §7.1 item 14 and `runtime.ts` rather than glossed.
+> Repository facts were
 > read at `main` (`67a85d4`) and upstream facts at the pinned tag,
 > `maximhq/bifrost@transports/v2.4.0`
 > ([`deploy-workbench/bifrost/gateway.Dockerfile:39`](../deploy-workbench/bifrost/gateway.Dockerfile)).
@@ -888,16 +902,50 @@ and this section, §7.1's table and step 4b all say so. An Activity Log alert on
 deferred, and it is the weaker of the two.
 
 **Step 4c widens that condition by one role definition, and the residual with
-it — added 2026-12-10.** The runtime identity's `Cognitive Services OpenAI User`
-grant is declared by the same pipeline, so the deploy SP's condition now admits
-both role definitions. The residual is therefore *two* roles at this one
-resource group, to any service principal in the tenant; it is not a new kind of
-residual, and it does not reach outside `rg-foundry`. **Do the `PrincipalId`
-re-run once, after step 4c, with both ids** —
+it — added 2026-12-10.** The runtime identity's `Foundry User` grant is declared
+by the same pipeline, so the deploy SP's condition now admits both role
+definitions. The residual is therefore *two* roles at this one resource group,
+to any service principal in the tenant; it is not a new kind of residual, and it
+does not reach outside `rg-foundry`. **Do the `PrincipalId` re-run once, after
+step 4c, with both ids** —
 `foundryIdentityPrincipalId` and `foundryRuntimeServicePrincipalObjectId`, both
 stack outputs — rather than doing it twice and re-creating the assignment a
 second time. A bootstrap that pins one id and leaves the other unpinned is
 narrower in appearance and not in effect.
+
+**And the runtime grant is `Foundry User`, which is the consequence of this
+section's `kind` decision rather than a separate one — decided 2026-12-10.**
+The account is a Foundry resource so that §5.2's Grok and DeepSeek rows are
+deployable onto it, and `Cognitive Services OpenAI User`'s data actions are all
+`Microsoft.CognitiveServices/accounts/OpenAI/...`: it reaches the **OpenAI
+surface only**, which Microsoft's Foundry Entra ID page states in as many words
+("Cognitive Services OpenAI User grants only access to OpenAI models"). A
+runtime identity holding it would make every non-OpenAI deployment unreachable,
+and the grant is the thing that would have to change later on a live path.
+`Foundry User` (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) carries
+`dataActions: ["Microsoft.CognitiveServices/*"]` with no `notDataActions`, so it
+is a strict superset on the data plane: one grant for every model family the
+account serves, present and future.
+
+Two differences are real rather than a relabelling, and they are recorded here
+because a reviewer will find them:
+
+- **it adds `Microsoft.CognitiveServices/accounts/listkeys/action`**, which the
+  OpenAI-only role does not carry. This is **latent, not live**: the account has
+  `disableLocalAuth: true` (§2), so a key does not authenticate and the action
+  buys nothing today. **If local auth is ever turned back on, this grant becomes
+  key access** — that is the pair to read together, and it is a reason the flag
+  is not a setting to flip casually;
+- **it omits the OpenAI-only role's `notDataActions`**, so it permits
+  `Microsoft.CognitiveServices/accounts/OpenAI/stored-completions/read`, which
+  that role explicitly denies. This is the one action where "superset" is a
+  genuinely new capability rather than a wider label.
+
+Neither is a control-plane escalation: `Foundry User`'s
+`Microsoft.CognitiveServices` actions are all `/read`, and it cannot assign a
+role. **Granting both roles would add nothing** — ARM unions assignments and the
+union is `Microsoft.CognitiveServices/*` either way — so there is one grant and
+it is this one.
 
 What is *not* true is that the grant lets the SP assign an arbitrary role to an
 arbitrary principal at `rg-foundry`: the role is pinned, and the recipient type
@@ -1329,7 +1377,7 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments. Cannot create a role assignment, cannot touch another resource group |
-| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Cognitive Services OpenAI User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Cognitive Services OpenAI User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). **The bootstrap is then re-run with a `PrincipalId` clause** once `foundryIdentityPrincipalId` exists — §5.0 and step 4b make that an acceptance item, not an option |
+| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Foundry User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Foundry User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). **The bootstrap is then re-run with a `PrincipalId` clause** once `foundryIdentityPrincipalId` exists — §5.0 and step 4b make that an acceptance item, not an option |
 | Deploy SP | Microsoft Graph application permission `Application.ReadWrite.OwnedBy`, **admin-consented** | tenant (Graph) | The only directory authority the pipeline holds, and the one thing an Azure RBAC role cannot give it: an app registration is a **Graph** object, so creating one needs a Graph permission, not a role assignment. `OwnedBy` is the least-privileged choice — it can create applications and fully manage the ones it owns, and cannot touch any app it does not — where `Application.ReadWrite.All` can manage every app in the tenant. `Application.ReadWrite.OwnedBy` is the *least privileged* permission for both `POST /applications` and `POST /servicePrincipals` on Microsoft's own API pages. **Admin consent is required** (the permission reference lists `AdminConsentRequired: Yes`), so this too is a one-time human act, and it blocks step 4c's merge |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
@@ -1357,7 +1405,7 @@ SUBSCRIPTION=5a6b3a19-c607-4789-86ea-3c07d751956d
 RG=rg-foundry
 DEPLOY_SP_OBJECT_ID='<the azure-deploy app registration's service principal object id>'
 FOUNDRY_OWNER_ID=c883944f-8b7b-4483-af10-35834be79c4a
-COGNITIVE_SERVICES_OPENAI_USER_ID=5e0bd9bd-7b93-4f28-af87-19fc36ad61bd
+FOUNDRY_USER_ID=53ca6127-db72-4b80-b1b0-d745d6d5456d
 
 # Role Based Access Control Administrator, constrained to the two role
 # definitions the pipeline may assign, and to service-principal recipients.
@@ -1368,8 +1416,11 @@ COGNITIVE_SERVICES_OPENAI_USER_ID=5e0bd9bd-7b93-4f28-af87-19fc36ad61bd
 #     share one expression;
 #   - RoleDefinitionId is what stops the SP granting Owner, Contributor or a
 #     policy-related role. It is a *set* and both ids are in it since step 4c:
-#     Foundry Owner for the account identity's assignment (§5.0) and Cognitive
-#     Services OpenAI User for the runtime identity's (§7.1 item 14).
+#     Foundry Owner for the account identity's assignment (§5.0) and Foundry
+#     User for the runtime identity's (§7.1 item 14). It is Foundry User rather
+#     than the OpenAI-only Cognitive Services OpenAI User because the account is
+#     `AIServices` and the narrower role reaches the OpenAI surface only —
+#     §5.0 records that, and the set is still two ids either way.
 #     `ForAnyOfAnyValues:GuidEquals` is true when the requested role matches
 #     any value in the set, so adding the second id widens the condition by
 #     exactly one role definition and nothing else;
@@ -1395,7 +1446,7 @@ COGNITIVE_SERVICES_OPENAI_USER_ID=5e0bd9bd-7b93-4f28-af87-19fc36ad61bd
 # `az role assignment update --role-assignment <json>`, which takes the whole
 # assignment body and is the route to use if the window matters. It does not
 # matter for a merge that follows the bootstrap.
-CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $COGNITIVE_SERVICES_OPENAI_USER_ID} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $COGNITIVE_SERVICES_OPENAI_USER_ID} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $FOUNDRY_USER_ID} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $FOUNDRY_USER_ID} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
 
 # The pre-step, only when an assignment from before step 4c exists. Find it by
 # name, so the delete cannot miss and cannot take the wrong one:
@@ -1411,7 +1462,7 @@ az role assignment create \
   --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG" \
   --condition "$CONDITION" \
   --condition-version "2.0" \
-  --description "azure-deploy may assign Foundry Owner and Cognitive Services OpenAI User at rg-foundry to service principals"
+  --description "azure-deploy may assign Foundry Owner and Foundry User at rg-foundry to service principals"
 ```
 
 The condition text is Microsoft's "constrain roles and principal types" template
@@ -1929,7 +1980,7 @@ order can: they are *before the merge* or the merge is a failed apply. The order
 is:
 
 1. **Widen the deploy SP's `Role Based Access Control Administrator`
-   condition** to admit `Cognitive Services OpenAI User`'s role definition
+   condition** to admit `Foundry User`'s role definition
    (§7.1's command). The existing assignment is replaced, not edited, because a
    role assignment's condition is a property of the assignment and a fresh
    `az role assignment create` mints a new name.
@@ -2019,12 +2070,17 @@ Every item names what it blocks. "Phase N" refers to §9.
 
    - `Role Based Access Control Administrator` at `rg-foundry`,
      ABAC-conditioned to **two role definitions** — Foundry Owner and
-     `Cognitive Services OpenAI User` — and to `ServicePrincipal` recipients.
+     `Foundry User` — and to `ServicePrincipal` recipients.
      It is what lets the stack write the account identity's assignment (§5.0)
      *and* the runtime identity's (§7.1 item 14, step 4c). **It is a
      replacement, not an edit:** the existing assignment's condition cannot be
      changed in place through `az role assignment create`, which mints a fresh
      assignment name — so the narrow one is deleted and the widened one created.
+     **Still two ids, and one substitution.** Which runtime role the set admits
+     changed on 2026-12-10 (`Foundry User` in place of `Cognitive Services
+     OpenAI User`, §5.0); it is the same two-element literal list either way,
+     and because this widening has not been run the substitution costs no
+     second delete-and-recreate.
    - **Microsoft Graph application permission `Application.ReadWrite.OwnedBy`,
      admin-consented**, on the deploy app registration. This is the one
      authority an Azure role cannot provide: creating an app registration is a
@@ -2100,8 +2156,11 @@ Every item names what it blocks. "Phase N" refers to §9.
     allocation for the other §5.2 classes is unconfirmed** — that is §5.4's
     catalogue sweep, which has not been run.
 14. **Runtime app registration + service principal** for Bifrost, with
-    `disableLocalAuth: true` on the account and `Cognitive Services OpenAI User`
-    on it. **Owned by the stack as of 2026-12-10**: `deploy-azure/runtime.ts`
+    `disableLocalAuth: true` on the account and **`Foundry User`** on it —
+    the role that reaches every model family the `AIServices` account serves,
+    not `Cognitive Services OpenAI User`, whose data actions are the OpenAI
+    surface only (§5.0 records the choice and its two real differences).
+    **Owned by the stack as of 2026-12-10**: `deploy-azure/runtime.ts`
     declares the app registration, its service principal and the assignment on
     the account, so this is no longer a portal act — it needs §7.1 item 8's two
     deploy-SP grants (the widened ABAC condition and the admin-consented Graph
@@ -2124,8 +2183,8 @@ an API key in `keys[].value`. The reasons to prefer the service principal are th
 ones a reviewer will accept, in order of how much they matter:
 
 1. **An API key cannot be scoped.** It grants the whole account. A service
-   principal can hold exactly `Cognitive Services OpenAI User` on one account,
-   and nothing else.
+   principal can hold exactly `Foundry User` on one account, and nothing else —
+   one role definition, one account, no control-plane writes (§5.0).
 2. **An API key cannot be rotated independently of full replacement.** Rotating
    it is `regenerateKey`, which invalidates every holder at once, with no overlap
    window. A client secret can be added as a second credential, rolled, and the
@@ -2140,7 +2199,7 @@ ones a reviewer will accept, in order of how much they matter:
 
 **Where the identity comes from now, and why the secret is not with it.** As of
 2026-12-10 the app registration, its service principal and its
-`Cognitive Services OpenAI User` grant on the account are **Pulumi resources**
+`Foundry User` grant on the account are **Pulumi resources**
 (`deploy-azure/runtime.ts`, §7.1 item 14, step 4c). The `client_id` and
 `tenant_id` are stack outputs — `foundryRuntimeClientId` and
 `foundryRuntimeTenantId` — because they identify the app and are not secrets.
@@ -2687,7 +2746,7 @@ workflows" — and the consumer lands once it is applied.
    **What is deliberately not asserted here: that a call succeeds.** After this
    step the only identity in the subscription is the deploy SP, holding a
    control-plane role that cannot make an inference call, and the runtime SP and
-   its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 4c creates
+   its `Foundry User` grant are §7.1 item 14 — step 4c creates
    the identity, and step 6 is where it gets a secret and proves the allow.
    A positive-path check would need a data-plane identity with a credential that
    does not exist yet, so the **positive half moves to step 6**, where a real
@@ -2820,10 +2879,17 @@ workflows" — and the consumer lands once it is applied.
    - `azuread.ServicePrincipal` — the enterprise application, also owned by the
      deploy SP, and the object a role assignment names. Its **`objectId`, never
      the app registration's**, is what the role goes on;
-   - `azure.authorization.RoleAssignment` — `Cognitive Services OpenAI User`
-     (`5e0bd9bd-7b93-4f28-af87-19fc36ad61bd`, verified against Microsoft's
+   - `azure.authorization.RoleAssignment` — `Foundry User`
+     (`53ca6127-db72-4b80-b1b0-d745d6d5456d`, verified against Microsoft's
      built-in-roles page for AI + machine learning on 2026-12-10) at **the
-     account's** ARM id, not the resource group's.
+     account's** ARM id, not the resource group's. The OpenAI-only
+     `Cognitive Services OpenAI User` was the module's first choice and is the
+     wrong one here: its data actions are
+     `Microsoft.CognitiveServices/accounts/OpenAI/...`, and §5.0 made the account
+     `AIServices` so that the non-OpenAI rows of §5.2 are deployable. `Foundry
+     User` is `dataActions: ["Microsoft.CognitiveServices/*"]` with no
+     `notDataActions` — one grant for every model family, and §5.0 records the
+     two differences that are real rather than a relabelling.
 
    **What it deliberately does not create, and the reason is state.** No
    `password` block, no `azuread.ApplicationPassword`, nothing secret in an
@@ -2885,7 +2951,7 @@ workflows" — and the consumer lands once it is applied.
      in Entra at the display name the stack configured, with an empty
      *Certificates & secrets* list (the stack created no credential).
    - `az role assignment list --scope <the account's ARM id> -o table` shows
-     `Cognitive Services OpenAI User` for the service principal's object id —
+     `Foundry User` for the service principal's object id —
      read back, not inferred from a green apply. A second `pulumi preview` reports
      no changes, which is the check that the role definition id is
      subscription-scoped and does not drift.
@@ -3278,8 +3344,8 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 2 | **Tenant id, deploy app's client id, subscription id**, and the federated credential on `repo:thegoodparty/ops:environment:azure-deploy` | **Blocking** | Step 3's first apply |
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
 | 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
-| 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account. **Split on 2026-12-10:** the registration, its service principal and the grant are **satisfied by step 4c** (they are stack resources now); what remains in this row is the **client secret**, which the engineer mints on that app and writes by hand (§7.2, §7.3) | **Satisfied for the identity by step 4c**; the secret is **blocking** | Step 4c for the identity, step 6 for the secret. Step 4 still cannot assert the positive path, which needs a credential rather than an identity |
-| 5a | **The deploy SP's two new grants**: the `Role Based Access Control Administrator` condition widened to admit `Cognitive Services OpenAI User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration | **Blocking, human, before step 4c merges** | Step 4c's apply. Commands in §7.1 item 8; without them the apply fails closed on `roleAssignments/write` or on `POST /applications` |
+| 5 | **The runtime app registration** with a client secret, and `Foundry User` on the account. **Split on 2026-12-10:** the registration, its service principal and the grant are **satisfied by step 4c** (they are stack resources now); what remains in this row is the **client secret**, which the engineer mints on that app and writes by hand (§7.2, §7.3) | **Satisfied for the identity by step 4c**; the secret is **blocking** | Step 4c for the identity, step 6 for the secret. Step 4 still cannot assert the positive path, which needs a credential rather than an identity |
+| 5a | **The deploy SP's two new grants**: the `Role Based Access Control Administrator` condition widened to admit `Foundry User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration | **Blocking, human, before step 4c merges** | Step 4c's apply. Commands in §7.1 item 8; without them the apply fails closed on `roleAssignments/write` or on `POST /applications` |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
 | 7 | **Quota** for those deployments on Global Standard. **Satisfied 2026-12-09 for `gpt-6.2-sol`:** Tier 1, 250,000 TPM, allocated 2026-12-07 (§3.2b). Per-model allocation for the other §5.2 classes is **unconfirmed** — §5.4's catalogue sweep has not been run | **Satisfied for step 4's deployment**; unconfirmed for the rest | Nothing for step 4's deployment or step 6's smoke call; phase 3's promotions still need their own per-model check |
 
@@ -3366,6 +3432,16 @@ reading is the proof.
   ownership is a one-off with an administrator's own credentials, and the
   permission that would let the pipeline do it (`Application.ReadWrite.All`)
   is deliberately not held (§7.1).
+- *Local auth switched back on, which turns a data-plane grant into key access*
+  (added 2026-12-10). The runtime grant is `Foundry User`, and unlike the
+  OpenAI-only role the module first named, it carries
+  `Microsoft.CognitiveServices/accounts/listkeys/action` (§5.0). With
+  `disableLocalAuth: true` on the account that action authenticates nothing, so
+  the grant is only inference. **Turn local auth back on — to debug a key path,
+  or because some tool wants a key — and the same role becomes read access to
+  the account's keys.** The flag is the control, not the role, which is why
+  `foundry.ts` sets it as a declared property rather than leaving it to a
+  default, and why this is listed as a failure mode rather than a footnote.
 
 **The secret-rotation trap** — §7.3. Decision: `--force-new-deployment` in the
 runbook. Unchanged by step 4c, except that `ignoreChanges` is now what keeps an
@@ -3515,7 +3591,10 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
    admits two role definitions rather than one**, because step 4c's runtime
    assignment is the pipeline's too — so the residual is now "either of two roles,
    to any service principal in the tenant" rather than "one role, to any service
-   principal". The `PrincipalId` follow-up is the same fix and now has two ids to
+   principal". The two are Foundry Owner and `Foundry User` — the runtime grant
+   §5.0 argues for — and the set's size is unchanged by that choice, which is why
+   swapping the second GUID is a substitution rather than a new bootstrap. The
+   `PrincipalId` follow-up is the same fix and now has two ids to
    pin, which is why it is better done once after step 4c than twice. The *Policy
    assignment* half is
    **still open and still manual**, for two reasons that did not apply to the

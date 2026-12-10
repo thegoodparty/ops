@@ -57,24 +57,56 @@ import * as azuread from "@pulumi/azuread";
  */
 
 /**
- * **Cognitive Services OpenAI User**, by role definition id rather than name.
+ * **Foundry User**, by role definition id rather than name.
  *
- * Verified against Microsoft's built-in-roles page, "AI and machine learning"
- * ([built-in roles, AI + machine learning](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/ai-machine-learning),
- * read 2026-12-10), which lists
- * `/providers/Microsoft.Authorization/roleDefinitions/5e0bd9bd-7b93-4f28-af87-19fc36ad61bd`
- * with `Microsoft.CognitiveServices/accounts/OpenAI/*` data actions and a
- * control-plane set that only reads. It is the narrowest built-in that can make
- * an inference call against one account, and it cannot create or delete
- * anything — which is why the runtime identity holds it and not a contributor
- * role.
+ * This was `Cognitive Services OpenAI User` when the module was first written,
+ * and that role is the narrowest built-in that can make an inference call
+ * against one account. It is the wrong grant for this account, and the reason
+ * is structural rather than a matter of degree: every one of its data actions
+ * is `Microsoft.CognitiveServices/accounts/OpenAI/...`, so it reaches the
+ * **OpenAI surface only**. Microsoft's own Foundry Entra ID page says it in as
+ * many words — "Cognitive Services OpenAI User grants only access to OpenAI
+ * models". `foundry.ts` creates the account as a Foundry resource
+ * (`kind: "AIServices"`, §5.0) so that §5.2's Grok and DeepSeek rows can be
+ * deployed onto it, and an identity that can only call the OpenAI surface would
+ * make those deployments unreachable the day they exist.
+ *
+ * **Foundry User** (`53ca6127-db72-4b80-b1b0-d745d6d5456d`, verified against
+ * the built-in-roles page for AI + machine learning, read 2026-12-10) carries
+ * `dataActions: ["Microsoft.CognitiveServices/*"]` and `notDataActions: []`:
+ * one grant for every model family the account serves, present and future, and
+ * it is a strict superset of the OpenAI-only role on the data plane.
+ *
+ * **Two differences are real rather than a relabelling**, recorded here so the
+ * next reviewer does not have to find them:
+ *
+ * - it carries `Microsoft.CognitiveServices/accounts/listkeys/action`, which
+ *   `Cognitive Services OpenAI User` does not. That is **latent, not live**: the
+ *   account is created with `disableLocalAuth: true` (§2), so a key does not
+ *   authenticate and the action buys nothing today. **If anybody flips local
+ *   auth back on, this grant becomes key access** — that is the sentence to
+ *   remember at the time, and it is why the flag and this role are read
+ *   together;
+ * - it has no `notDataActions`, so it permits
+ *   `Microsoft.CognitiveServices/accounts/OpenAI/stored-completions/read`,
+ *   which the OpenAI-only role explicitly denies. That is the one action where
+ *   "superset" is a genuinely new capability rather than a wider label.
+ *
+ * **Neither of those is an escalation of what the identity may do to the
+ * resource.** Control-plane-wise every Microsoft.CognitiveServices action it
+ * holds ends in `/read`, so there are no writes, and it cannot assign a role —
+ * the runtime identity still cannot create, delete or grant anything.
+ *
+ * Granting both roles would add nothing: ARM unions assignments, and the union
+ * lands on `Microsoft.CognitiveServices/*` either way. There is one grant, and
+ * it is this one.
  *
  * By id for the same reason `foundryOwnerRoleId` is: roles get renamed, ids do
- * not (`Foundry Owner` was `Azure AI Owner`), and a lookup by name is the thing
+ * not (`Foundry User` was `Azure AI User`), and a lookup by name is the thing
  * that breaks in a rename rollout.
  */
-export const COGNITIVE_SERVICES_OPENAI_USER_ROLE_GUID =
-  "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd";
+export const FOUNDRY_USER_ROLE_GUID =
+  "53ca6127-db72-4b80-b1b0-d745d6d5456d";
 
 /**
  * The role definition id, in **subscription scope**.
@@ -86,10 +118,8 @@ export const COGNITIVE_SERVICES_OPENAI_USER_ROLE_GUID =
  * of a role assignment, so the mismatch would turn every later apply into a
  * delete-and-create of a grant rather than a no-op.
  */
-export const cognitiveServicesOpenAiUserRoleId = (
-  subscriptionId: pulumi.Input<string>,
-) =>
-  pulumi.interpolate`/subscriptions/${subscriptionId}/providers/Microsoft.Authorization/roleDefinitions/${COGNITIVE_SERVICES_OPENAI_USER_ROLE_GUID}`;
+export const foundryUserRoleId = (subscriptionId: pulumi.Input<string>) =>
+  pulumi.interpolate`/subscriptions/${subscriptionId}/providers/Microsoft.Authorization/roleDefinitions/${FOUNDRY_USER_ROLE_GUID}`;
 
 /**
  * The app registration's display name.
@@ -216,8 +246,12 @@ export const createRuntimeIdentity = ({
   );
 
   /**
-   * `Cognitive Services OpenAI User`, for the service principal, on the
-   * account.
+   * `Foundry User`, for the service principal, on the account.
+   *
+   * `FOUNDRY_USER_ROLE_GUID` is why this role and not the OpenAI-only one: one
+   * grant for every model family the account can serve, rather than a grant
+   * that would make §5.2's non-OpenAI deployments unreachable. It is one
+   * decision, recorded there rather than restated here.
    *
    * ARM, so it is `azure-native`'s rather than the directory provider's: a role
    * assignment is a `Microsoft.Authorization/roleAssignments` resource and has
@@ -225,19 +259,22 @@ export const createRuntimeIdentity = ({
    *
    * **The pipeline needs a grant to write it, and that grant is a human
    * bootstrap.** The deploy SP's `Role Based Access Control Administrator` at
-   * `rg-foundry` is ABAC-conditioned to two role definitions now — Foundry
-   * Owner (§5.0) and this one — and to service-principal recipients. Without the
-   * widening the apply fails closed with `AuthorizationFailed` on
-   * `roleAssignments/write`; §7.1 has the command and step 4c has it as a
-   * pre-merge item.
+   * `rg-foundry` is ABAC-conditioned to two role definitions — Foundry Owner
+   * (§5.0) and this one — and to service-principal recipients. **The set stays
+   * two GUIDs:** this changed which second GUID it admits, not how many, and it
+   * costs no extra bootstrap because §7.1's widening had not been run when the
+   * role changed — the condition is created once with the right pair rather
+   * than replaced a second time. Without it the apply fails closed with
+   * `AuthorizationFailed` on `roleAssignments/write`; §7.1 has the command and
+   * step 4c has it as a pre-merge item.
    */
-  const openAiUser = new azure.authorization.RoleAssignment(
-    "foundryRuntimeOpenAiUser",
+  const foundryUserRoleAssignment = new azure.authorization.RoleAssignment(
+    "foundryRuntimeFoundryUserRoleAssignment",
     {
       principalId: servicePrincipal.objectId,
       principalType: "ServicePrincipal",
-      // Subscription-scoped: see `cognitiveServicesOpenAiUserRoleId`.
-      roleDefinitionId: cognitiveServicesOpenAiUserRoleId(subscriptionId),
+      // Subscription-scoped: see `foundryUserRoleId`.
+      roleDefinitionId: foundryUserRoleId(subscriptionId),
       // The account's ARM id, assembled by the caller from values the stack
       // already has rather than read with a `get`. §7.1 item 14's scope.
       scope: accountId,
@@ -247,7 +284,7 @@ export const createRuntimeIdentity = ({
   return {
     application,
     servicePrincipal,
-    openAiUser,
+    roleAssignment: foundryUserRoleAssignment,
     /**
      * The tenant the app lives in.
      *
