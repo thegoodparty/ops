@@ -2922,8 +2922,8 @@ workflows" — and the consumer lands once it is applied.
    **The two human bootstraps, and they block this merge.** Grant first,
    consumer second — the same rule as phase 1, applied twice in §7.1 item 8:
    the deploy SP's `Role Based Access Control Administrator` condition is
-   **replaced** with one admitting both Foundry Owner and `Cognitive Services
-   OpenAI User` (the existing assignment cannot be edited, so it is listed and
+   **replaced** with one admitting both Foundry Owner and `Foundry User`
+   (the existing assignment cannot be edited, so it is listed and
    deleted, then recreated), and `Application.ReadWrite.OwnedBy` is added to the
    deploy app registration and **admin-consented**. Exact commands, with the
    load-bearing clauses commented, are in §7.1. **The PR performs neither** —
