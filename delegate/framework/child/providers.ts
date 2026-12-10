@@ -68,7 +68,8 @@ export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] 
 };
 
 /**
- * The output cap a `bedrock:` call sends.
+ * The output cap a `bedrock:` call sends, unless `bedrockMaxOutputTokens` names
+ * a larger one for its model.
  *
  * `@ai-sdk/amazon-bedrock` sends no `maxTokens` unless one is given, and
  * Bedrock's default is far below what a review step needs: in the first Stage
@@ -76,13 +77,29 @@ export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] 
  * finished on `length` partway through a tool call. `@ai-sdk/anthropic` sends
  * the model's whole 128k on its own, but Bedrock reserves `maxTokens` against
  * the tokens-per-minute quota when a call starts, and a review fans out to
- * parallel subagents, so 128k per call would throttle on reservations no step
- * uses. 32k is a starting value: an eval step that still finishes on
- * `length` is the sign to raise it.
+ * parallel subagents, so 128k per subagent call would throttle on reservations
+ * no step uses.
  */
 export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000;
 
-/** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint` and `BEDROCK_MAX_OUTPUT_TOKENS`. */
+/**
+ * The cap Opus gets: the model's whole 128k, as on Anthropic.
+ *
+ * Opus 5.5 always thinks (thinking cannot be disabled), and thinking tokens
+ * count against `maxTokens`. At 32k the orchestrator's final structured answer
+ * ran out on `length` partway through the JSON in production, failing the run
+ * with "could not parse the response": five runs between Dec 8 and Dec 10, all
+ * the orchestrator's last step, and none in the two weeks before on Anthropic's
+ * 128k. Opus is one call at a time per review (the orchestrator), and its
+ * quota is 30M tokens per minute, so the reservation does not throttle.
+ */
+export const BEDROCK_OPUS_MAX_OUTPUT_TOKENS = 128_000;
+
+/** The output cap for a `bedrock:` key. */
+export const bedrockMaxOutputTokens = (key: string): number =>
+  key.includes("claude-opus") ? BEDROCK_OPUS_MAX_OUTPUT_TOKENS : BEDROCK_MAX_OUTPUT_TOKENS;
+
+/** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint` and `bedrockMaxOutputTokens`. */
 export const isBedrockKey = (key: string): boolean => key.startsWith("bedrock:");
 
 let parsedProfiles: { raw: string; map: Record<string, string> } | undefined;

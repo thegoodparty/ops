@@ -287,14 +287,20 @@ test("a non-Bedrock model gets no Bedrock cache point", async () => {
   assert.ok(call.prompt.every((m) => m.providerOptions?.bedrock === undefined));
 });
 
-test("a bedrock: model sends an explicit output cap, and Anthropic gets none from us", async () => {
+test("a bedrock: model sends an explicit output cap, Opus its whole 128k, and Anthropic gets none from us", async () => {
+  // Opus 5.5 always thinks, and thinking counts against the cap. At 32k the
+  // orchestrator's final answer ran out on `length` mid-JSON in production
+  // (5 runs, Dec 8 to 10), which it never did at Anthropic's 128k.
   // `@ai-sdk/amazon-bedrock` sends no `maxTokens` unless asked, and Bedrock's
   // default cut review steps off mid tool call (`finishReason: "length"`), which
   // ended most failed runs in the first Stage B eval with no review at all.
   const root = checkout();
   const bedrock = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
   await runChild(spec(root, { model: "bedrock:claude-opus-5-5" }), { provider: () => bedrock });
-  assert.equal((bedrock.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, 32_000);
+  assert.equal((bedrock.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, 128_000);
+  const sonnet = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root, { model: "bedrock:claude-sonnet-5-5" }), { provider: () => sonnet });
+  assert.equal((sonnet.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, 32_000);
 
   const anthropic = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
   await runChild(spec(root), { provider: () => anthropic });
