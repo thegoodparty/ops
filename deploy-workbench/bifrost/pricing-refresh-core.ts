@@ -242,15 +242,17 @@ const record = (value: unknown): Record<string, unknown> =>
  *
  * **An unmanaged provider is not served, so it is not checked.** Step 5 of
  * `docs/foundry-backup-provider.md` configures `azure` and keeps every managed
- * key away from it (`UNMANAGED_PROVIDERS`), and its model is a Foundry
- * deployment name no pricing datasheet has a row for — the plan's §11 names
- * that as a known gap, and step 6 is where the price is established. Leaving it
- * in this list would report it bare on every tick, hold
- * `bifrost-vk-janitor-pricing-bare` in ALARM for the whole dormant period, and
- * let that noise hide a real bare-model regression on Bedrock or Fireworks,
- * which is the failure the alarm exists for. Skipping it is the narrow
- * statement: the check is about what the fleet can ask for.
- *
+ * key away from it (`UNMANAGED_PROVIDERS`). Leaving it in this list would hold
+ * the check on a provider the fleet cannot ask for: the alarm's subject is what
+ * a managed key can reach, and `azure` is not reachable by one until the plan's
+ * step 6, at which point this exclusion is one entry removed and the check
+ * starts covering it again. The alarm-cost argument is not the premise here —
+ * measured on 2026-12-10 against the live datasheet, `azure/gpt-6.2-sol` **does**
+ * carry a row (input `$2/Mtok`, output `$10/Mtok`, 922K window), and the
+ * category's own note marks the figures PROVISIONAL until Azure publishes
+ * them. So the exclusion is about reachability, not about a guaranteed-bare
+ * name: if the row were to disappear, or the deprecation date (2027-11-17)
+ * passes, that is a real regression the tick should see once `azure` is managed.
  * The exclusion is driven by `UNMANAGED_PROVIDERS` rather than by the name
  * `azure`, so a second unmanaged provider is one entry in that list and a
  * provider that becomes reachable is one entry removed — and

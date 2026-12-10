@@ -171,14 +171,13 @@ describe("the models the file serves", () => {
 
   it("leaves an unmanaged provider out of the set it checks, and puts it back when it is managed", () => {
     // Step 5 of `docs/foundry-backup-provider.md`: `azure` is configured on the
-    // gateway and deliberately unreachable, and its model is a Foundry
-    // deployment name no pricing datasheet has a row for. Checking it would
-    // report it bare on every five-minute tick, hold
-    // `bifrost-vk-janitor-pricing-bare` in ALARM for the whole dormant period,
-    // and let that noise hide a real bare-model regression on Bedrock or
-    // Fireworks. The exclusion is driven by `UNMANAGED_PROVIDERS`, so both
-    // directions are asserted here: in the list, excluded; out of it, checked
-    // like any other provider.
+    // gateway and deliberately unreachable, so no managed key can ask for its
+    // models and the freshness check has no subject there. The exclusion is
+    // driven by `UNMANAGED_PROVIDERS`, so both directions are asserted here: in
+    // the list, excluded; out of it, checked like any other provider. It is a
+    // reachability rule and not a claim about the datasheet: `azure/gpt-6.2-sol`
+    // does carry a (PROVISIONAL) row today, so a bare report there would be a
+    // real finding rather than the permanent noise this used to argue from.
     const config = readBifrostConfig();
     assert.ok(
       (UNMANAGED_PROVIDERS as readonly string[]).includes("azure"),
@@ -193,7 +192,7 @@ describe("the models the file serves", () => {
     assert.deepEqual(
       served.filter((entry) => entry.provider === "azure"),
       [],
-      "an unmanaged provider's models would be reported bare forever, and the alarm's signal would be lost",
+      "an unmanaged provider is not served, so the check must not cover it",
     );
     // Everything managed is still there: the exclusion is one provider, not the
     // loop.

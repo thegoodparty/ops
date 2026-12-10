@@ -239,13 +239,53 @@ no Lambda-managed key's `provider_configs` names `azure`, and the override
 validator refuses one that does. The two places that could grant it are
 `vk-mint-template.json` and `governance-overrides.json`, and both are guarded —
 the template by the parity test's `UNMANAGED_PROVIDERS` check, the overrides by
-`checkProviderConfig`'s refusal. The provider block is **boot-only** in the
-digest's classification (`providers.*.keys[].azure_key_config` in
-`BIFROST_BOOT_ONLY_PATHS`), because every leaf of it is read when the provider
-is constructed and the reconciler cannot create a provider; an unclassified
-block would update the SSM parameter and never roll the task. The procedure for
-making the fallback usable is in [`docs/runbooks.md`](../../docs/runbooks.md),
-"The Foundry (Azure) fallback".
+`checkProviderConfig`'s refusal, and either document at composition time by
+`composeGovernanceDesiredState`.
+
+The provider block is **boot-only** in the digest's classification
+(`providers.*.keys[].azure_key_config` in `BIFROST_BOOT_ONLY_PATHS`), because
+the reconciler cannot create a provider and these values are not on any path it
+converges; an unclassified block would update the SSM parameter and never roll
+the task. The credential is **not** built at start: `NewAzureProvider`
+constructs HTTP clients and copies the network config, and
+`azidentity.NewClientSecretCredential` is reached only from `getOrCreateAuth`
+inside `getAzureAuthHeaders`, which a request drives. A sentinel therefore boots
+healthy and fails at the first request, which is what the boot below shows.
+
+**Booted, not just read.** 2026-12-10, the pinned image
+(`maximhq/bifrost:v2.7.0`, arm64 manifest) was extracted and run natively
+against this `config.json` with the three `AZURE_*` variables set to the
+sentinel and both stores pointed at local SQLite (no Postgres in the sandbox;
+nothing in provider construction depends on the store backend). Results:
+
+- `GET /health` answered `200`, `{"status":"ok"}`; startup logged
+  `successfully started bifrost`. The sentinel alone does not fail a boot.
+- `GET /api/providers` listed `azure` alongside `bedrock` and `fireworks`.
+- An inference request naming `azure/gpt-6.2-sol` from a virtual key whose
+  `provider_configs` omits `azure` was refused
+  `403 provider_blocked`: `"Provider 'azure' is not allowed for virtual key
+  '…'"`. That is the permit gate the plan's §2 trace predicts, observed.
+- The same request from a hand-minted key **with** an `azure` entry reached the
+  adapter and failed at authentication
+  (`AADSTS90002: Tenant 'placeholder-not-a-credential' not found`) — so the
+  sentinel's exposure is an auth failure, and the ordering the plan rests on
+  holds: unreachable by a managed key first, credential second.
+- `GET /api/models/details` returned Azure's `gpt-6.2-sol` with a price
+  (input `$2/Mtok`, output `$10/Mtok`, 922K window), i.e. the datasheet at the
+  pinned tag already carries the row (`PROVISIONAL` upstream).
+- The reconciler was driven against that gateway twice: a managed key holding a
+  hand-written `azure` entry was converged to the template's
+  `bedrock, fireworks` in one tick (`changed: 1`), the next tick was
+  `unchanged: 1`, and a tampered overrides document naming `azure` was refused
+  by `composeGovernanceDesiredState` with the key left at `bedrock, fireworks`.
+
+That covers the boot, the `provider_blocked` negative test and one janitor
+convergence tick. It does not cover the deploy-shaped run: no Postgres, no
+Secrets Manager, no ECS, and the sentinel in `bifrost/gateway` is still
+unwritten.
+
+The procedure for making the fallback usable is in
+[`docs/runbooks.md`](../../docs/runbooks.md), "The Foundry (Azure) fallback".
 
 ## The database password
 

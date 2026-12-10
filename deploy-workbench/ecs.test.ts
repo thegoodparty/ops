@@ -1670,7 +1670,7 @@ describe("bifrost ecs", () => {
     for (const at of azureLeaves) {
       assert.ok(
         digestLines.some((line) => line.startsWith(`${at}=`)),
-        `${at} is unclassified or live, and it is read when the provider is constructed`,
+        `${at} is unclassified or live, and it has to roll the task to apply`,
       );
     }
 

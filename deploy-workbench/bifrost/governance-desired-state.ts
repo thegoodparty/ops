@@ -1012,10 +1012,12 @@ export const governanceDesiredState = (args: {
 }): ComposedDesiredState => {
   const merged = desiredStateFor(args.template, args.overrides, args.email);
 
-  // See `composeGovernanceDesiredState`. Repeated here rather than only there
-  // for the reason the comment names: `desiredStateFor` goes through the merge,
-  // so this is the same refusal and one call site a reader can find from the
-  // reconciler.
+  // See `composeGovernanceDesiredState` for the refusal itself. It is not
+  // repeated here: `desiredStateFor` calls the merge, so every field this
+  // function narrows has already been through that check, and a second copy
+  // would be a transcription to keep in step rather than a second door. This
+  // comment is here so a reader arriving from the reconciler's call sees where
+  // the refusal is.
 
   const state: GovernanceDesiredState = {};
   for (const field of RECONCILED_FIELDS) {

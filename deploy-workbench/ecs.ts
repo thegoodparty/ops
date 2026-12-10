@@ -873,10 +873,21 @@ export const BIFROST_BOOT_ONLY_PATHS = [
   { path: "setup_token", subtree: false },
   { path: "providers.*.keys[].value", subtree: false },
   // Step 5 of `docs/foundry-backup-provider.md`. Boot-only, and the whole
-  // `azure_key_config` subtree rather than its four leaves, because every leaf
-  // is read when the provider is constructed: `endpoint` is where requests are
-  // sent, and the triplet is the Entra credential the adapter builds its token
-  // source from at start.
+  // `azure_key_config` subtree rather than its four leaves, because none of the
+  // four is on a path the reconciler converges: `endpoint` decides where a
+  // request is sent, and the triplet is the Entra credential the adapter reads
+  // on the request path (`getAzureAuthHeaders`).
+  //
+  // The credential is deliberately not built at start. `NewAzureProvider`
+  // constructs HTTP clients and copies the network config and touches no
+  // credential; `azidentity.NewClientSecretCredential` is reached from
+  // `getOrCreateAuth` inside `getAzureAuthHeaders`, which a request drives.
+  // That is why the step-5 sentinel boots a healthy gateway that lists `azure`
+  // and fails only when something asks it to serve — confirmed by booting the
+  // pinned image against this file (see the README's "The Azure provider").
+  // The classification is boot-only for the other reason: these are values the
+  // proxy-wide path rules cannot converge into a running process, so a change
+  // to them has to roll the task or it never applies.
   //
   // Unclaimed would be the silent failure the plan names: unclassified leaves
   // are treated as *live* by this digest, so editing the endpoint would update

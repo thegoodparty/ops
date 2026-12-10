@@ -733,8 +733,13 @@ aws s3 cp "s3://goodparty-workbench-bifrost-usage/$KEY" /tmp/usage.parquet --reg
 npx --no-install tsx -e '
   const { parquetReadObjects } = require("hyparquet");
   const { readFileSync } = require("node:fs");
-  const file = readFileSync("/tmp/usage.parquet");
-  parquetReadObjects({ file: { byteLength: file.byteLength, slice: (s, e) => file.slice(s, e) } })
+  const buf = readFileSync("/tmp/usage.parquet");
+  // hyparquet wants an ArrayBuffer, and readFileSync returns a Buffer, which is
+  // a typed-array *view*. Passing the view raises "First argument to DataView
+  // constructor must be an ArrayBuffer" before a row is read, so hand over the
+  // bytes it views.
+  const file = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  parquetReadObjects({ file })
     .then((rows) => rows.filter((r) => r.model === "gpt-6.2-sol"))
     .then((rows) => console.log(JSON.stringify(rows, null, 2)));
 '
@@ -764,3 +769,13 @@ executed end to end** — the provider it documents has no real credential in th
 gateway until that step's follow-up. Step 7 of the plan is the step that runs
 this page once and records what actually happened; until then, treat the
 commands as checked against the repository rather than against a live call.
+
+What **has** been run, on 2026-12-10, against the pinned image booted locally
+with the sentinel: `GET /health` healthy, `GET /api/providers` listing `azure`,
+`provider_blocked` from a key with no `azure` entry, an auth failure rather than
+a boot failure from a key that has one, and one reconciler tick that converged a
+hand-written `azure` entry away and refused a tampered overrides document. The
+details are in
+[`deploy-workbench/bifrost/README.md`](../deploy-workbench/bifrost/README.md),
+"The Azure provider". The steps below that need a real credential, the Azure
+network allowlist, or the live gateway are still unrun.

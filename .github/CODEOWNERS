@@ -140,13 +140,18 @@
 #   through, and it matters because the janitor and the mint read the published
 #   parameters and cast them to their types rather than re-validating: a write
 #   straight to `/bifrost/governance-overrides` bypasses every check this list
-#   protects. The remaining hole is `deploy-workbench/deploy.sh`,
-#   `scripts/verify-service.ts` and the workflow itself, which stay unowned — they
-#   run under a deploy role that can reach SSM, and repointing one at a
-#   `put-parameter` is a route no pattern here covers. The runtime refusal is
-#   what makes that route fail closed instead of giving every key Azure, and it
-#   is the reason the plan's "no managed key reaches this provider" holds
-#   without depending on this file being complete.
+#   protects. The remaining hole is the two owner-less things the job runs:
+#   `deploy-workbench/deploy.sh` and the scripts beside it that the workflow
+#   invokes, `scripts/verify-service.ts` and `scripts/verify-convergence.ts`.
+#   They run under a deploy role that can reach SSM, so repointing one at a
+#   `put-parameter` is a route no pattern here covers. The workflow file that
+#   invokes them, `.github/workflows/deploy-workbench.yml`, is **not** part of
+#   that hole: `.github/` stays on the opt-out list's other side and the default
+#   `*` owns every workflow here, so changing which commands the job runs still
+#   needs a human. The runtime refusal is what makes the owner-less pair fail
+#   closed instead of giving every key Azure, and it is the reason the plan's
+#   "no managed key reaches this provider" holds without depending on this file
+#   being complete.
 #
 # - `deploy-workbench/bifrost/` -- the validator, the two documents, the mint
 #   and janitor cores and handlers, the observed-state module, and their tests.
