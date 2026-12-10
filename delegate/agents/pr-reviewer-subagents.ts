@@ -82,7 +82,7 @@ Fields:
 
 If you have no leads: {"leads":[],"summary":"<one sentence on why the diff is low-risk>"}`,
     tools: toolSet("Read", "Grep", "Glob", ...GIT_TOOL_NAMES),
-    model: "bedrock:claude-sonnet-5-5",
+    model: "claude-sonnet-5-5",
   },
 
   architect: {
@@ -114,7 +114,7 @@ Anchor each finding on the changed line that makes the design choice (the call, 
 
 ${DEEP_REVIEWER_OUTPUT}`,
     tools: toolSet("Read", "Grep", "Glob", ...GIT_TOOL_NAMES),
-    model: "bedrock:claude-sonnet-5-5",
+    model: "claude-sonnet-5-5",
   },
 
   "deep-reviewer": {
@@ -174,6 +174,6 @@ If a prior finding's anchor (path + line) overlaps your candidate, read what the
 
 ${DEEP_REVIEWER_OUTPUT}`,
     tools: toolSet("Read", "Grep", "Glob", ...GIT_TOOL_NAMES),
-    model: "bedrock:claude-sonnet-5-5",
+    model: "claude-sonnet-5-5",
   },
 };
