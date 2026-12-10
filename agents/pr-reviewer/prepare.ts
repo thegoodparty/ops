@@ -9,7 +9,7 @@ import { REVIEW_DIFF_PATH } from '../tools/repo'
 import type { ReviewPrompt } from './agent'
 
 const POSTMORTEM_SELECTOR = {
-  model: 'bedrock:anthropic.claude-sonnet-5-5',
+  model: process.env.AGENT_MODEL ?? 'bedrock:anthropic.claude-sonnet-5-5',
   system: 'You choose which past post-mortems a code reviewer reads. Answer with only the JSON object you are asked for.',
 }
 

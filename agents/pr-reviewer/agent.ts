@@ -1,4 +1,5 @@
 import { loadPrompt } from '../prompt'
+import { modelFor } from '../providers'
 import { z } from 'zod'
 import { BundleSchema, ReviewOutputSchema } from '../../delegate/review/schema'
 import { defineAgent } from '../types'
@@ -48,7 +49,7 @@ export default defineAgent({
   id: 'pr-reviewer',
   description: 'Finds merge-blocking defects in a pull request at its pinned head commit.',
   instructions: loadPrompt('pr-reviewer', __dirname),
-  model: 'bedrock:anthropic.claude-opus-5-5',
+  model: modelFor('pr-reviewer', 'bedrock:anthropic.claude-opus-5-5'),
   input: ReviewInput,
   prepare: prepareReview,
   output: ReviewOutputSchema,

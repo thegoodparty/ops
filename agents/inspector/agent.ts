@@ -10,6 +10,7 @@ import { logsTool } from '../tools/grafana'
 import { diffTool, grepTool, listFilesTool, readFileTool } from '../tools/repo'
 
 import { loadPrompt } from '../prompt'
+import { modelFor } from '../providers'
 import { z } from 'zod'
 
 // Three states, not a boolean pair. "resolved" means provably fixed, "unresolved"
@@ -46,7 +47,7 @@ export default defineAgent({
   description:
     'Decides whether a reported bug is actually fixed for the user, from the end state rather than from the code change.',
   instructions: PROMPT,
-  model: 'bedrock:anthropic.claude-opus-5-5',
+  model: modelFor('inspector', 'bedrock:anthropic.claude-opus-5-5'),
   input: InspectorInput,
   // Nothing to assemble: the bug arrives as prose. `prepare` earns its place when
   // an agent has a phase of its own to run first — delegate choosing which
