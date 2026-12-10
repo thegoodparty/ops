@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { WORKBENCH_MODELS, bedrockInvokeResources } from "../../utils/bedrock-models";
+import { foundryDeploymentNames } from "../../utils/foundry-models";
+import {
+  UNMANAGED_PROVIDERS,
+  isUnmanagedProvider,
+} from "./governance-desired-state";
 import {
   BIFROST_HEALTH_CHECK,
   BIFROST_MEASURED_BOOT_SECONDS,
@@ -66,6 +71,13 @@ type ProviderKey = {
   aliases?: Record<string, KeyAlias>;
   weight: number;
   bedrock_key_config?: Record<string, unknown>;
+  azure_key_config?: {
+    endpoint?: string;
+    client_id?: string;
+    client_secret?: string;
+    tenant_id?: string;
+    [field: string]: unknown;
+  };
 };
 
 type ProviderConfig = {
@@ -353,13 +365,18 @@ describe("bifrost config.json", () => {
       );
     }
 
-    // The five keys the gateway container receives from `bifrost/gateway`.
+    // The eight keys the gateway container receives from `bifrost/gateway`:
+    // the five the deployment has always had, and step 5 of
+    // ` docs/foundry-backup-provider.md`'s three `AZURE_*` names.
     for (const name of [
       "BIFROST_ENCRYPTION_KEY",
       "BIFROST_ADMIN_USERNAME",
       "BIFROST_ADMIN_PASSWORD",
       "BIFROST_SETUP_TOKEN",
       "FIREWORKS_API_KEY",
+      "AZURE_CLIENT_ID",
+      "AZURE_CLIENT_SECRET",
+      "AZURE_TENANT_ID",
     ]) {
       assert.ok(
         referenced.includes(name),
@@ -672,13 +689,111 @@ describe("bifrost config.json", () => {
         `${name}'s classes drifted from the agreed eight; a class added is a residency and cost decision and one removed is a class the fleet loses`,
       );
     }
-    // And no provider outside that set: a third provider would be a model class
-    // nothing here has decided on.
-    assert.deepEqual(
-      Object.keys(config.providers ?? {}).sort(),
-      Object.keys(SERVED_MODEL_CLASSES).sort(),
-      "config.json declares a provider the model decision does not cover",
-    );
+    // And no provider outside those decided on: every provider in the file is
+    // one whose classes this test pins, or one declared unmanaged by decision.
+    //
+    // The equality that used to be here (providers in the file == keys of
+    // SERVED_MODEL_CLASSES) held only while every configured provider was also
+    // a managed one. `azure` breaks that on purpose: the gateway serves it, no
+    // managed key may reach it, and a test that refused the provider outright
+    // would make the plan's whole design inexpressible (plan §2, "The two tests
+    // that currently make this state inexpressible").
+    const unmanaged = new Set<string>(UNMANAGED_PROVIDERS);
+    for (const name of Object.keys(config.providers ?? {})) {
+      assert.ok(
+        name in SERVED_MODEL_CLASSES || unmanaged.has(name),
+        `${name} is a provider config.json declares with no decision behind it: neither a class set in SERVED_MODEL_CLASSES nor a member of UNMANAGED_PROVIDERS`,
+      );
+    }
+    // And every provider the model decision covers is still in the file, in
+    // both directions, so a deletion cannot shrink the served set silently.
+    for (const name of Object.keys(SERVED_MODEL_CLASSES)) {
+      assert.ok(
+        name in (config.providers ?? {}),
+        `config.json no longer declares the ${name} provider`,
+      );
+    }
+  });
+
+  it("declares azure as a configured provider no managed key may reach", () => {
+    // Step 5 of `docs/foundry-backup-provider.md`: the provider exists so the
+    // gateway can serve it, and is provably unreachable because no managed
+    // key's `provider_configs` may name it (`UNMANAGED_PROVIDERS`, enforced by
+    // the override validator and the template parity test). What this test
+    // pins is the config half: the shape Bifrost needs to construct the
+    // provider at all, and the fact that its credential is an `env.`
+    // reference resolved by the task.
+    const config = loadConfig();
+    assert.ok(isUnmanagedProvider("azure"));
+    const azure = provider(config, "azure");
+    assert.ok(azure.keys.length > 0, "the azure provider has no key, so it serves nothing");
+
+    for (const key of azure.keys) {
+      // `validateKey` at the pinned tag refuses an Azure key with no
+      // `azure_key_config`, and one whose endpoint resolves to the empty
+      // string. Both would be a boot failure rather than a request failure.
+      const azureKeyConfig = key.azure_key_config;
+      assert.ok(azureKeyConfig, `azure key ${key.name} has no azure_key_config, so Bifrost refuses it at boot`);
+
+      // The endpoint is a literal, deliberately: it is a `SecretVar` that
+      // accepts one, it is a public hostname, and putting it in `config.json`
+      // keeps the gateway secret to the three credentials (plan §7.2).
+      assert.equal(
+        azureKeyConfig.endpoint,
+        "https://goodparty-foundry.services.ai.azure.com",
+        "the Azure endpoint must be the Foundry account's own resource host, as a literal in this reviewed file",
+      );
+      assert.match(
+        String(azureKeyConfig.endpoint),
+        /^https:\/\/[a-z0-9-]+\.services\.ai\.azure\.com$/,
+        "the endpoint must be a bare https origin: the adapter appends /openai/v1 itself",
+      );
+
+      // The credential is the Entra service principal (§7.2), and each of its
+      // three parts is a reference rather than a value. The client secret is
+      // *only* a reference — the one value of the three that must never appear
+      // in this file.
+      for (const [field, envName] of [
+        ["client_id", "AZURE_CLIENT_ID"],
+        ["client_secret", "AZURE_CLIENT_SECRET"],
+        ["tenant_id", "AZURE_TENANT_ID"],
+      ] as const) {
+        assert.equal(
+          azureKeyConfig[field],
+          `env.${envName}`,
+          `azure_key_config.${field} must resolve env.${envName}; a literal here is a credential in git`,
+        );
+      }
+      // The key's own `value` is the API-key auth path, and it is set to the
+      // client-secret *reference* on purpose rather than left empty. It is
+      // non-empty so the adapter never falls through to
+      // `DefaultAzureCredential`: the `env.AZURE_CLIENT_SECRET` reference
+      // resolves to the service principal's secret, so the credential path is
+      // the explicit one. Measured on the pinned image with the sentinel in
+      // place, that path fails with `AADSTS90002` from Entra rather than
+      // reaching for an ambient credential, and a virtual key with no `azure`
+      // entry never gets that far at all (`provider_blocked`).
+      // `disableLocalAuth: true` on the account is what closes API-key auth,
+      // so this reference is a credential path and not a bypass: the same
+      // secret, resolved the same way, through the Entra flow.
+      assert.equal(
+        key.value,
+        "env.AZURE_CLIENT_SECRET",
+        "the azure key's value is the service principal's secret reference, not a literal",
+      );
+
+      // The deployment names come from the module that creates them, so the
+      // gateway cannot name a deployment the Pulumi program did not build.
+      assert.deepEqual(
+        [...key.models].sort(),
+        [...foundryDeploymentNames()].sort(),
+        "the azure key's models drifted from FOUNDRY_DEPLOYMENTS: a name here is a deployment that exists, and one missing is a class the fallback cannot reach",
+      );
+      assert.ok(
+        key.models.length > 0,
+        "an empty model list is deny-by-default in v2 semantics, so the provider would serve nothing",
+      );
+    }
   });
 
   it("reaches Fireworks with the key fill-secrets.sh writes", () => {

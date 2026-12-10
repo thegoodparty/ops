@@ -7,6 +7,7 @@ import {
   VK_DESCRIPTION,
   VK_DESCRIPTION_MARKER,
 } from "./vk-marker";
+import { UNMANAGED_PROVIDERS } from "./governance-desired-state";
 
 /**
  * The default virtual key shape, as data: step 1 of
@@ -112,6 +113,55 @@ const configModels = (config: Config, provider: string): string[] => {
   return [...new Set(configured.keys.flatMap((key) => key.models))];
 };
 
+/**
+ * The template/config contract, as a list of problems rather than assertions.
+ *
+ * Step 5 of `docs/foundry-backup-provider.md` (§2). The contract used to be one
+ * equality — the template's provider set equals `config.json`'s, in both
+ * directions — which held only while every configured provider was also a
+ * managed one. `azure` is configured and deliberately *not* managed, so the
+ * contract is three statements:
+ *
+ * 1. every provider the template names is in `config.json` (catches a typo, or
+ *    a provider removed from the gateway while a key still asks for it);
+ * 2. **no provider the template names is in `UNMANAGED_PROVIDERS`** — the one
+ *    this plan needs, because a template that added `azure` now passes (1) and
+ *    (3) and would give every managed key Azure on the next mint and every
+ *    tick;
+ * 3. every provider in `config.json` is either in the template or unmanaged.
+ *
+ * Parameterised over the documents so the test can hand it a template that adds
+ * `azure` after `config.json` does, and check that the failure it produces is
+ * the disjointness one rather than vacuous.
+ */
+const assertTemplateParity = (template: Template, config: Config): string[] => {
+  const problems: string[] = [];
+  const templateProviders = providerConfigs(template).map((entry) => entry.provider);
+  const configProviders = Object.keys(config.providers ?? {});
+  const unmanaged = new Set<string>(UNMANAGED_PROVIDERS);
+
+  for (const provider of templateProviders) {
+    if (!configProviders.includes(provider)) {
+      problems.push(
+        `${provider} is in the template but absent from config.json's provider list, so a key would be minted naming a provider Bifrost cannot route`,
+      );
+    }
+    if (unmanaged.has(provider)) {
+      problems.push(
+        `${provider} is unmanaged by decision — a managed key must not reach this provider (docs/foundry-backup-provider.md)`,
+      );
+    }
+  }
+  for (const provider of configProviders) {
+    if (!templateProviders.includes(provider) && !unmanaged.has(provider)) {
+      problems.push(
+        `${provider} is configured on the gateway but absent from both the template and UNMANAGED_PROVIDERS: no managed key can reach it and nothing says whether that is intended`,
+      );
+    }
+  }
+  return problems;
+};
+
 describe("bifrost virtual-key template", () => {
   it("is valid JSON and carries the marker that identifies a Lambda-managed key", () => {
     assert.doesNotThrow(() => JSON.parse(TEMPLATE_SOURCE));
@@ -199,12 +249,25 @@ describe("bifrost virtual-key template", () => {
       "the template names one provider more than once",
     );
 
-    // Both directions: a provider missing here narrows a person's access, and
-    // one that config.json does not have is a key Bifrost cannot route.
+    // Three assertions, not the one equality that used to be here (step 5 of
+    // `docs/foundry-backup-provider.md`, plan §2). The equality held while
+    // every configured provider was also a managed one; `azure` is configured
+    // and deliberately not managed, so the contract is now:
+    //   managed template ⊆ config.json,
+    //   managed template ∩ UNMANAGED_PROVIDERS = ∅,
+    //   every configured provider is in the template or unmanaged.
+    // The middle one is the one this plan needs and the other two do not
+    // imply it: once `azure` is in config.json, a template that added it would
+    // pass both inclusion checks. It would then be minted into every new key,
+    // and the janitor re-sends the template composed into every managed key's
+    // `provider_configs` on every tick — the same hole the override refusal
+    // closes, through the other source. `assertTemplateParity` below is
+    // exercised against such a template in its own test, which is what proves
+    // this assertion is load-bearing rather than vacuous.
     assert.deepEqual(
-      [...byProvider.keys()].sort(),
-      Object.keys(config.providers ?? {}).sort(),
-      "the template's providers drifted from config.json's",
+      assertTemplateParity(loadTemplate(), loadConfig()),
+      [],
+      "the template's providers, models and the unmanaged-provider guard disagree",
     );
 
     for (const [provider, entry] of byProvider) {
@@ -224,6 +287,38 @@ describe("bifrost virtual-key template", () => {
         `${provider} must name models, not "*"`,
       );
     }
+  });
+
+  it("fails the parity test on a template that adds azure after config.json does", () => {
+    // The case that matters, and the reason the disjointness check is its own
+    // assertion: with `azure` in config.json, a template that adds `azure`
+    // passes both inclusion directions. Only `UNMANAGED_PROVIDERS` refuses it.
+    const config = loadConfig();
+    assert.ok("azure" in (config.providers ?? {}), "config.json must declare azure for this test to mean anything");
+
+    const withAzure = loadTemplate();
+    providerConfigs(withAzure).push({
+      provider: "azure",
+      allowed_models: configModels(config, "azure"),
+      key_ids: ["*"],
+    });
+
+    const problems = assertTemplateParity(withAzure, config);
+    assert.ok(
+      problems.some(
+        (problem) =>
+          problem.includes("azure") && /unmanaged by decision/.test(problem),
+      ),
+      `a template that added azure must fail on the unmanaged-provider assertion, not the inclusion ones:\n${problems.join("\n")}`,
+    );
+    // And it is the *only* failure: the two inclusion directions are satisfied,
+    // which is the point. A version of this test that also tripped an inclusion
+    // check would pass for the wrong reason.
+    assert.deepEqual(
+      problems.filter((problem) => !/unmanaged by decision/.test(problem)),
+      [],
+      "the inclusion directions must pass for this template, or the test would not isolate the guard",
+    );
   });
 
   it("allows every alias name on the provider whose key declares it, and on no other", () => {

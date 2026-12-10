@@ -120,6 +120,57 @@ import { isEmailShaped } from "./key-name";
 /** The sentinel that says "keep the template's value for this field". */
 export const GOVERNANCE_INHERIT = "inherit";
 
+/**
+ * Providers a managed key must never reach, by name.
+ *
+ * Step 5 of `docs/foundry-backup-provider.md`. A provider is in `config.json`
+ * so the gateway can serve it; this list is the other half, and it is what
+ * keeps a managed key from asking for it. Both the template and the overrides
+ * document feed `provider_configs` — the mint composes one and the reconciler
+ * sends the other in full on every tick — so both are checked against this
+ * list rather than against each other:
+ *
+ * - `checkProviderConfig` refuses an entry naming one of these, which closes
+ *   the overrides path (`provider_configs` in an override replaces the
+ *   template's list wholesale).
+ * - `vk-mint-template.test.ts` asserts no provider the template names is in
+ *   this list. That is a different assertion from "the template's providers
+ *   are `config.json`'s": once `azure` is configured, a template that added it
+ *   would pass both inclusion checks and give every managed key Azure.
+ *
+ * It is **not a general escape hatch**. One entry, with the document that
+ * decided it, is the whole list; a second name is a diff a reviewer sees beside
+ * the template, which is where the decision belongs. And it is not the
+ * enforcement either: Bifrost refuses a request that names a provider outside
+ * the key's own `provider_configs` (plan §2), so this list keeps the managed
+ * keys' lists honest and the permit gate is what makes Azure unreachable.
+ */
+export const UNMANAGED_PROVIDERS = ["azure"] as const;
+
+/**
+ * Whether a provider name is one a managed key must not be given.
+ *
+ * **Trimmed, and not case-folded.** The gateway itself trims a provider name
+ * before it stores or compares it: `validateVirtualKeyProviders` and the
+ * per-config check in `transports/bifrost-http/handlers/governance.go` both
+ * read `strings.TrimSpace(pc.Provider)`, so a body naming `" azure "` is
+ * accepted and stored as `azure`. An exact match here would therefore be a
+ * guard with a one-character hole: the check would pass and the gateway would
+ * normalise the name into the thing the check exists to refuse. Measured on the
+ * pinned image (`v2.7.0`) on 2026-12-10: `" azure "` was accepted and stored
+ * as `azure`, while `"Azure"` was refused with `400 invalid provider name`.
+ *
+ * That asymmetry is why the match is not case-folded. The gateway's own
+ * provider set is built from `strings.TrimSpace(provider.Name)` with no lowering
+ * (`getConfiguredProviderSet`), so `"Azure"` is a name it answers `400` to
+ * rather than a spelling of a provider it holds. Folding case here would refuse
+ * inputs the gateway rejects anyway — harmless, but it would make this
+ * function's contract wider than the gateway's and invite a reader to think a
+ * differently-cased name could ever reach a key.
+ */
+export const isUnmanagedProvider = (provider: string): boolean =>
+  (UNMANAGED_PROVIDERS as readonly string[]).includes(provider.trim());
+
 export type GovernanceInherit = typeof GOVERNANCE_INHERIT;
 
 /** One budget, as the create/update routes take it (`CreateBudgetRequest`). */
@@ -429,6 +480,18 @@ const checkProviderConfig = (
     problems.push({
       path: `${path}.provider`,
       message: "must name the provider, e.g. \"bedrock\"",
+    });
+  } else if (isUnmanagedProvider(value.provider)) {
+    // Step 5 of `docs/foundry-backup-provider.md`: the provider is configured on
+    // the gateway so it can be served, and deliberately not reachable by a
+    // managed key. `provider_configs` in an override replaces the template's
+    // list wholesale and the janitor re-sends it in full on every tick, so an
+    // entry here would not merely survive — it would be *maintained*. The only
+    // way to grant it later is the deliberate change the plan names (an Azure
+    // entry in the template, or a hand-minted key outside the janitor).
+    problems.push({
+      path: `${path}.provider`,
+      message: `${value.provider} is unmanaged by decision — a managed key must not reach this provider (docs/foundry-backup-provider.md)`,
     });
   }
 
@@ -837,6 +900,23 @@ export const composeGovernanceDesiredState = (
       composed[field] = fromOverride;
     }
   }
+  // The unmanaged-provider refusal, repeated from `checkProviderConfig` and not
+  // as belt and braces: this is the third door and the only one a *running*
+  // Lambda goes through. The janitor and the mint read the published parameters
+  // and cast them to their types on the stated assumption that what they read
+  // was validated at apply time (see `vk-janitor-handler.ts`'s `readGovernance`),
+  // so a write to `/bifrost/governance-overrides` that bypasses the apply — an
+  // `aws ssm put-parameter --overwrite` from a workflow file, which is a route
+  // no CODEOWNERS pattern covers — would reach a managed key with no validator
+  // in its path. Throwing here makes the invariant a property of the code rather
+  // than of the review that last touched the parameters.
+  for (const config of (composed.provider_configs ?? []) as GovernanceProviderConfig[]) {
+    if (typeof config?.provider === "string" && isUnmanagedProvider(config.provider)) {
+      throw new Error(
+        `${config.provider} is unmanaged by decision and may not be composed into a managed key's provider_configs (docs/foundry-backup-provider.md). Refusing to write it, whatever document supplied it.`,
+      );
+    }
+  }
   return composed as GovernanceDesiredState;
 };
 
@@ -939,6 +1019,11 @@ export type ComposedDesiredState = {
  * still converges every key to a calendar-aligned window. An override that says
  * `false` still wins, because the document is the authority for the people it
  * names.
+ *
+ * The unmanaged-provider refusal lives one level down, in
+ * `composeGovernanceDesiredState`, so both this path and the merge itself are
+ * covered; see that function's comment for why a running Lambda has to refuse
+ * it rather than relying on the apply-time validation.
  */
 export const governanceDesiredState = (args: {
   template: GovernanceTemplate;
@@ -946,6 +1031,13 @@ export const governanceDesiredState = (args: {
   email: string;
 }): ComposedDesiredState => {
   const merged = desiredStateFor(args.template, args.overrides, args.email);
+
+  // See `composeGovernanceDesiredState` for the refusal itself. It is not
+  // repeated here: `desiredStateFor` calls the merge, so every field this
+  // function narrows has already been through that check, and a second copy
+  // would be a transcription to keep in step rather than a second door. This
+  // comment is here so a reader arriving from the reconciler's call sees where
+  // the refusal is.
 
   const state: GovernanceDesiredState = {};
   for (const field of RECONCILED_FIELDS) {

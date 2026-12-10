@@ -255,6 +255,54 @@ describe("usage export core", () => {
     );
   });
 
+  it("reads back with INT64 columns as BigInt, which the runbook's check has to handle", () => {
+    // `docs/runbooks.md`'s step 5 reads a row out of the exported Parquet to
+    // confirm an Azure call was priced, and prints it with `JSON.stringify`.
+    // The INT64 columns (`prompt_tokens`, `completion_tokens`, …) come back as
+    // `BigInt`, so the plain two-argument call throws
+    // "Do not know how to serialize a BigInt" — found in review on the runbook,
+    // and the reason its snippet passes a replacer. Pinned here so a later
+    // "simplify the snippet" edit fails a test rather than an on-call run.
+    const file = parquetWriteBuffer({
+      schema: parquetSchema() as never,
+      columnData: toColumnData([
+        {
+          id: "req-1",
+          timestamp: "2026-12-10T00:00:00.000000Z",
+          provider: "azure",
+          model: "gpt-6.2-sol",
+          is_passthrough: false,
+          prompt_tokens: 1000,
+          completion_tokens: 200,
+          latency: 120,
+          cost: "1.234567",
+          input_cost: "1.000000",
+          output_cost: "0.234567",
+        },
+      ]) as never,
+    });
+    return parquetReadObjects({ file }).then((rows) => {
+      const azure = rows.filter((row) => row.model === "gpt-6.2-sol");
+      assert.equal(azure.length, 1);
+      assert.equal(typeof azure[0].prompt_tokens, "bigint");
+      assert.throws(
+        () => JSON.stringify(azure, null, 2),
+        /Do not know how to serialize a BigInt/,
+        "if hyparquet ever returns a number here, the runbook's replacer is redundant and this test should say so",
+      );
+      const bigints = (_key: string, value: unknown) =>
+        typeof value === "bigint" ? Number(value) : value;
+      const printed = JSON.parse(JSON.stringify(azure, bigints, 2)) as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(printed[0].prompt_tokens, 1000);
+      assert.equal(printed[0].completion_tokens, 200);
+      // The decimal columns are not BigInt on the way back out, so the replacer
+      // must not touch them: `cost` keeps its six decimal places.
+      assert.equal(printed[0].cost, 1.234567);
+    });
+  });
+
   it("converts a decimal string to its unscaled bigint with no float in the path", () => {
     assert.equal(decimalStringToUnscaledBigInt("1.234567"), 1234567n);
     assert.equal(decimalStringToUnscaledBigInt("0"), 0n);

@@ -55,6 +55,22 @@
     }
   },
   "providers": {
+    "azure": {
+      "keys": [
+        {
+          "name": "azure-foundry",
+          "value": "env.AZURE_CLIENT_SECRET",
+          "models": ["gpt-6.2-sol"],
+          "weight": 1,
+          "azure_key_config": {
+            "endpoint": "https://goodparty-foundry.services.ai.azure.com",
+            "client_id": "env.AZURE_CLIENT_ID",
+            "client_secret": "env.AZURE_CLIENT_SECRET",
+            "tenant_id": "env.AZURE_TENANT_ID"
+          }
+        }
+      ]
+    },
     "fireworks": {
       "network_config": {
         "base_url": "https://us.api.fireworks.ai/inference",

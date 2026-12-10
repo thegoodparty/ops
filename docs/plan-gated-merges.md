@@ -623,6 +623,23 @@ and the paths the decision deliberately leaves de-owned stay that way. The order
 is part of what it pins, because a carve-out block moved above `/deploy/` is
 overridden silently rather than rejected.
 
+**A second carve-out, of the same kind, was added on 2026-12-10.** Step 5 of
+[`foundry-backup-provider.md`](./foundry-backup-provider.md) re-owned the
+managed-key guard's call chain inside `deploy-workbench/`, which is otherwise
+de-owned: the `bifrost/` directory, `governance-parameters.ts` and
+`scripts/preflight-governance.ts` (the two callers of the validator), the two
+Lambda modules that set the entry points, `index.ts` (the only call site of
+`createBifrostGovernanceParameters`), and the two tests that pin what the
+parameters publish. It sits *after* the owner-less `/deploy-workbench/` line for
+the same last-match reason, and `delegate/review/codeowners.test.ts` pins it,
+including its position. The reason is that the guard is not an enforcement
+layer — Bifrost refuses an Azure request itself — so what has to survive a merge
+is the set of files that decide which `provider_configs` a managed key is given.
+Two bot-approved PRs, neither touching the validator, would otherwise be enough:
+delete the refusal, then add `azure` to `governance-overrides.json` — or delete
+the template's disjointness assertion and add `azure` to the template, which the
+mint and the janitor both compose from on every tick.
+
 - `.github/CODEOWNERS`: one owner-less line added to the opt-out list, and the
   commentary updated to say which path was de-owned, on what evidence, and when.
   This is the record; there is no other. The line grants authority, so reading

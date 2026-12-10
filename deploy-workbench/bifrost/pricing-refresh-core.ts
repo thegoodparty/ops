@@ -139,6 +139,7 @@
  */
 
 import { JanitorFailure } from "./vk-janitor-core";
+import { UNMANAGED_PROVIDERS } from "./governance-desired-state";
 
 /**
  * One name the gateway serves, and the datasheet row it is expected to take its
@@ -239,6 +240,26 @@ const record = (value: unknown): Record<string, unknown> =>
  * gateway's own list also carries datasheet rows for models no key allows, and
  * checking those would report every unpriced model in the catalog as a fault.
  *
+ * **An unmanaged provider is not served, so it is not checked.** Step 5 of
+ * `docs/foundry-backup-provider.md` configures `azure` and keeps every managed
+ * key away from it (`UNMANAGED_PROVIDERS`). Leaving it in this list would hold
+ * the check on a provider the fleet cannot ask for: the alarm's subject is what
+ * a managed key can reach, and `azure` is not reachable by one until the plan's
+ * step 6, at which point this exclusion is one entry removed and the check
+ * starts covering it again. The alarm-cost argument is not the premise here —
+ * measured on 2026-12-10 against the live datasheet, `azure/gpt-6.2-sol` **does**
+ * carry a row (input `$2/Mtok`, output `$10/Mtok`, 922K window), and the
+ * category's own note marks the figures PROVISIONAL until Azure publishes
+ * them. So the exclusion is about reachability, not about a guaranteed-bare
+ * name: if the row were to disappear, or the deprecation date (2027-11-17)
+ * passes, that is a real regression the tick should see once `azure` is managed.
+ * The exclusion is driven by `UNMANAGED_PROVIDERS` rather than by the name
+ * `azure`, so a second unmanaged provider is one entry in that list and a
+ * provider that becomes reachable is one entry removed — and
+ * `pricing-refresh-core.test.ts` pins both directions of that, so removing
+ * `azure` from the list is a test that starts checking it again rather than a
+ * silent change.
+ *
  * An alias's `source` is its `model_name` — the field `resolvePricing` reads
  * first, and the one `docs/bifrost-fireworks-model-metadata.md` names as what
  * gp-pi copies from. Both alias wire shapes are accepted (`{model_id,
@@ -248,10 +269,12 @@ const record = (value: unknown): Record<string, unknown> =>
 export const servedModels = (configText: string): ServedModel[] => {
   const config = record(JSON.parse(configText) as unknown);
   const out: ServedModel[] = [];
+  const unmanaged = new Set<string>(UNMANAGED_PROVIDERS);
 
   for (const [provider, rawProvider] of Object.entries(
     record(config.providers),
   )) {
+    if (unmanaged.has(provider)) continue;
     const keys = record(rawProvider).keys;
     if (!Array.isArray(keys)) continue;
     for (const rawKey of keys) {

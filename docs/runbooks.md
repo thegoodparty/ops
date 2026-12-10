@@ -7,6 +7,7 @@ once and say when.
 
 - [Google Workspace → Identity Center group sync: credentials](./google-group-sync-credentials.md) — the manual Google setup, the service-account key, the secret and its 90-day rotation.
 - [GCP phase 0: the deploy identity for Pulumi in `ops`](./gcp-phase-0-runbook.md) — the two Google Cloud projects, the workload identity pool and provider, the deploy service account and its binding, the two repository variables, the probe result and the undo sequence. **Performed** 2026-12-07; no alarm of its own, but it is what `deploy-gcp` fails against when its credential breaks.
+- [The Foundry (Azure) fallback](#the-foundry-azure-fallback-making-it-usable-rotating-it-and-putting-it-back) — swapping the sentinel for a real credential, the `--force-new-deployment` rotation, the network allowlist re-pin, and the hand-minted key the fallback actually uses. Below; no alarm of its own.
 
 ---
 
@@ -402,3 +403,384 @@ the next refresh recreate it empty.
 
 **Status:** not rehearsed. Written with the alarms; the commands were checked
 against the account but have not been run against a real firing.
+
+---
+
+## The Foundry (Azure) fallback: making it usable, rotating it, and putting it back
+
+**No alarm of its own.** This is the procedure for the second provider on the
+Bifrost gateway — Microsoft Foundry on Azure — and it is here because the
+provider shipped **configured and deliberately unreachable**: it is in
+`deploy-workbench/bifrost/config.json`, its credential is the sentinel
+`PLACEHOLDER-not-a-credential` in `bifrost/gateway`, and no managed virtual key
+may name it. Four operations live here, in the order somebody would need them:
+
+1. [Swap the sentinel for a real credential](#1-swap-the-sentinel-for-a-real-credential)
+2. [Rotate the client secret](#2-rotate-the-client-secret)
+3. [Re-pin the network allowlist](#3-re-pin-the-network-allowlist)
+4. [Mint a hand-minted key and smoke-test the fallback](#4-mint-a-hand-minted-key-and-smoke-test-the-fallback)
+
+Plan and reasoning: [`foundry-backup-provider.md`](./foundry-backup-provider.md).
+The resource itself: `deploy-azure/` (stack `organization/azure/main`), the
+account `goodparty-foundry` in `rg-foundry`. **Do not** add `azure` to
+`deploy-workbench/bifrost/vk-mint-template.json` or to
+`governance-overrides.json` to make the fallback reachable — those two are the
+access control, the validator refuses the second one, and the managed-key guard
+depends on them staying that way.
+
+**The account is reachable only from the gateway's NAT address.** Its network
+ACL is `defaultAction: Deny` with one `ipRules` entry, filled from the
+workbench stack's `natEgressIp` output. Every step below that expects a 401 or a
+200 from Azure will get a **403 from the network layer** if the address moved
+and nobody re-pinned it — so if a credential you know is right is refused, go to
+step 3 before you go looking for a credential fault.
+
+### 1. Swap the sentinel for a real credential
+
+The credential is an Entra service principal (`AZURE_TENANT_ID`,
+`AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`), stored in `bifrost/gateway`. The task
+definition resolves those three into the gateway container's environment, and
+`config.json` references them; the endpoint is a literal in `config.json` and is
+not part of this.
+
+**You need:** an AWS session that can write Secrets Manager in the workbench
+account (`024901689212`), which `WorkbenchAccess` deliberately cannot — use
+`/breakglass` in Slack first ([`sheriff.md`](./sheriff.md)). And the three values
+from the service principal. The gateway's own management API is reachable at
+`https://bifrost.workbench.goodparty.org`; steps 2 and 4 set `$GW` and `$TOKEN`
+for it.
+
+Write a mode-600 file with all three, and **only** those three:
+
+```sh
+umask 077
+cat > ~/.azure-foundry.env <<'EOF'
+AZURE_TENANT_ID=<tenant id>
+AZURE_CLIENT_ID=<client id>
+AZURE_CLIENT_SECRET=<client secret>
+EOF
+chmod 600 ~/.azure-foundry.env
+```
+
+Check what the script will do before it does it. `--dry-run` prints key names,
+never values. **`--force` is required here, and that is the trap:** `collect_human`
+skips any key already present when `FORCE == 0`, so against a `bifrost/gateway`
+that already holds the sentinel the script reports `already set, keeping` three
+times, writes nothing, and `--check` still passes — no signal at all that the
+real credential was never stored:
+
+```sh
+cd deploy-workbench/bifrost
+./fill-secrets.sh --env-file ~/.azure-foundry.env --force --dry-run
+```
+
+You should see all three on a `dry run: would write … to bifrost/gateway`
+line. **If a key is missing from that line, stop**: it is in `HUMAN_KEYS` but
+not in the `collect_human` call, which is the failure that pair of lists exists
+to prevent, and nothing has been written. Then write it:
+
+```sh
+./fill-secrets.sh --env-file ~/.azure-foundry.env --force
+```
+
+`--force` also regenerates `BIFROST_ADMIN_PASSWORD`, `BIFROST_SETUP_TOKEN` and
+`OAUTH2_PROXY_COOKIE_SECRET`, which is why the restart below is required rather
+than merely advisable; step 2 explains the setup-token window that opens
+between the write and the restart.
+
+`fill-secrets.sh` fetches the existing secret and merges, so the five keys
+already there are preserved. **Never** hand-write the secret with
+`put-secret-value` unless you have read §9 step 6 of the plan and are happy
+reproducing the merge: `put-secret-value` replaces the whole `SecretString`, and
+a payload holding only the three `AZURE_*` keys would drop
+`BIFROST_ENCRYPTION_KEY` — which loses every stored provider key with it.
+
+Delete the file when you are done:
+
+```sh
+rm -f ~/.azure-foundry.env
+```
+
+**The write alone changes nothing that is running.** The gateway read the
+credential when its task started, so the running task still holds the sentinel
+(or the previous secret) until it restarts. Either wait for the next deploy, or
+force it:
+
+```sh
+aws ecs update-service --cluster bifrost --service bifrost \
+  --force-new-deployment --region us-west-2
+```
+
+Confirm, in this order:
+
+```sh
+# the task is running the new revision and the deployment settled
+aws ecs describe-services --cluster bifrost --services bifrost --region us-west-2 \
+  --query 'services[0].{desired:desiredCount,running:runningCount,deployments:deployments[].status}'
+
+# the key is present in the secret by *name* (never print the value)
+aws secretsmanager get-secret-value --secret-id bifrost/gateway --region us-west-2 \
+  --query SecretString --output text | jq 'keys'
+```
+
+`--check` is the same assertion without reading values, and it now fails until
+all three keys are present:
+
+```sh
+./fill-secrets.sh --check     # exit 0 and "Every required key is present."
+```
+
+The gateway log group should show a healthy boot and `azure` in the provider
+list. Check the list explicitly, since it is the assertion that the provider
+exists at all:
+
+```sh
+TOKEN=$(aws secretsmanager get-secret-value --secret-id bifrost/gateway \
+  --region us-west-2 --query SecretString --output text | jq -r .BIFROST_SETUP_TOKEN)
+GW=https://bifrost.workbench.goodparty.org
+curl -sS "$GW/api/providers" -H "X-Bifrost-Setup-Token: $TOKEN" \
+  | jq '.providers[] | select(.name == "azure") | {name, keys: [.keys[].name], models}'
+```
+
+A missing provider here, with a healthy
+task, means the boot config did not move — check
+`BIFROST_CONFIG_VERSION` on the running task
+(`aws ecs describe-task-definition`) against
+`deploy-workbench/bifrost/config.json`'s digest, and read the plan's
+classification paragraph if they disagree. A provider present but with no
+key means the `env.AZURE_*` references resolved to nothing, which is
+the secret, not the file.
+
+### 2. Rotate the client secret
+
+**The trap, stated because it is the whole reason this step exists.** The
+credential is read when the task starts. Rotating it in Entra changes no
+`config.json`, moves no SSM parameter and registers no task revision, so the
+running task keeps using the old value and **the first cold start after the
+rotation is an outage with no deploy to blame**. There is no per-request
+credential refresh for the Azure adapter at the pinned tag. So a rotation is
+always two acts: write the new secret, then force the task.
+
+1. In Entra, add the **new** client secret to the service principal. Keep the
+   old one until step 4 passes with the new one — that overlap is the entire
+   point of a client secret over an API key.
+2. Write the new value. `--force` is the only route that rewrites an existing
+   key, and it is broader than it sounds: it regenerates
+   `BIFROST_ADMIN_PASSWORD`, `BIFROST_SETUP_TOKEN` and
+   `OAUTH2_PROXY_COOKIE_SECRET` too. Nothing breaks inference, and all three are
+   re-read at container start, which the forced redeploy below provides —
+   **but `BIFROST_SETUP_TOKEN` has a window.** The mint and the janitor read
+   that token from the same secret and fail closed against a gateway holding
+   the old one, so a janitor tick between the write and the redeploy can fail.
+   That is a red alarm nobody has to act on; the janitor is idempotent and the
+   next tick succeeds. Accept the failed tick rather than hand-editing the
+   secret.
+
+   ```sh
+   cd deploy-workbench/bifrost
+   umask 077
+   cat > ~/.azure-foundry.env <<'EOF'
+   AZURE_TENANT_ID=<tenant id>
+   AZURE_CLIENT_ID=<client id>
+   AZURE_CLIENT_SECRET=<new client secret>
+   EOF
+   chmod 600 ~/.azure-foundry.env
+   ./fill-secrets.sh --env-file ~/.azure-foundry.env --force --dry-run   # check first
+   ./fill-secrets.sh --env-file ~/.azure-foundry.env --force
+   rm -f ~/.azure-foundry.env
+   ```
+
+   `--force` is not optional, and a rotation without it is the silent failure
+   this whole step exists for: `collect_human` keeps an existing key when
+   `FORCE == 0`, so the run reports `already set, keeping` and rewrites nothing
+   while `--check` still passes.
+3. Force the task:
+
+```sh
+aws ecs update-service --cluster bifrost --service bifrost \
+  --force-new-deployment --region us-west-2
+```
+
+4. Call an Azure model through a hand-minted key (step 4) and confirm it
+   succeeds. **Only then** delete the old secret in Entra.
+
+If the smoke call fails with a 401, the running task did not restart: check
+`deployments[].rolloutState` and the task's started-at time.
+
+### 3. Re-pin the network allowlist
+
+The Foundry account allows exactly one address: the workbench VPC's NAT gateway
+elastic IP. It is read at apply time from the workbench stack's `natEgressIp`
+output, so **the fix is an apply, not a console edit** — a console edit is
+overwritten by the next one.
+
+The address moves when the NAT gateway is recreated. Nothing watches it: the
+StackReference is resolved on `deploy-azure`'s apply and never again, so a moved
+NAT leaves the ACL stale until that workflow runs. Symptom: an Azure request
+fails at the network layer with a 403 that reads like a credential fault.
+
+Find out whether it actually moved:
+
+```sh
+# the account's current allowlist
+az cognitiveservices account show -n goodparty-foundry -g rg-foundry \
+  --query properties.networkAcls.ipRules
+
+# the address the NAT actually has now
+aws ec2 describe-nat-gateways --region us-west-2 \
+  --query 'NatGateways[?State==`available`].NatGatewayAddresses[].PublicIp'
+```
+
+If they disagree, re-run the Azure deploy. The workflow is dispatched by hand
+for exactly this case:
+
+```sh
+gh workflow run deploy-azure.yml --ref main
+```
+
+Then re-check `ipRules` and make one Azure call (step 4) before closing. If the
+apply itself fails on the account, check `pulumi preview` output first: the
+account's ACL is a preserved property of the upgrade in
+`deploy-azure/foundry.ts`, and an allowlist that silently emptied is a 403 at
+the network layer, not an auth error.
+
+### 4. Mint a hand-minted key and smoke-test the fallback
+
+**This is the access path, and it is the only one.** No Lambda-managed key ever
+carries Azure: the template does not, and the validator refuses an override that
+names it. A key created by hand in the dashboard carries no Lambda marker, so
+the janitor never touches it — which is what keeps it out of a job that
+deactivates things, and here that is a feature.
+
+**The key is a credential.** It is not the service principal and does not
+replace it; it is what a client presents to the gateway. One key, held by
+whoever is on call, with an owner and an expiry.
+
+1. Get the setup token. Every non-public `/api` call needs it, because
+   dashboard auth is off (`config.json`'s `governance.auth_config.is_enabled`
+   is `false`) and the OSS setup lock is the operator proof of control.
+
+```sh
+TOKEN=$(aws secretsmanager get-secret-value --secret-id bifrost/gateway \
+  --region us-west-2 --query SecretString --output text | jq -r .BIFROST_SETUP_TOKEN)
+GW=https://bifrost.workbench.goodparty.org
+```
+
+2. Create the key, with an Azure provider config that names **exactly** the
+   deployments `utils/foundry-models.ts` lists — one today, `gpt-6.2-sol`. An
+   empty `allowed_models` is deny-by-default, so it must name one:
+
+```sh
+curl -sS -X POST "$GW/api/governance/virtual-keys" \
+  -H "X-Bifrost-Setup-Token: $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{
+    "name": "oncall-foundry",
+    "description": "hand-minted Foundry fallback key; no lambda-managed marker on purpose. Owner: <who>. Expires: <date>.",
+    "is_active": true,
+    "provider_configs": [
+      { "provider": "azure", "allowed_models": ["gpt-6.2-sol"], "key_ids": ["*"] }
+    ]
+  }' | jq '{name, description, is_active, provider_configs}'
+```
+
+**The description must not start with the Lambda marker.** A key that does is
+one the janitor will converge and eventually deactivate, which is the opposite
+of what this key is for.
+
+3. Store the returned key value in the on-call password manager, not in a shell
+   history or a repository. Nothing in this deployment stores it for you.
+
+4. **Smoke-test before anything is pointed at it.** A fallback whose credential
+   was never exercised is a fallback nobody knows is broken.
+
+```sh
+curl -sS -X POST "$GW/v1/chat/completions" \
+  -H "Authorization: Bearer $FOUNDRY_KEY" \
+  -H 'content-type: application/json' \
+  -d '{
+    "model": "gpt-6.2-sol",
+    "messages": [{ "role": "user", "content": "Reply with the single word OK." }],
+    "max_tokens": 8
+  }' | jq '{id, model, usage, choices: [.choices[].message.content]}'
+```
+
+A success is `choices[0].message.content` and a non-empty `usage`. A failure
+worth distinguishing:
+
+| Response | Meaning | Where to go |
+|---|---|---|
+| `provider_blocked` | The key does not carry an Azure `provider_configs` entry | step 2 above; re-read the create body |
+| `401` from Azure | The service principal's secret is wrong or was rotated without a restart | step 2 |
+| `403` from Azure, quickly, with no auth detail | The network ACL does not allow the NAT address | step 3 |
+| `404` deployment not found | The key names a deployment that does not exist | `utils/foundry-models.ts` and `pulumi stack output` on `organization/azure/main` |
+| `429` | Quota, not configuration | `deploy-azure/foundry.ts`'s capacity, or Azure's own quota blade |
+
+5. Confirm the call was **recorded as costing money**, which is the check that
+   the gateway can price an Azure deployment at all. Until it can, an Azure
+   request is logged at `$0` in the usage export.
+
+   The rows do not come back from the Lambda: `bifrost-usage-export` returns a
+   five-field summary (`rows`, `bytes`, `key`, `windowStart`, `windowEnd`) and
+   writes the rows to S3 as Parquet. So the check is the exported object. Invoke
+   the function, take the key it returned, and read the row out of the Parquet:
+
+```sh
+KEY=$(aws lambda invoke --function-name bifrost-usage-export \
+  --region us-west-2 /tmp/usage-export.json >/dev/null && \
+  jq -r .key /tmp/usage-export.json)
+aws s3 cp "s3://goodparty-workbench-bifrost-usage/$KEY" /tmp/usage.parquet --region us-west-2
+npx --no-install tsx -e '
+  const { parquetReadObjects } = require("hyparquet");
+  const { readFileSync } = require("node:fs");
+  const buf = readFileSync("/tmp/usage.parquet");
+  // hyparquet wants an ArrayBuffer, and readFileSync returns a Buffer, which is
+  // a typed-array *view*. Passing the view raises "First argument to DataView
+  // constructor must be an ArrayBuffer" before a row is read, so hand over the
+  // bytes it views.
+  const file = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  // The INT64 token columns read back as BigInt, which JSON.stringify refuses.
+  // Converting only BigInt leaves every other field alone; a token count is
+  // exact well inside Number.MAX_SAFE_INTEGER.
+  const bigints = (_key, value) =>
+    typeof value === "bigint" ? Number(value) : value;
+  parquetReadObjects({ file })
+    .then((rows) => rows.filter((r) => r.model === "gpt-6.2-sol"))
+    .then((rows) => console.log(JSON.stringify(rows, bigints, 2)));
+'
+```
+
+   Each row carries `cost`, `input_cost`, `output_cost`, `prompt_tokens` and
+   `completion_tokens` (`deploy-workbench/bifrost/usage-export-contract.ts`). The
+   smoke call is what makes this readable: rows are written `processing` and
+   recalculated to `success` with their cost later, so the last few seconds stay
+   `processing` until the recalc runs. Re-invoke after a while if the row is not
+   `success` yet.
+
+   A present-but-zero `cost` on a non-zero token count is the pricing gap, not a
+   failed call: either upstream has caught up since (re-run) or the model needs
+   an entry in `deploy-workbench/bifrost/model-metadata-overrides.json`. A
+   **missing row** is different — check that the smoke call was inside the
+   window and that its virtual key is the one that made it.
+
+6. **Revoking it** is `DELETE /api/governance/virtual-keys/{vk_id}`, with the
+   same header. Do that when the key's owner changes, on the expiry written into
+   its description, and after any incident that put the value somewhere it
+   should not be. Rotating a client secret does **not** invalidate this key; only
+   this call does.
+
+**Status:** written with step 5 of the plan, 2026-12-10, and **not yet
+executed end to end** — the provider it documents has no real credential in the
+gateway until that step's follow-up. Step 7 of the plan is the step that runs
+this page once and records what actually happened; until then, treat the
+commands as checked against the repository rather than against a live call.
+
+What **has** been run, on 2026-12-10, against the pinned image booted locally
+with the sentinel: `GET /health` healthy, `GET /api/providers` listing `azure`,
+`provider_blocked` from a key with no `azure` entry, an auth failure rather than
+a boot failure from a key that has one, and one reconciler tick that converged a
+hand-written `azure` entry away and refused a tampered overrides document. The
+details are in
+[`deploy-workbench/bifrost/README.md`](../deploy-workbench/bifrost/README.md),
+"The Azure provider". The steps below that need a real credential, the Azure
+network allowlist, or the live gateway are still unrun.

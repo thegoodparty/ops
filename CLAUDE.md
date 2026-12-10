@@ -58,8 +58,8 @@ decision 11 of `docs/plan-gated-merges.md`.
 
 ## Review and approval
 
-Who has to approve a PR here depends on the path, and today one path differs.
-The default branch requires one approving review plus code-owner review.
+Who has to approve a PR here depends on the path, and two paths differ now. The
+default branch requires one approving review plus code-owner review.
 `.github/CODEOWNERS` **owns every path by default**: `*` is its rule, so a human
 on `@thegoodparty/gp-contrib` must approve everything except what the opt-out
 list leaves unowned. A path with no owner satisfies the code-owner half
@@ -87,6 +87,20 @@ readers, the other components -- is infrastructure, and bot approval of it is
 accepted on purpose. The carve-out lines sit after the owner-less `/deploy/`
 line in `.github/CODEOWNERS` because the last match wins, and
 `delegate/review/codeowners.test.ts` pins both the paths and that order.
+
+`deploy-workbench/` has a **second carve-out of the same kind**, added
+2026-12-10 by step 5 of `docs/foundry-backup-provider.md`. The Azure provider
+is configured on the gateway and deliberately unreachable by a managed key,
+and the thing that has to survive a merge is the small set of files that
+decides which `provider_configs` a managed key is given: the `bifrost/`
+directory (the validator, `UNMANAGED_PROVIDERS`, the template and overrides
+documents, the mint and janitor cores), `deploy-workbench/governance-parameters.ts`
+and the `scripts/preflight-governance.ts` preflight (the two callers), the two
+Lambda modules, `deploy-workbench/index.ts` (the only call site), and the tests
+that pin what those publish. The directory itself is still de-owned; the rest
+of the tree is unchanged. Without it, two bot-approved PRs -- delete the
+refusal, then add `azure` to `governance-overrides.json` -- would give every
+managed key Azure with no human in either.
 
 Every other path -- this file, `docs/`, `delegate/`, `.github/`, `utils/`,
 `scripts/`, anything else -- still needs a human on `@thegoodparty/gp-contrib`,

@@ -1,8 +1,8 @@
 # Who must approve what in this repo.
 #
 # The default is a human on @thegoodparty/gp-contrib: `*` below owns every
-# path, and the opt-out list after it -- one path, deliberately -- is the
-# entire set of paths that can merge on a bot approval. The ruleset on the
+# path, and the opt-out list after it -- four trees, with two carve-outs -- is
+# the entire set of paths that can merge on a bot approval. The ruleset on the
 # default branch requires one approving review and code-owner review, and a
 # path with no owner satisfies the code-owner half vacuously, so a pattern with
 # no owners opts a path out.
@@ -31,7 +31,9 @@
 # as one decision:
 #
 # - `/deploy-workbench/` -- de-owned 2026-10-29, the first, on its own, ahead
-#   of the evidence bar the plan set.
+#   of the evidence bar the plan set. **Re-owned in part on 2026-12-10** by
+#   step 5 of `docs/foundry-backup-provider.md`: the directory and nine files
+#   inside it are back under a human, for the managed-key guard below.
 # - `/deploy/`, `/deploy-org/`, `/deploy-infrastructure/` -- de-owned together
 #   on 2026-10-30, in one PR, on the engineer's call to batch them. `/deploy/`
 #   is de-owned except for the carve-out below, which keeps the reviewer's own
@@ -62,10 +64,11 @@
 # ## The carve-out: delegate logic and authority stay human-owned
 #
 # De-owning `deploy/` does not de-own the reviewer's own logic or its own
-# authority. Seven paths inside it, and two in `deploy-infrastructure/`, stay human-owned. They are listed *after*
-# the owner-less lines at the bottom of this file, because the last pattern
-# matching a changed path wins: placed before `/deploy/`, the same block would
-# be overridden and silently resolve to unowned.
+# authority. Seven paths inside it, and two in `deploy-infrastructure/`, stay
+# human-owned. They are listed *after* the owner-less lines at the bottom of
+# this file, because the last pattern matching a changed path wins: placed
+# before `/deploy/`, the same block would be overridden and silently resolve to
+# unowned.
 #
 # - `deploy/components/worker.ts` -- the reviewer's task definition, and where
 #   its logic is bound to infrastructure. `image: config.imageUri` is what
@@ -104,6 +107,71 @@
 # `authority` are carved out. Widening this list is a human-reviewed change
 # like any other entry.
 #
+# ## The second carve-out: the managed-key guard's call chain
+#
+# `deploy-workbench/` is de-owned, and the managed-key guard inside it is not.
+# Step 5 of `docs/foundry-backup-provider.md` re-owned the directory and nine
+# files, on 2026-12-10, and the reason is that the guard is not an enforcement
+# layer: Bifrost refuses an Azure request on its own, and what has to survive a
+# merge is the set of files that decide which `provider_configs` a managed key
+# is given. `UNMANAGED_PROVIDERS` and the override refusal live in
+# `bifrost/governance-desired-state.ts`; the template and the overrides document
+# are its two inputs; `bifrost/vk-mint-core.ts` and `bifrost/vk-janitor-core.ts`
+# compose and send them; the two Lambda modules decide which entry point runs;
+# and `index.ts` is the only call site of `createBifrostGovernanceParameters`.
+#
+# Without the re-own there is a two-PR route to Azure in every managed key with
+# no human review in either: delete the refusal, then add `azure` to
+# `governance-overrides.json`, or delete the template's disjointness assertion
+# and add it there instead. Neither PR would touch the validator if the guard
+# were the only thing owned, and the janitor re-sends the template composed into
+# every key on every tick — so "maintained", not merely "survived".
+#
+# The `deploy-workbench/` root is deliberately *not* re-owned whole: that would
+# reverse the 2026-10-29 de-own for the whole project, which this plan has no
+# basis to do. The files that can put `azure` into a managed key are enumerable,
+# and the guard is enforced in more than one place so a gap in this list is not
+# the last word:
+#
+# - the **composition path** is owned: the validator, the two documents, and the
+#   `governance-desired-state.ts` both callers go back through;
+# - **`composeGovernanceDesiredState` refuses an unmanaged provider itself**, not
+#   only the validator it normally follows. That is what a running Lambda goes
+#   through, and it matters because the janitor and the mint read the published
+#   parameters and cast them to their types rather than re-validating: a write
+#   straight to `/bifrost/governance-overrides` bypasses every check this list
+#   protects. The remaining hole is the two owner-less things the job runs:
+#   `deploy-workbench/deploy.sh` and the scripts beside it that the workflow
+#   invokes, `scripts/verify-service.ts` and `scripts/verify-convergence.ts`.
+#   They run under a deploy role that can reach SSM, so repointing one at a
+#   `put-parameter` is a route no pattern here covers. The workflow file that
+#   invokes them, `.github/workflows/deploy-workbench.yml`, is **not** part of
+#   that hole: `.github/` stays on the opt-out list's other side and the default
+#   `*` owns every workflow here, so changing which commands the job runs still
+#   needs a human. The runtime refusal is what makes the owner-less pair fail
+#   closed instead of giving every key Azure, and it is the reason the plan's
+#   "no managed key reaches this provider" holds without depending on this file
+#   being complete.
+#
+# - `deploy-workbench/bifrost/` -- the validator, the two documents, the mint
+#   and janitor cores and handlers, the observed-state module, and their tests.
+# - `deploy-workbench/governance-parameters.ts` and its test -- the Pulumi
+#   call site that runs the validation before the parameter is written.
+# - `deploy-workbench/scripts/preflight-governance.ts` and
+#   `deploy-workbench/preflight-governance.test.ts` -- the deploy-time shape
+#   and membership check, the second caller.
+# - `deploy-workbench/bifrost-vk-mint.ts` and `deploy-workbench/bifrost-vk-janitor.ts`
+#   -- the two modules that set the Lambda entry points and the parameter names.
+# - `deploy-workbench/index.ts` -- the only call site of
+#   `createBifrostGovernanceParameters`, the wiring itself.
+# - `deploy-workbench/bifrost-vk-mint.test.ts` and
+#   `deploy-workbench/bifrost-vk-janitor.test.ts` -- the tests that pin what the
+#   parameters publish and that `index.ts` still calls it.
+#
+# The block sits after the owner-less lines, because the last match wins:
+# placed before `/deploy-workbench/`, every one of these would resolve back to
+# unowned.
+#
 # ## The test for an opt-out
 #
 # Ask what credential the path can reach, not whether it is application code.
@@ -129,8 +197,10 @@
 # - `deploy/`, `deploy-org/`, `deploy-infrastructure/` -- every Pulumi
 #   project, not just the role and permission-set files. A new component that
 #   mints an IAM role is one `index.ts` import away. `deploy-workbench/` is the
-#   fourth. All four are no longer owned: the test did not stop applying to
-#   them, and the evidence decision is in `docs/plan-gated-merges.md`.
+#   fourth, and no longer owned as a whole: the test did not stop applying to
+#   it, the evidence decision is in `docs/plan-gated-merges.md`, and the
+#   managed-key guard's call chain inside it is re-owned by the second
+#   carve-out above.
 # - `utils/` -- `deploy/components/identity-center/policies.ts` imports
 #   `bedrockInvokeResources` from `utils/bedrock-models.ts`, and the account
 #   ids in `utils/accounts.ts` feed the same permission set's resource ARNs.
@@ -183,3 +253,19 @@
 /deploy/components/ci-roles/policies.ts    @thegoodparty/gp-contrib
 /deploy-infrastructure/delegate-bedrock.ts       @thegoodparty/gp-contrib
 /deploy-infrastructure/delegate-bedrock.test.ts  @thegoodparty/gp-contrib
+
+# The managed-key guard's call chain, re-owned by step 5 of
+# `docs/foundry-backup-provider.md`. After the owner-less `/deploy-workbench/`
+# line above, so the last match wins: moved above it, every pattern here would
+# resolve back to unowned. See "The second carve-out" above for why each is
+# here and why the directory is not re-owned whole.
+/deploy-workbench/bifrost/                        @thegoodparty/gp-contrib
+/deploy-workbench/governance-parameters.ts        @thegoodparty/gp-contrib
+/deploy-workbench/governance-parameters.test.ts   @thegoodparty/gp-contrib
+/deploy-workbench/scripts/preflight-governance.ts @thegoodparty/gp-contrib
+/deploy-workbench/preflight-governance.test.ts    @thegoodparty/gp-contrib
+/deploy-workbench/bifrost-vk-mint.ts              @thegoodparty/gp-contrib
+/deploy-workbench/bifrost-vk-janitor.ts           @thegoodparty/gp-contrib
+/deploy-workbench/index.ts                        @thegoodparty/gp-contrib
+/deploy-workbench/bifrost-vk-mint.test.ts         @thegoodparty/gp-contrib
+/deploy-workbench/bifrost-vk-janitor.test.ts      @thegoodparty/gp-contrib

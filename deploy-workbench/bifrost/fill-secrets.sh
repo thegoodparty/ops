@@ -16,7 +16,8 @@
 #
 #   bifrost/gateway        BIFROST_ENCRYPTION_KEY, BIFROST_ADMIN_USERNAME,
 #                          BIFROST_ADMIN_PASSWORD, BIFROST_SETUP_TOKEN,
-#                          FIREWORKS_API_KEY
+#                          FIREWORKS_API_KEY, AZURE_TENANT_ID,
+#                          AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
 #   bifrost/oauth2-proxy   OAUTH2_PROXY_CLIENT_ID, OAUTH2_PROXY_CLIENT_SECRET,
 #                          OAUTH2_PROXY_COOKIE_SECRET
 #
@@ -60,6 +61,16 @@ HUMAN_KEYS=(
   FIREWORKS_API_KEY
   ANTHROPIC_API_KEY
   OPENAI_API_KEY
+  # Step 5 of `docs/foundry-backup-provider.md`: the Azure provider's Entra
+  # service principal. Human-supplied, never from argv, like the two above.
+  # Step 5 ships them as the sentinel `PLACEHOLDER-not-a-credential`, which is
+  # accepted here because the alternative is an empty value — and this script
+  # cannot write one (`ask()` leaves a key unset on empty input,
+  # `read_env_file` drops `KEY=`, and `collect_human` leaves it absent), while
+  # `missingSecretKeys` fails the deploy for a key the task definition names.
+  AZURE_TENANT_ID
+  AZURE_CLIENT_ID
+  AZURE_CLIENT_SECRET
 )
 # The plan names Fireworks as the provider. ANTHROPIC_API_KEY and
 # OPENAI_API_KEY above are only accepted if a harness needs those direct
@@ -74,6 +85,14 @@ REQUIRED_KEYS=(
   OAUTH2_PROXY_CLIENT_ID
   OAUTH2_PROXY_CLIENT_SECRET
   OAUTH2_PROXY_COOKIE_SECRET
+  # Step 5 of `docs/foundry-backup-provider.md`. Required because the task
+  # definition injects them (`GATEWAY_SECRET_KEYS` in `ecs.ts`): ECS fails the
+  # task at launch for a missing JSON key, and `preflight-secrets.ts` fails the
+  # deploy earlier for the same reason. `--check` failing until they are
+  # written is the same failure surfaced where somebody is already looking.
+  AZURE_TENANT_ID
+  AZURE_CLIENT_ID
+  AZURE_CLIENT_SECRET
 )
 
 MODE=fill
@@ -532,9 +551,18 @@ ensure_generated BIFROST_ADMIN_PASSWORD "$(gen_password)" 1
 ensure_generated BIFROST_SETUP_TOKEN "$(gen_secret)" 1
 
 if [[ $MODE == fill ]]; then
-  collect_human FIREWORKS_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY
+  # The three `AZURE_*` names are here as well as in `HUMAN_KEYS`, and the
+  # duplication is the point: `HUMAN_KEYS` is only the `--env-file` allow-list,
+  # so a name added there and not here is a key the script never prompts for
+  # and never writes. `fill-secrets.test.ts` drives `--dry-run --env-file` to
+  # keep the two lists in step.
+  collect_human FIREWORKS_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY \
+    AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
 else
   echo "  FIREWORKS_API_KEY: skipped (--generated-only)"
+  echo "  AZURE_TENANT_ID: skipped (--generated-only)"
+  echo "  AZURE_CLIENT_ID: skipped (--generated-only)"
+  echo "  AZURE_CLIENT_SECRET: skipped (--generated-only)"
 fi
 
 commit "$GATEWAY_SECRET" "$GATEWAY_DESCRIPTION"

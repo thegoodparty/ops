@@ -8,13 +8,15 @@ holds the gateway's repo-owned configuration and the two sidecar-specific
 files that belong in review:
 
 - `config.json` — the non-secret Bifrost configuration (phase 2 item 10):
-  both stores, providers, client settings and the `governance` block. See
+  both stores, the providers, client settings and the `governance` block. See
   "`config.json`" below.
 - `config.test.ts` — the checks that keep `config.json` honest: valid JSON,
-  both providers, both stores in Postgres, every `env.` reference a name the
+  every provider a served class or an explicitly unmanaged one, both stores in
+  Postgres, every `env.` reference a name the
   deployment actually provides, no credential literal, the per-provider model
   rules (`global.` Bedrock profiles only, Fireworks US router ids and
-  the `us.api.fireworks.ai` endpoint, and the agreed class set pinned as
+  the `us.api.fireworks.ai` endpoint, Azure's endpoint literal and its
+  `FOUNDRY_DEPLOYMENTS` names, and the agreed class set pinned as
   literals), and Bedrock's `global.` profiles matching `utils/bedrock-models.ts`
   exactly (the list the task role's IAM is built from, alongside the
   `bedrock:ListFoundationModels` grant that renders it).
@@ -215,15 +217,77 @@ a later tag. It holds:
   left alone; an empty one prunes.
 
 **What is injected by env.** No secret is in the file. Every credential is an
-`env.NAME` reference, and the names come from two places: the five keys in
+`env.NAME` reference, and the names come from two places: the eight keys in
 `bifrost/gateway` that `fill-secrets.sh` writes
 (`BIFROST_ENCRYPTION_KEY`, `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD`,
-`BIFROST_SETUP_TOKEN`, `FIREWORKS_API_KEY`), and the task definition's own
-environment for the Postgres connection (`PG_HOST`, `PG_PORT`, `PG_USER`,
-`PG_DATABASE`). Bedrock has no entry because its credential is the role.
-`config.test.ts` fails on a reference to a name neither provides, and
+`BIFROST_SETUP_TOKEN`, `FIREWORKS_API_KEY`, and step 5 of the Foundry plan's
+`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`), and the task
+definition's own environment for the Postgres connection (`PG_HOST`, `PG_PORT`,
+`PG_USER`, `PG_DATABASE`). Bedrock has no entry because its credential is the
+role. `config.test.ts` fails on a reference to a name neither provides, and
 `deploy-workbench/ecs.test.ts` fails on a name the task definition does not
 inject.
+
+**The Azure provider, and why it cannot serve a managed key.** `providers.azure`
+(step 5 of [`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md))
+carries one key: the endpoint as a literal (it is a `SecretVar` that accepts
+one, and it is a public hostname, so it belongs in the reviewed file rather than
+the gateway secret), the three credentials as `env.` references, and
+`models` naming exactly the deployments `utils/foundry-models.ts` creates.
+The credential is the sentinel `PLACEHOLDER-not-a-credential` in
+`bifrost/gateway` until the plan's step 6 writes the real service principal, so
+the provider is listed by the gateway and **cannot serve a request** either way:
+no Lambda-managed key's `provider_configs` names `azure`, and the override
+validator refuses one that does. The two places that could grant it are
+`vk-mint-template.json` and `governance-overrides.json`, and both are guarded —
+the template by the parity test's `UNMANAGED_PROVIDERS` check, the overrides by
+`checkProviderConfig`'s refusal, and either document at composition time by
+`composeGovernanceDesiredState`.
+
+The provider block is **boot-only** in the digest's classification
+(`providers.*.keys[].azure_key_config` in `BIFROST_BOOT_ONLY_PATHS`), because
+the reconciler cannot create a provider and these values are not on any path it
+converges; an unclassified block would update the SSM parameter and never roll
+the task. The credential is **not** built at start: `NewAzureProvider`
+constructs HTTP clients and copies the network config, and
+`azidentity.NewClientSecretCredential` is reached only from `getOrCreateAuth`
+inside `getAzureAuthHeaders`, which a request drives. A sentinel therefore boots
+healthy and fails at the first request, which is what the boot below shows.
+
+**Booted, not just read.** 2026-12-10, the pinned image
+(`maximhq/bifrost:v2.7.0`, arm64 manifest) was extracted and run natively
+against this `config.json` with the three `AZURE_*` variables set to the
+sentinel and both stores pointed at local SQLite (no Postgres in the sandbox;
+nothing in provider construction depends on the store backend). Results:
+
+- `GET /health` answered `200`, `{"status":"ok"}`; startup logged
+  `successfully started bifrost`. The sentinel alone does not fail a boot.
+- `GET /api/providers` listed `azure` alongside `bedrock` and `fireworks`.
+- An inference request naming `azure/gpt-6.2-sol` from a virtual key whose
+  `provider_configs` omits `azure` was refused
+  `403 provider_blocked`: `"Provider 'azure' is not allowed for virtual key
+  '…'"`. That is the permit gate the plan's §2 trace predicts, observed.
+- The same request from a hand-minted key **with** an `azure` entry reached the
+  adapter and failed at authentication
+  (`AADSTS90002: Tenant 'placeholder-not-a-credential' not found`) — so the
+  sentinel's exposure is an auth failure, and the ordering the plan rests on
+  holds: unreachable by a managed key first, credential second.
+- `GET /api/models/details` returned Azure's `gpt-6.2-sol` with a price
+  (input `$2/Mtok`, output `$10/Mtok`, 922K window), i.e. the datasheet at the
+  pinned tag already carries the row (`PROVISIONAL` upstream).
+- The reconciler was driven against that gateway twice: a managed key holding a
+  hand-written `azure` entry was converged to the template's
+  `bedrock, fireworks` in one tick (`changed: 1`), the next tick was
+  `unchanged: 1`, and a tampered overrides document naming `azure` was refused
+  by `composeGovernanceDesiredState` with the key left at `bedrock, fireworks`.
+
+That covers the boot, the `provider_blocked` negative test and one janitor
+convergence tick. It does not cover the deploy-shaped run: no Postgres, no
+Secrets Manager, no ECS, and the sentinel in `bifrost/gateway` is still
+unwritten.
+
+The procedure for making the fallback usable is in
+[`docs/runbooks.md`](../../docs/runbooks.md), "The Foundry (Azure) fallback".
 
 ## The database password
 
@@ -334,7 +398,7 @@ the account's `aws/ssm` key — either a wildcard key resource or a deploy-time
 **Advanced** tier, which holds 8 KiB, since step 1 of
 [`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md) moved
 it there: the standard tier's 4 KiB did not hold the Azure provider block that
-plan adds. The file is **3,689 bytes**, so there are 4,503 bytes left rather
+plan adds. The file is **4,598 bytes**, so there are **3,594 bytes** left rather
 than the 407 the standard tier gave — and rather than the room one earlier
 version of this paragraph claimed. The 4 KiB room was recovered rather than
 always there: the file sat at 4,085 bytes, 11 under that ceiling, until the
@@ -360,9 +424,15 @@ file**: step 1 of [`docs/bifrost-reconciler.md`](../../docs/bifrost-reconciler.m
 narrowed it to the boot-only subset, computed from the parsed JSON against a
 committed allowlist of leaf paths (`BIFROST_BOOT_ONLY_PATHS` in `ecs.ts`). What
 is boot-only is the two store connection blocks, `encryption_key`, `setup_token`,
-`source_of_truth` and `providers.*.keys[].value`; a change to any of those still
+`source_of_truth`, `providers.*.keys[].value` and — since step 5 of the Foundry
+plan — `providers.*.keys[].azure_key_config`; a change to any of those still
 registers a new task-definition revision and the service's stop-before-start
-rollout picks it up. A change to the live subset — client config, the framework
+rollout picks it up. The Azure block is boot-only because every leaf of it is
+read when the provider is constructed, and the reconciler cannot create a
+provider: misclassifying it would update the SSM parameter, roll nothing, and
+leave every check green, which is why `ecs.test.ts` asserts it against the
+digest's own input rather than only against the rule list. A change to the live
+subset — client config, the framework
 pricing block, provider metadata, a key's models/aliases/weight, the model
 catalog, governance — no longer moves the digest, so it does not roll the task.
 **Until the reconciler lands (steps 3 to 5 of the same plan) that also means such
@@ -472,6 +542,12 @@ and the sentinel is refused anywhere else, because a second spelling for "keep
 the template's" would invite a reader to think the two differ. Naming
 `provider_configs` replaces the whole list: it is a replacement set on Bifrost's
 wire, so an override that narrows one provider states the whole list it means.
+It **cannot** name a provider in `UNMANAGED_PROVIDERS` — `azure` today — and the
+refusal is what keeps a one-line document edit from giving one person, and then
+every managed key on the next tick, a provider the plan keeps unreachable.
+Allowing such an override is a deliberate change to
+`governance-desired-state.ts` and to `docs/foundry-backup-provider.md`, not an
+document edit.
 
 The reason it is a second parameter and not more of the first is that the two
 governance documents have separate lifetimes: a per-person budget change and a
@@ -487,7 +563,8 @@ Validation has two halves, and the split is the point:
 
 - the **shape** — an unknown field, a malformed budget, a duplicate
   `reset_duration`, an `inherit` where it cannot be honoured, an email that is
-  not lowercase — runs in the Pulumi program, so a malformed file fails a
+  not lowercase, and a provider in `UNMANAGED_PROVIDERS` — runs in the Pulumi
+  program, so a malformed file fails a
   preview and a test, in the credential-free job;
 - **membership** in the `Engineers` group is a directory read, so it runs in
   `scripts/preflight-governance.ts` from `deploy.sh`, before the apply that would
