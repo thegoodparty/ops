@@ -1022,6 +1022,7 @@ export const runReview = async (args: {
       line: f.line,
       url: f.commentId ? commentUrl(repo, prNumber, f.commentId) : undefined,
     })),
+    humanApproval: output.humanApproval,
   });
 
   // A review of a sha that is no longer the tip is superseded: the author has
