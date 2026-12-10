@@ -68,12 +68,13 @@ const runOne = async <Intake, Input, Output>(
   agent: Agent<Intake, Input, Output>,
   c: EvalCase<Intake, unknown>,
   options: RunInputs<Intake, Input, Output>,
+  attempt: number,
 ): Promise<Output> => {
-  const log = runLogger(agent.id, c.id)
+  const log = runLogger(agent.id, `${c.id}#${attempt}`)
   const result = await runAgent(agent, c.request, log, {
     world: { instant: c.world.instant, pages: c.world.pages ?? {} },
     resolveModel: options.resolveModel ?? resolveModel,
-    runId: c.id,
+    runId: `${c.id}#${attempt}`,
     // The suite's tools win over the agent's, which is what makes a case hermetic
     // without pinning the path the agent took.
     tools: options.tools,
@@ -111,19 +112,22 @@ export const defineAgentEvalSuite = <Intake, Input, Output, Expected>(
         // Every attempt must match, and any mismatch fails the test. A case that
         // agreed twice and disagreed once is a flaky agent, and reporting it as a
         // pass is how a suite stops meaning anything.
-        const failures: string[] = []
-        for (let attempt = 1; attempt <= attempts; attempt++) {
-          const answer = await runOne(
-            agent,
-            c as EvalCase<Intake, unknown>,
-            options,
-          )
-          if (!options.matches(answer, c.expect)) {
-            failures.push(
-              `attempt ${attempt} of ${attempts} did not match.\n  expected: ${JSON.stringify(c.expect)}\n  got: ${JSON.stringify(answer)}`,
-            )
-          }
-        }
+        //
+        // In parallel: an attempt is an independent run against its own frozen
+        // world, so serialising them only makes a suite wait. Each attempt gets
+        // its own numbered run id so a record or a log line is still attributable.
+        const answers = await Promise.all(
+          Array.from({ length: attempts }, (_, index) =>
+            runOne(agent, c as EvalCase<Intake, unknown>, options, index + 1),
+          ),
+        )
+        const failures = answers.flatMap((answer, index) =>
+          options.matches(answer, c.expect)
+            ? []
+            : [
+                `attempt ${index + 1} of ${attempts} did not match.\n  expected: ${JSON.stringify(c.expect)}\n  got: ${JSON.stringify(answer)}`,
+              ],
+        )
         assert.deepEqual(
           failures,
           [],
