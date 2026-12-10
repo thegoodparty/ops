@@ -1,7 +1,13 @@
 import { NoOutputGeneratedError, Output, generateText, stepCountIs } from "ai";
 import type { LanguageModel, ModelMessage } from "ai";
 import { buildTools } from "../../tools";
-import { PROVIDER_OPTIONS, resolveModel } from "./providers";
+import {
+  bedrockMaxOutputTokens,
+  PROVIDER_OPTIONS,
+  isBedrockKey,
+  resolveModel,
+  withBedrockCachePoint,
+} from "./providers";
 import { schemaValidator } from "./schema-validator";
 import type {
   ChildFailure,
@@ -126,6 +132,9 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
     const result = await generateText({
       model: (deps.provider ?? ((modelId: string) => resolveModel(modelId)))(spec.model),
       providerOptions: PROVIDER_OPTIONS,
+      // Bedrock gets no output cap unless one is sent, and its default cuts a
+      // review step off mid tool call (`bedrockMaxOutputTokens`).
+      ...(isBedrockKey(spec.model) ? { maxOutputTokens: bedrockMaxOutputTokens(spec.model) } : {}),
       system: spec.systemPrompt,
       messages,
       // The contract's `ToolSet` is a loose description of a tool, not the SDK's
@@ -140,11 +149,14 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       // when the last step finishes on `stop` rather than on a tool call. So the
       // final step gets no tools, which leaves the object the only thing the
       // model can return. `stopWhen` bounds the loop; this makes the last step
-      // answer.
-      prepareStep: ({ stepNumber }) =>
-        spec.output !== undefined && stepNumber >= spec.maxSteps - 1
+      // answer. A `bedrock:` model also gets its cache point here, on whatever
+      // the step's last message is (`withBedrockCachePoint`).
+      prepareStep: ({ stepNumber, messages: stepMessages }) => ({
+        ...(isBedrockKey(spec.model) ? { messages: withBedrockCachePoint(stepMessages) } : {}),
+        ...(spec.output !== undefined && stepNumber >= spec.maxSteps - 1
           ? { activeTools: [], toolChoice: "none" as const }
-          : {},
+          : {}),
+      }),
       ...(spec.output !== undefined
         ? { output: Output.object({ schema: schemaValidator(spec.output.schema) }) }
         : {}),

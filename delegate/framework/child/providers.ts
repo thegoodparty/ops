@@ -1,7 +1,7 @@
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createFireworks } from "@ai-sdk/fireworks";
-import type { LanguageModel } from "ai";
+import type { LanguageModel, ModelMessage } from "ai";
 
 // Which provider a model key names.
 //
@@ -32,13 +32,75 @@ const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
  * 40-file PR cost more than the $10 spend cap before it answered. A top-level
  * `cacheControl` puts one breakpoint on the last block, and the provider moves
  * it forward as the conversation grows, so each tool step reads the previous
- * step's prompt at the cache rate. Bedrock does not read this key; caching
- * there is a separate `cachePoint` and is checked in Stage B's cost read.
+ * step's prompt at the cache rate. Bedrock does not read this key: there the
+ * breakpoint is a `cachePoint` on a message, which `withBedrockCachePoint` adds.
  */
 export const PROVIDER_OPTIONS = {
   anthropic: { cacheControl: { type: "ephemeral" } },
   bedrock: { structuredOutputMode: "outputFormat" },
 } as const;
+
+/**
+ * The step's messages with a Bedrock cache point on the last one.
+ *
+ * `@ai-sdk/amazon-bedrock` has no request-level cache option and does not
+ * translate Anthropic's `cacheControl`: it writes a `cachePoint` block only
+ * where a message's own `providerOptions.bedrock.cachePoint` asks for one. So
+ * without this every step of a `bedrock:` run pays the full input rate for the
+ * whole conversation, which is the spend-cap failure `PROVIDER_OPTIONS`
+ * describes. Called per step from `prepareStep`, whose messages override is
+ * that step's alone, so the point moves forward with the conversation and a
+ * request never carries more than this one (Bedrock allows four). The point
+ * covers everything before it, tools and system included. The input is not
+ * mutated: it is the SDK's own history.
+ */
+export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] => {
+  const last = messages.at(-1);
+  if (last === undefined) return messages;
+  const marked = {
+    ...last,
+    providerOptions: {
+      ...last.providerOptions,
+      bedrock: { ...last.providerOptions?.bedrock, cachePoint: { type: "default" } },
+    },
+  } as ModelMessage;
+  return [...messages.slice(0, -1), marked];
+};
+
+/**
+ * The output cap a `bedrock:` call sends, unless `bedrockMaxOutputTokens` names
+ * a larger one for its model.
+ *
+ * `@ai-sdk/amazon-bedrock` sends no `maxTokens` unless one is given, and
+ * Bedrock's default is far below what a review step needs: in the first Stage
+ * B eval, 47 of the runs that ended with no review stopped on a step that
+ * finished on `length` partway through a tool call. `@ai-sdk/anthropic` sends
+ * the model's whole 128k on its own, but Bedrock reserves `maxTokens` against
+ * the tokens-per-minute quota when a call starts, and a review fans out to
+ * parallel subagents, so 128k per subagent call would throttle on reservations
+ * no step uses.
+ */
+export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000;
+
+/**
+ * The cap Opus gets: the model's whole 128k, as on Anthropic.
+ *
+ * Opus 5.5 always thinks (thinking cannot be disabled), and thinking tokens
+ * count against `maxTokens`. At 32k the orchestrator's final structured answer
+ * ran out on `length` partway through the JSON in production, failing the run
+ * with "could not parse the response": five runs between Dec 8 and Dec 10, all
+ * the orchestrator's last step, and none in the two weeks before on Anthropic's
+ * 128k. Opus is one call at a time per review (the orchestrator), and its
+ * quota is 30M tokens per minute, so the reservation does not throttle.
+ */
+export const BEDROCK_OPUS_MAX_OUTPUT_TOKENS = 128_000;
+
+/** The output cap for a `bedrock:` key. */
+export const bedrockMaxOutputTokens = (key: string): number =>
+  key.includes("claude-opus") ? BEDROCK_OPUS_MAX_OUTPUT_TOKENS : BEDROCK_MAX_OUTPUT_TOKENS;
+
+/** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint` and `bedrockMaxOutputTokens`. */
+export const isBedrockKey = (key: string): boolean => key.startsWith("bedrock:");
 
 let parsedProfiles: { raw: string; map: Record<string, string> } | undefined;
 
