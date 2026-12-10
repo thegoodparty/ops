@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it } from 'node:test'
@@ -84,5 +84,20 @@ it('reviews pinned Git objects and reproduces a synthetic head without checking 
     assert.match(String(await tools.mcp__git__git_show.execute!({ ref: baseSha, path: 'main.txt' }, call)), /base/)
     assert.match(String(await tools.mcp__git__git_log.execute!({ maxCount: 1 }, call)), /simulated review change/)
     assert.match(String(await tools.mcp__git__git_blame.execute!({ path: 'main.txt', startLine: 2 }, call)), /reviewed/)
+  }
+})
+
+it('owns its case corpus rather than reading delegate’s', () => {
+  // A port that read its cases out of the thing it is meant to replace would move
+  // whenever that thing moved, and no two runs would be about the same PRs. The
+  // corpus is copied in, so this agent's grade is its own.
+  const owned = join(__dirname, 'pr-reviewer', 'cases')
+  const manifest = JSON.parse(readFileSync(join(owned, 'manifest.json'), 'utf8')) as {
+    id: string
+    bundle: string
+  }[]
+  assert.equal(manifest.length, 49)
+  for (const entry of manifest) {
+    assert.ok(existsSync(join(owned, entry.bundle)), `${entry.id} has no bundle beside the manifest`)
   }
 })

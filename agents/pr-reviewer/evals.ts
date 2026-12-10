@@ -43,12 +43,14 @@ const matches = (answer: ReviewOutput, expected: Expected): boolean => {
     .filter((flag) => flag !== undefined)
   const verdict = flags.length > 0 ? 'flag' : answer.findings.length > 0 ? 'block' : 'approve'
   if (verdict !== expected.verdict) return false
-  if (expected.verdict === 'flag') return flags.includes(expected.reason)
+  // A flag case's reason names the flag itself, so there is no prose to compare.
+  if (expected.verdict === 'flag') return expected.reason !== undefined && flags.includes(expected.reason)
   if (expected.verdict === 'approve') return true
   if (answer.findings.some((finding) => expected.noFindingIn?.includes(finding.path))) return false
+  if (expected.reason === undefined) return false
   return answer.findings.some((finding) => covers(
     [finding.path, finding.body, finding.suggestion].filter(Boolean).join(' '),
-    expected.reason,
+    expected.reason as string,
   ))
 }
 
