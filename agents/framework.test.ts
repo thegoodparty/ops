@@ -132,11 +132,49 @@ describe('the tools a run uses', () => {
 
     assert.equal(supplied, 1)
     assert.deepEqual(toolCalls, [{
-      world: { instant, pages: { prepared: '<body>prepared</body>', fixture: '<body>fixture</body>' } },
+      world: {
+        instant,
+        pages: { prepared: '<body>prepared</body>', fixture: '<body>fixture</body>' },
+        // Always present, empty when nothing prepared a checkout.
+        checkouts: {},
+      },
       // Whatever prepare returns reaches the tools verbatim; there is no second
       // schema between them to strip anything.
       input: { body: 'prepared', discarded: true },
     }])
+  })
+})
+
+describe('the world a run builds', () => {
+  it('carries every field prepare put in it', async () => {
+    // A field on `World` that this merge forgets is silent: the tools see an empty
+    // object and the model reports that the run had nothing to read. `checkouts`
+    // shipped that way once.
+    const checkout = { repo: 'x/y', dir: '/tmp/x', sha: 'abc' }
+    let seen: unknown
+    const agent = fakeAgent('world-merge', {
+      prepare: () => ({ input: { body: 'prepared' }, world: { checkouts: { 'x/y': checkout } } }),
+      tools: (world: { checkouts?: unknown }) => {
+        seen = world.checkouts
+        return {} as never
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v1',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => {
+            throw new Error('model reached')
+          },
+          doStream: async () => {
+            throw new Error('model reached')
+          },
+        }) as never,
+    })
+    assert.deepEqual(seen, { 'x/y': checkout })
   })
 })
 
