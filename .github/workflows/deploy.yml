@@ -85,11 +85,13 @@ jobs:
       # `dist/delegate/` out of this checkout. Test execution, which does run
       # repository code, is in the `test` job above and gates this one.
       #
-      # Nothing here generates `agents/index.ts` either. The only reference to it
-      # is a side-effect import in the agent entry points, which `tsc` does not
-      # resolve, so the build succeeds without it. Generating it in this job would
-      # run repository code beside an OIDC token for no gain.
+      # `agent:codegen` is the one generated file the build needs, and it is a
+      # committed script this job now runs — so it is repository code, and it is
+      # listed in `package.json`'s code-owned set. It reads only the directory
+      # listing under `agents/` and writes one file, with no network and no
+      # credentials, and the `test` job has already run it before this one.
       - run: npm ci
+      - run: npm run agent:codegen
       - run: npm run build
 
       # No deploy role on pull_request. Both the ECR push and the deploy are
