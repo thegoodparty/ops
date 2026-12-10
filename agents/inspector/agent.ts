@@ -53,10 +53,18 @@ export const InspectorInput = z.object({
 
 export type InspectorInput = z.infer<typeof InspectorInput>
 
-// The two repos a bug about a rendered value can live in: the product code that
-// renders it and the pipeline that produces what it renders. An agent that has to
-// guess which one is at fault cannot answer.
-export const REPOS = ['thegoodparty/omni', 'thegoodparty/gp-data-platform'] as const
+// The repos a bug can live in, all three checked out for every run.
+//
+// `omni` renders the value, `gp-data-platform` produces what it renders, and `ops`
+// is the automation around both — an agent judging whether a fix stuck has to be
+// able to read the thing that shipped it, not just the code it changed. Three
+// shallow checkouts is a few seconds; guessing wrong is a verdict built on not
+// having looked.
+export const REPOS = [
+  'thegoodparty/omni',
+  'thegoodparty/gp-data-platform',
+  'thegoodparty/ops',
+] as const
 
 export default defineAgent({
   id: 'inspector',
@@ -65,15 +73,10 @@ export default defineAgent({
   instructions: PROMPT,
   model: modelFor('inspector', 'bedrock:anthropic.claude-opus-5-5'),
   input: InspectorInput,
-  // Nothing to assemble: the bug arrives as prose. `prepare` earns its place when
-  // an agent has a phase of its own to run first — delegate choosing which
-  // post-mortems the reviewer reads — and inspector has none.
   // The repos are checked out here, deterministically, at the commit that was the
   // default branch's tip when the bug was reported. The tools then navigate what is
   // on disk, so a run's cost does not depend on how many times the model looks.
-  //
-  // A verdict about a user-visible bug needs two repos: the product code that
-  // renders the value, and the pipeline that feeds it. Both are `REPOS`.
+  // Every repo in `REPOS` is present on every run.
   prepare: async (input, ctx) => {
     const checkouts: Checkouts = {}
     for (const repo of REPOS) {
