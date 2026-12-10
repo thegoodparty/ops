@@ -764,9 +764,18 @@ describe("bifrost config.json", () => {
           `azure_key_config.${field} must resolve env.${envName}; a literal here is a credential in git`,
         );
       }
-      // The key's own `value` is the API-key auth path, which
-      // `disableLocalAuth: true` on the account closes. Pointing it at the
-      // client secret would be a value the adapter also reads as an API key.
+      // The key's own `value` is the API-key auth path, and it is set to the
+      // client-secret *reference* on purpose rather than left empty. It is
+      // non-empty so the adapter never falls through to
+      // `DefaultAzureCredential`: the `env.AZURE_CLIENT_SECRET` reference
+      // resolves to the service principal's secret, so the credential path is
+      // the explicit one. Measured on the pinned image with the sentinel in
+      // place, that path fails with `AADSTS90002` from Entra rather than
+      // reaching for an ambient credential, and a virtual key with no `azure`
+      // entry never gets that far at all (`provider_blocked`).
+      // `disableLocalAuth: true` on the account is what closes API-key auth,
+      // so this reference is a credential path and not a bypass: the same
+      // secret, resolved the same way, through the Entra flow.
       assert.equal(
         key.value,
         "env.AZURE_CLIENT_SECRET",

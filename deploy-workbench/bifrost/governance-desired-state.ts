@@ -147,9 +147,29 @@ export const GOVERNANCE_INHERIT = "inherit";
  */
 export const UNMANAGED_PROVIDERS = ["azure"] as const;
 
-/** Whether a provider name is one a managed key must not be given. */
+/**
+ * Whether a provider name is one a managed key must not be given.
+ *
+ * **Trimmed, and not case-folded.** The gateway itself trims a provider name
+ * before it stores or compares it: `validateVirtualKeyProviders` and the
+ * per-config check in `transports/bifrost-http/handlers/governance.go` both
+ * read `strings.TrimSpace(pc.Provider)`, so a body naming `" azure "` is
+ * accepted and stored as `azure`. An exact match here would therefore be a
+ * guard with a one-character hole: the check would pass and the gateway would
+ * normalise the name into the thing the check exists to refuse. Measured on the
+ * pinned image (`v2.7.0`) on 2026-12-10: `" azure "` was accepted and stored
+ * as `azure`, while `"Azure"` was refused with `400 invalid provider name`.
+ *
+ * That asymmetry is why the match is not case-folded. The gateway's own
+ * provider set is built from `strings.TrimSpace(provider.Name)` with no lowering
+ * (`getConfiguredProviderSet`), so `"Azure"` is a name it answers `400` to
+ * rather than a spelling of a provider it holds. Folding case here would refuse
+ * inputs the gateway rejects anyway — harmless, but it would make this
+ * function's contract wider than the gateway's and invite a reader to think a
+ * differently-cased name could ever reach a key.
+ */
 export const isUnmanagedProvider = (provider: string): boolean =>
-  (UNMANAGED_PROVIDERS as readonly string[]).includes(provider);
+  (UNMANAGED_PROVIDERS as readonly string[]).includes(provider.trim());
 
 export type GovernanceInherit = typeof GOVERNANCE_INHERIT;
 

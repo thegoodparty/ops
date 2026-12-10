@@ -27,6 +27,7 @@ import {
   checkGovernanceOverrides,
   formatGovernanceProblems,
   UNMANAGED_PROVIDERS,
+  isUnmanagedProvider,
   type GovernanceBudget,
   type GovernanceOverrides,
   type GovernanceProviderConfig,
@@ -613,6 +614,30 @@ describe("the validation refuses what the gateway would refuse later (decision 1
       }).provider_configs?.map((entry) => entry.provider),
       ["bedrock"],
     );
+
+    // Surrounding whitespace must not be a way past either door. The gateway
+    // trims a provider name before it stores or compares it
+    // (`strings.TrimSpace(pc.Provider)` in `handlers/governance.go`), so a body
+    // naming `" azure "` is accepted and held as `azure` — an exact-match guard
+    // would let through the one spelling the gateway normalises into the thing
+    // it refuses. Measured on the pinned image: `" azure "` is accepted and
+    // stored as `azure`, while `"Azure"` is answered `400 invalid provider
+    // name`, which is why only trimming is pinned here.
+    for (const spelling of [" azure ", "\tazure\n", "  azure"]) {
+      assert.equal(
+        isUnmanagedProvider(spelling),
+        true,
+        `${JSON.stringify(spelling)} normalises to azure at the gateway and must be refused`,
+      );
+      assert.throws(
+        () =>
+          composeGovernanceDesiredState(TEMPLATE, {
+            provider_configs: [{ provider: spelling, key_ids: ["*"] }],
+          }),
+        /unmanaged by decision/,
+        `${JSON.stringify(spelling)} must not compose into a managed key`,
+      );
+    }
 
     // A guard that refuses everything is not a guard: the legitimate shapes the
     // document's comment shows still pass, and both managed providers still
