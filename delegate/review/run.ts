@@ -6,7 +6,7 @@ import { runAgent } from "../framework/agent";
 import { mintBedrockToken } from "../framework/bedrock-token";
 import type { AgentConfig, AgentResult, RunOverrides, SubagentCall, ToolCallHandler, TokenUsage } from "../framework/types";
 import { pathGuardHook } from "./guards";
-import { buildRepairPrompt, buildReviewPrompt, prReviewer } from "../agents/pr-reviewer";
+import { buildRepairPrompt, buildReviewPrompt, prReviewer, reviewerForBundle } from "../agents/pr-reviewer";
 import { POSTMORTEM_SELECTOR, selectPostmortems } from "./postmortems";
 import type { SelectedPostmortem } from "./postmortems";
 import { promptDiff } from "./prompt-diff";
@@ -31,6 +31,7 @@ import {
 } from "./match";
 import {
   FindingSchema,
+  HumanApprovalSchema,
   PlanConsistencySchema,
   ReviewOutputSchema,
   type Bundle,
@@ -264,6 +265,18 @@ const parseCandidate = (candidate: unknown): ParsedReviewOutput | undefined => {
   const summary = typeof obj.summary === "string" ? obj.summary.trim() : "";
   if (findings.length === 0 && summary === "") return undefined;
 
+  const humanApproval = HumanApprovalSchema.safeParse(obj.humanApproval);
+  if (!humanApproval.success) {
+    return { error: `humanApproval failed schema: ${humanApproval.error.message}` };
+  }
+
+  const base = {
+    status: "complete" as const,
+    humanApproval: humanApproval.data,
+    findings,
+    summary: summary || "The reviewer returned findings without a summary.",
+  };
+
   // This path rebuilds the object field by field, so a valid planConsistency
   // has to be carried over explicitly. A *present* answer that does not match
   // the schema is a failure, not something to drop: an `inconsistent` or
@@ -273,14 +286,7 @@ const parseCandidate = (candidate: unknown): ParsedReviewOutput | undefined => {
   // the gate treats "no answer" as its own flag, because an ungated run never
   // asks the question.
   if (obj.planConsistency === undefined) {
-    return {
-      output: {
-        status: "complete",
-        findings,
-        summary: summary || "The reviewer returned findings without a summary.",
-      },
-      droppedFindingCount,
-    };
+    return { output: base, droppedFindingCount };
   }
   const planConsistency = PlanConsistencySchema.safeParse(obj.planConsistency);
   if (!planConsistency.success) {
@@ -290,12 +296,7 @@ const parseCandidate = (candidate: unknown): ParsedReviewOutput | undefined => {
   }
 
   return {
-    output: {
-      status: "complete",
-      findings,
-      summary: summary || "The reviewer returned findings without a summary.",
-      planConsistency: planConsistency.data,
-    },
+    output: { ...base, planConsistency: planConsistency.data },
     droppedFindingCount,
   };
 };
@@ -487,9 +488,10 @@ export const reviewPass = async (
     },
   });
 
+  const reviewer = reviewerForBundle(bundle);
   let result: AgentResult;
   try {
-    result = await run(prReviewer, buildReviewPrompt(bundle, { diffPath, postmortems }), {
+    result = await run(reviewer, buildReviewPrompt(bundle, { diffPath, postmortems }), {
       gitTools: createGitTools({ root: deps.cwd }),
     });
   } catch (err) {
@@ -544,7 +546,7 @@ export const reviewPass = async (
   if ("error" in parsed && result.messages !== undefined && deps.repair) {
     const previous = result.structuredOutput !== undefined ? JSON.stringify(result.structuredOutput) : result.output;
     try {
-      const repair = await run({ ...prReviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
+      const repair = await run({ ...reviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
         gitTools: createGitTools({ root: deps.cwd }),
         continuation: result.messages,
       });

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, test } from "vitest";
 import { isCacheable } from "../cache";
-import { checkoutFor, loadRecord, readManifest, selectCases, scoreRun } from "../expect";
+import { checkoutFor, loadRecord, readManifest, scoreCaseRun, selectCases } from "../expect";
 import { replayCase, type Result } from "../replay";
 import { readReplayRun } from "../suite";
 
@@ -67,7 +67,7 @@ describe("expected", () => {
       rmSync(join(run.workDir, `run-${n}`, c.id), { recursive: true, force: true });
       // The same line the loops printed. A block reads "reason not judged" here:
       // replay does not call the block judge, scoring does.
-      console.error(`  ${c.id} run ${n}: ${scoreRun(c.expect, result).outcome}`);
+      console.error(`  ${c.id} run ${n}: ${scoreCaseRun(c, result).outcome}`);
     });
   }
 });

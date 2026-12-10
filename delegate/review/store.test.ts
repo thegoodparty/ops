@@ -227,6 +227,32 @@ describe("putRecord", () => {
     const bad = { ...baseRecord, runId: "not-a-uuid" };
     await assert.rejects(() => store.putRecord(bad as ReviewRecord));
   });
+
+  it("persists the human-approval answer exactly as the run parsed it", async () => {
+    // The field is recorded through the existing write, not a second one: no
+    // new flag, gate, status or comment reads it, and the record is where it
+    // has to survive for a human to inspect.
+    let capturedBody = "";
+    const fake = {
+      send: async (cmd: { constructor: { name: string }; input: Record<string, unknown> }) => {
+        capturedBody = cmd.input["Body"] as string;
+        return {};
+      },
+    } as unknown as S3Client;
+
+    for (const humanApproval of [{ required: false }, { required: true, reason: "widens who may deploy" }]) {
+      await createStore(fake).putRecord({
+        ...baseRecord,
+        output: { status: "complete", humanApproval, findings: [], summary: "LGTM" },
+      } as ReviewRecord);
+      assert.deepEqual(JSON.parse(capturedBody).output.humanApproval, humanApproval);
+    }
+
+    // A record written before the field existed still writes: absence is not a
+    // shape the record has to invent an answer for.
+    await createStore(fake).putRecord(baseRecord);
+    assert.equal("humanApproval" in JSON.parse(capturedBody).output, false);
+  });
 });
 
 describe("listRecords", () => {
