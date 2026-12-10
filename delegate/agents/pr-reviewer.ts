@@ -201,7 +201,7 @@ Rules:
 
 export const prReviewer: AgentConfig = {
   name: "pr-reviewer",
-  model: "bedrock:claude-opus-5-5",
+  model: "claude-opus-5-5",
   subagents: prReviewerSubagents,
   maxTurns: 80,
   maxBudgetUsd: 10,
