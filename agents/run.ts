@@ -102,9 +102,12 @@ export const runAgent = async <Intake, Input, Output>(
     }
   }
 
+  // The caller's world wins over intake's. An eval pins the instant its tools must
+  // answer as of, and intake is ordinary code that could name any instant it
+  // likes; letting intake win would silently un-pin the case it is graded on.
   const world: World = {
-    instant: prepared.world?.instant ?? instant,
-    pages: prepared.world?.pages ?? options.world?.pages ?? {},
+    instant: options.world?.instant ?? prepared.world?.instant ?? instant,
+    pages: { ...prepared.world?.pages, ...options.world?.pages },
   }
 
   const answer = await runLoop(agent as Agent<unknown, Input, Output>, parsedInput.data, world, options)

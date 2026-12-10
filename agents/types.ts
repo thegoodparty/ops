@@ -41,8 +41,9 @@ export type RunContext = {
 // the same request and a very different prompt.
 export type IntakeResult<Input> = {
   input: Input
-  // The world intake decided this run should see. A live run leaves it to the
-  // framework's default; a replay passes the case's instant.
+  // Extra world for this run: documents intake fetched, and pages if it read any.
+  // A caller's world wins over this one, because an eval pins an instant its tools
+  // must answer as of and intake must not be able to unpin it.
   world?: Partial<World>
 }
 

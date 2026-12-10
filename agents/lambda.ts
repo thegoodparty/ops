@@ -45,14 +45,27 @@ export type LambdaContext = {
 // starts the whole thing again.
 const DEADLINE_MARGIN_MS = 5_000
 
+const isPayload = (event: unknown): event is InvokePayload =>
+  typeof event === 'object' &&
+  event !== null &&
+  typeof (event as InvokePayload).agent === 'string' &&
+  (event as InvokePayload).agent.length > 0
+
 export const handle = async (
-  payload: InvokePayload,
+  event: InvokePayload | unknown,
   context: LambdaContext = {},
 ): Promise<InvokeResult> => {
-  // The Lambda's own request id is stable across the platform's retries of one
-  // invocation, which a fresh UUID is not. That is what makes a repeated
-  // `onComplete` recognisable.
-  const runId = payload.runId ?? context.awsRequestId ?? crypto.randomUUID()
+  // The request id is read before the shape check so a malformed event is still
+  // logged and still reported. A `null` payload used to throw a TypeError here,
+  // rejecting with nothing written down and the async retry failing identically.
+  const maybe = (event ?? {}) as Partial<InvokePayload>
+  const runId = maybe.runId ?? context.awsRequestId ?? crypto.randomUUID()
+
+  if (!isPayload(event)) {
+    runLogger('unknown', runId).error({ event: typeof event }, 'payload is not an invocation')
+    return { runId, agent: 'unknown', status: 'failed', reason: 'error' }
+  }
+  const payload = event
   const log = runLogger(payload.agent, runId)
 
   const remaining = context.getRemainingTimeInMillis?.()

@@ -61,10 +61,16 @@ const main = async (argv: string[]) => {
         runId,
         onStep: async (step) => {
           log.info(stepFields(step), 'step')
-          await record.step(step)
+          // The recorder is a debugging aid, exactly as in the Lambda: a failed
+          // write must not fail a run that already answered.
+          await record.step(step).catch((error: unknown) => {
+            log.warn({ error: String(error) }, 'step not recorded')
+          })
         },
       })
-      await record.finish(result)
+      await record.finish(result).catch((error: unknown) => {
+        log.warn({ error: String(error) }, 'run not recorded')
+      })
       logRunEnd(log, result)
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
       process.exitCode = result.status === 'complete' ? 0 : 1

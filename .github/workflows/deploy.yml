@@ -84,7 +84,14 @@ jobs:
       # build has to happen in this job because the worker image copies
       # `dist/delegate/` out of this checkout. Test execution, which does run
       # repository code, is in the `test` job above and gates this one.
+      #
+      # `agent:codegen` is the one generated file the build needs, and it is a
+      # committed script this job now runs — so it is repository code, and it is
+      # listed in `package.json`'s code-owned set. It reads only the directory
+      # listing under `agents/` and writes one file, with no network and no
+      # credentials, and the `test` job has already run it before this one.
       - run: npm ci
+      - run: npm run agent:codegen
       - run: npm run build
 
       # No deploy role on pull_request. Both the ECR push and the deploy are
