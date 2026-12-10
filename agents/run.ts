@@ -1,6 +1,7 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
+import { BEDROCK_MAX_OUTPUT_TOKENS, isBedrockModel, PROVIDER_OPTIONS } from './providers'
 import type { Agent, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -148,6 +149,10 @@ const runLoop = async <Input, Output>(
   try {
     const result = await generateText({
       model: options.resolveModel(agent.model),
+      providerOptions: PROVIDER_OPTIONS,
+      ...(isBedrockModel(agent.model)
+        ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS }
+        : {}),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
       tools: (options.tools ?? agent.tools)(world),
@@ -155,10 +160,13 @@ const runLoop = async <Input, Output>(
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.
       stopWhen: stepCountIs(maxSteps + 1),
+      // The answering step gets no tools, so the schema is the only thing the
+      // model can return. `toolChoice` is left alone: Bedrock's `outputFormat`
+      // mode delivers the object through the response format, and naming a tool
+      // choice here makes the SDK add a competing json tool instead.
       prepareStep: ({ stepNumber }) =>
-        stepNumber >= maxSteps
-          ? { activeTools: [], toolChoice: 'none' as const }
-          : {},
+        stepNumber >= maxSteps ? { activeTools: [] } : {},
+      toolChoice: 'auto',
       output: Output.object({ schema: agent.output }),
       ...(options.signal ? { abortSignal: options.signal } : {}),
       onStepFinish: async (step) => {

@@ -32,6 +32,24 @@ const registry = createProviderRegistry({
   }),
 })
 
+// What a run sends alongside the model, per provider. Both were learned the hard
+// way in delegate and neither is a default in the SDK.
+//
+// `maxOutputTokens` for Bedrock: `@ai-sdk/amazon-bedrock` sends no cap unless one
+// is given, and Bedrock's own default is low enough to cut a step off mid tool
+// call, which reads as an agent that stopped working rather than as a cap that was
+// too small. `structuredOutputMode` keeps the answer an object call rather than a
+// forced json tool competing with the agent's real tools for the last step.
+export const PROVIDER_OPTIONS = {
+  anthropic: { cacheControl: { type: 'ephemeral' } },
+  bedrock: { structuredOutputMode: 'outputFormat' },
+} as const
+
+export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000
+
+export const isBedrockModel = (modelId: string): boolean =>
+  modelId.startsWith('bedrock:')
+
 export type ResolveModel = (modelId: string) => LanguageModel
 
 export const resolveModel = (modelId: string): LanguageModel => {
