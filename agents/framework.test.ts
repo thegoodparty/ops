@@ -95,14 +95,20 @@ describe('the tools a run uses', () => {
     // the resolver hands back a model whose call fails immediately: anything after
     // the tool set is irrelevant to the question.
     let supplied = 0
+    const instant = '2026-12-01T00:00:00.000Z'
     const agent = fakeAgent('tool-override', {
+      prepare: () => ({
+        input: { body: 'prepared', discarded: true },
+        world: { instant: '2026-12-02T00:00:00.000Z', pages: { prepared: '<body>prepared</body>' } },
+      }),
       tools: () => {
         throw new Error('the live tool set must not be built when one is supplied')
       },
     })
 
+    const toolCalls: unknown[] = []
     await runAgent(agent, { ticketId: 'x' }, log, {
-      world: { instant: new Date().toISOString(), pages: {} },
+      world: { instant, pages: { fixture: '<body>fixture</body>' } },
       // A model object the SDK accepts far enough to read the tool set, then
       // fails. `tools` is evaluated as part of the same call options.
       resolveModel: () =>
@@ -117,13 +123,20 @@ describe('the tools a run uses', () => {
             throw new Error('model reached')
           },
         }) as never,
-      tools: () => {
+      tools: (world, input) => {
         supplied += 1
-        return {} as never
+        toolCalls.push({ world, input })
+        return {}
       },
     })
 
     assert.equal(supplied, 1)
+    assert.deepEqual(toolCalls, [{
+      world: { instant, pages: { prepared: '<body>prepared</body>', fixture: '<body>fixture</body>' } },
+      // Whatever prepare returns reaches the tools verbatim; there is no second
+      // schema between them to strip anything.
+      input: { body: 'prepared', discarded: true },
+    }])
   })
 })
 

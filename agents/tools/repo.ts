@@ -1,20 +1,22 @@
 import { tool } from 'ai'
 import { z } from 'zod'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp } from 'node:fs/promises'
+import { rmSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, matchesGlob } from 'node:path'
 import type { World } from '../types'
 
 const execFileAsync = promisify(execFile)
 const MAX_BYTES = 40_000
 const MAX_MATCHES = 40
 
-const git = async (cwd: string, args: string[], env: NodeJS.ProcessEnv) => {
+const git = async (cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout?: number) => {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
     env,
+    timeout,
     maxBuffer: 32 * 1024 * 1024,
   })
   return stdout
@@ -188,3 +190,165 @@ export const diffTool = (world: World, options: RepoOptions = {}) => {
     execute: async () => diffOfCommit(await ready(), process.env),
   })
 }
+
+export const repoName = z.string().regex(/^[a-z\d][\w.-]*\/[a-z\d_][\w.-]*$/i)
+export const commitSha = z.string().regex(/^[a-f\d]{40}$/)
+
+const reviewPath = z.string().min(1).refine((path) =>
+  !path.startsWith('/') && !path.includes('\0') && !path.split('/').includes('..'),
+)
+const reviewRef = z.string().regex(/^(?:[a-f\d]{40}|HEAD)(?:~\d+|\^\d*)?$/)
+const lineNumber = z.number().int().positive()
+const clipped = (text: string) => text.length > MAX_BYTES ? `${text.slice(0, MAX_BYTES)} [truncated]` : text
+const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color']
+
+export const REVIEW_DIFF_PATH = '.agent-review.diff'
+
+type PinnedReview = {
+  repo: string
+  baseSha: string
+  headSha: string
+  oversized: boolean
+}
+
+type ReviewFixture = { diff?: string; synthetic?: { title: string; patch: string } }
+
+const snapshots = new Map<string, Promise<string>>()
+const snapshotDirs = new Set<string>()
+
+export const pinnedReviewRepo = (source: PinnedReview, fixture?: ReviewFixture) => {
+  const { repo, baseSha, headSha } = source
+  const synthetic = fixture?.synthetic
+  const key = `${repoName.parse(repo)}@${commitSha.parse(baseSha)}..${commitSha.parse(headSha)}:${synthetic !== undefined}`
+  const ready = () => {
+    const cached = snapshots.get(key)
+    if (cached) return cached
+    const pending = (async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'agent-review-'))
+      try {
+        await git(cwd, ['init', '--quiet', '--template='], process.env)
+        await git(cwd, [
+          '-c', 'credential.helper=',
+          '-c', 'credential.https://github.com.helper=!gh auth git-credential',
+          'fetch', '--quiet', '--no-tags', '--depth=50', `https://github.com/${repo}.git`,
+          ...new Set(synthetic === undefined ? [headSha, baseSha] : [baseSha]),
+        ], { ...process.env, GIT_TERMINAL_PROMPT: '0' }, 180_000)
+        if (synthetic !== undefined) {
+          // Use the index, not a checkout: repo-controlled files and symlinks never reach the filesystem.
+          await git(cwd, ['read-tree', baseSha], process.env)
+          execFileSync('git', ['apply', '--cached', '-'], { cwd, input: synthetic.patch, timeout: 60_000, stdio: 'pipe' })
+          const tree = (await git(cwd, ['write-tree'], process.env)).trim()
+          const timestamp = '2026-10-13T00:00:00Z'
+          const author = 'delegate-eval'
+          const email = 'delegate-eval@goodparty.invalid'
+          const sha = (await git(cwd, ['commit-tree', tree, '-p', baseSha, '-m', synthetic.title], {
+            ...process.env,
+            GIT_AUTHOR_NAME: author, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: timestamp,
+            GIT_COMMITTER_NAME: author, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: timestamp,
+          })).trim()
+          if (sha !== headSha) throw new Error(`simulated head is ${sha}, bundle says ${headSha}`)
+        }
+        await git(cwd, ['update-ref', '--no-deref', 'HEAD', headSha], process.env)
+        if (snapshotDirs.size === 0) {
+          process.once('exit', () => {
+            for (const dir of snapshotDirs) rmSync(dir, { recursive: true, force: true })
+          })
+        }
+        snapshotDirs.add(cwd)
+        return cwd
+      } catch (error) {
+        await rm(cwd, { recursive: true, force: true })
+        throw error
+      }
+    })().catch((error) => {
+      snapshots.delete(key)
+      throw error
+    })
+    snapshots.set(key, pending)
+    return pending
+  }
+
+  const run = async (...args: string[]) => git(await ready(), ['--literal-pathspecs', ...args], process.env, 60_000)
+  let patch: Promise<string> | undefined
+  const diff = () => patch ??= (fixture?.diff !== undefined
+    ? Promise.resolve(fixture.diff)
+    : run('diff', ...diffFlags, '--diff-filter=d', baseSha, headSha))
+  return {
+    run,
+    isDiff: (path: string | undefined) => source.oversized && path === REVIEW_DIFF_PATH,
+    diff,
+  }
+}
+
+type ReviewRepo = ReturnType<typeof pinnedReviewRepo>
+
+export const readPinnedFileTool = (repo: ReviewRepo) => tool({
+  description: 'Read a repo-relative file at the reviewed head, or the oversized PR diff. Lines are one-based.',
+  inputSchema: z.object({ path: reviewPath, offset: lineNumber.optional(), limit: lineNumber.max(2_000).optional() }),
+  execute: async ({ path, offset = 1, limit = 2_000 }) => {
+    const content = await (repo.isDiff(path) ? repo.diff() : repo.run('show', `HEAD:${path}`))
+    return clipped(content.split('\n').slice(offset - 1, offset - 1 + limit).join('\n'))
+  },
+})
+
+export const grepPinnedTool = (repo: ReviewRepo) => tool({
+  description: 'Search tracked text at the reviewed head using a regular expression. For the oversized diff path, use literal text such as a file name.',
+  inputSchema: z.object({ pattern: z.string().min(1), path: reviewPath.optional() }),
+  execute: async ({ pattern, path }) => {
+    if (repo.isDiff(path)) {
+      const matches: string[] = []
+      for (const [index, line] of (await repo.diff()).split('\n').entries()) {
+        if (line.includes(pattern)) matches.push(`${index + 1}:${line}`)
+        if (matches.length === MAX_MATCHES) break
+      }
+      return clipped(matches.join('\n'))
+    }
+    try {
+      const matches = await repo.run('grep', '-n', '-I', '--no-color', '-E', '-e', pattern, 'HEAD', '--', ...(path ? [path] : []))
+      return clipped(matches.split('\n').filter(Boolean).slice(0, MAX_MATCHES).map((line) => line.replace(/^HEAD:/, '')).join('\n'))
+    } catch (error) {
+      if ((error as { code?: number }).code === 1) return ''
+      throw error
+    }
+  },
+})
+
+export const globPinnedTool = (repo: ReviewRepo) => tool({
+  description: 'List tracked file paths at the reviewed head matching a glob, for example **/package.json.',
+  inputSchema: z.object({ pattern: z.string().min(1) }),
+  execute: async ({ pattern }) => (await repo.run('ls-tree', '-r', '--name-only', '-z', 'HEAD'))
+    .split('\0').filter((path) => path && matchesGlob(path, pattern)).slice(0, 200),
+})
+
+export const gitLogTool = (repo: ReviewRepo) => tool({
+  description: 'Show commit history from a ref in the review snapshot. Defaults to the reviewed head.',
+  inputSchema: z.object({ path: reviewPath.optional(), ref: reviewRef.optional(), maxCount: lineNumber.max(50).optional() }),
+  execute: async ({ path, ref = 'HEAD', maxCount = 20 }) => clipped(await repo.run(
+    'log', `--max-count=${maxCount}`, ref, '--', ...(path ? [path] : []),
+  )),
+})
+
+export const gitShowTool = (repo: ReviewRepo) => tool({
+  description: 'Show a commit patch, or a file at a ref in the review snapshot.',
+  inputSchema: z.object({ ref: reviewRef, path: reviewPath.optional() }),
+  execute: async ({ ref, path }) => clipped(await repo.run(
+    'show', ...diffFlags, path ? `${ref}:${path}` : ref, '--',
+  )),
+})
+
+export const gitDiffTool = (repo: ReviewRepo) => tool({
+  description: 'Show changes between two refs in the review snapshot. The target defaults to the reviewed head.',
+  inputSchema: z.object({ from: reviewRef, to: reviewRef.optional(), path: reviewPath.optional() }),
+  execute: async ({ from, to = 'HEAD', path }) => clipped(await repo.run(
+    'diff', ...diffFlags, from, to, '--', ...(path ? [path] : []),
+  )),
+})
+
+export const gitBlameTool = (repo: ReviewRepo) => tool({
+  description: 'Show what last modified each line of a file at the reviewed head.',
+  inputSchema: z.object({ path: reviewPath, startLine: lineNumber.optional(), endLine: lineNumber.optional() }),
+  execute: async ({ path, startLine, endLine }) => clipped(await repo.run(
+    'blame', ...(startLine === undefined && endLine === undefined ? [] : ['-L', `${startLine ?? 1},${endLine ?? startLine}`]),
+    'HEAD', '--', path,
+  )),
+})
