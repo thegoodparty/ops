@@ -739,9 +739,14 @@ npx --no-install tsx -e '
   // constructor must be an ArrayBuffer" before a row is read, so hand over the
   // bytes it views.
   const file = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  // The INT64 token columns read back as BigInt, which JSON.stringify refuses.
+  // Converting only BigInt leaves every other field alone; a token count is
+  // exact well inside Number.MAX_SAFE_INTEGER.
+  const bigints = (_key, value) =>
+    typeof value === "bigint" ? Number(value) : value;
   parquetReadObjects({ file })
     .then((rows) => rows.filter((r) => r.model === "gpt-6.2-sol"))
-    .then((rows) => console.log(JSON.stringify(rows, null, 2)));
+    .then((rows) => console.log(JSON.stringify(rows, bigints, 2)));
 '
 ```
 
