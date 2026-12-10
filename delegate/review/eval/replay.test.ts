@@ -733,7 +733,7 @@ const postmortemAgent = (selectorReplies: { output: string; errorSubtype?: strin
   const agent: RunAgentImpl = async (config, prompt, overrides) => {
     if (config.name === "postmortem-selector") {
       assert.deepEqual(config.tools, {});
-      assert.equal(config.model, "claude-sonnet-5-5");
+      assert.equal(config.model, "bedrock:claude-sonnet-5-5");
       selectorPrompts.push(prompt);
       return { agent: config.name, durationMs: 1, ...selectorReplies[selectorPrompts.length - 1] };
     }
