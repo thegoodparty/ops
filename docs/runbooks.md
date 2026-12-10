@@ -8,6 +8,7 @@ once and say when.
 - [Google Workspace → Identity Center group sync: credentials](./google-group-sync-credentials.md) — the manual Google setup, the service-account key, the secret and its 90-day rotation.
 - [GCP phase 0: the deploy identity for Pulumi in `ops`](./gcp-phase-0-runbook.md) — the two Google Cloud projects, the workload identity pool and provider, the deploy service account and its binding, the two repository variables, the probe result and the undo sequence. **Performed** 2026-12-07; no alarm of its own, but it is what `deploy-gcp` fails against when its credential breaks.
 - [The Foundry (Azure) fallback](#the-foundry-azure-fallback-making-it-usable-rotating-it-and-putting-it-back) — swapping the sentinel for a real credential, the `--force-new-deployment` rotation, the network allowlist re-pin, and the hand-minted key the fallback actually uses. Below; no alarm of its own.
+- [A role assignment was written by the deploy service principal](#a-role-assignment-was-written-by-the-deploy-service-principal) — the Foundry `roleAssignments/write` Activity Log alert: the one-time OTP verification that has to happen **before** the first apply, what a legitimate write looks like, and how to prove the `caller` filter matches. Below; its alarm is `foundry-role-assignment-write`.
 
 ---
 
@@ -832,3 +833,232 @@ details are in
 [`deploy-workbench/bifrost/README.md`](../deploy-workbench/bifrost/README.md),
 "The Azure provider". The steps below that need a real credential, the Azure
 network allowlist, or the live gateway are still unrun.
+
+---
+
+## A role assignment was written by the deploy service principal
+
+**Alarm:** `foundry-role-assignment-write` — an Azure Monitor **Activity Log
+alert**, not an AWS alarm. It is a declared resource in
+[`deploy-azure/alerts.ts`](../deploy-azure/alerts.ts) (stack
+`organization/azure/main`) and it notifies through the
+`foundry-role-assignment-action-group` action group.
+**Condition:** category `Administrative`, operationName
+`Microsoft.Authorization/roleAssignments/write`, status `Succeeded`, caller =
+the deploy service principal's object id, scoped to `rg-foundry`.
+**Email:** the action group's one receiver, `aws-workbench@goodparty.org` by
+default (`azure-native:roleAssignmentAlertEmail` overrides it).
+
+**What it means.** Something authenticated as the **deploy service principal**
+wrote a role assignment at `rg-foundry` and Azure accepted it. The stack writes
+two assignments when it is applied — the Foundry account identity's `Foundry
+Owner` and Bifrost's `Foundry User` — so **a mail that arrives within a few
+minutes of a `deploy-azure` run on `main` is usually those two**, and the way to
+tell is the caller's timestamp beside the workflow run. Anything else is the
+case this alert exists for.
+
+**What it does not mean.** It is not a prevention. The assignment is already
+written by the time the event exists, and the mail is a report rather than a
+refusal. **The control that would prevent it is the `PrincipalId` pin on the
+deploy SP's grant, and that pin is deferred by decision (2026-12-10,
+[`foundry-backup-provider.md`](./foundry-backup-provider.md) §5.0 and §10 item
+5a).** This alert is the compensating control for the window in which the pin is
+absent; it detects, and it is not equivalent to the pin. Do not treat "the alert
+fired" as "the residual was handled", and do not treat "no mail" as proof that
+no assignment was written — see step 3.
+
+**Why it can fire for something nobody did by hand.** The deploy SP's condition
+is ABAC-bounded to two role definitions (Foundry Owner, `Foundry User`) and to
+`ServicePrincipal` recipients, but **not to principal ids**. It also holds the
+Graph permission `Application.ReadWrite.OwnedBy`, which is enough to create an
+app registration and its service principal — directory objects that appear in no
+Pulumi state. So a run that has gone wrong can mint a principal, grant it one of
+those two roles at `rg-foundry`, and leave both behind after the commit that did
+it is reverted: reverting a commit reverts a diff, not a directory object.
+
+### 0. Before the first apply: verify the receiver, or the alert is silent
+
+**This is a prerequisite of the apply, not a follow-up to it.** Microsoft's
+action group documentation is explicit: "Email addresses must be verified through
+a one-time passcode (OTP) within 30 minutes of saving the action group... If the
+passcode expires, open the action group and select Resend. An unverified
+receiver can't receive alert or test notifications."
+
+Three consequences, and they are the reason this step is first:
+
+1. **The clock starts when the action group is saved, not when somebody reads
+   the mail.** A pipeline apply creates the action group during a `main` run,
+   and nobody is reading a group mailbox at 2am. An unverified receiver means the
+   alert fires into nothing, which is the worst possible failure for the only
+   compensating control: it looks installed.
+2. **Verification is per tenant and persists.** Microsoft's page says the
+   verification "persists across all past and future action groups within the
+   same tenant", so this is a **one-time act per tenant per address**, not a
+   per-alert ceremony. Once `aws-workbench@goodparty.org` has been verified, this
+   action group and every later one inherit it.
+3. **It is addressed to the mailbox, not to a person.** Whoever can read
+   `aws-workbench@goodparty.org` completes it, in the 30 minutes after the
+   action group first exists.
+
+Because the first apply is what creates the action group, the ordering is:
+
+- **Before merging** the PR that adds `deploy-azure/alerts.ts`, confirm the
+  address is already verified. The fastest check, if it is not, is a throwaway
+  action group with that receiver, saved in the portal, with the OTP completed
+  immediately — it makes the address verified for the tenant, and the
+  pipeline-created one later needs no further action. (`Azure portal > Monitor >
+  Alerts > Action groups > Create`. The portal's own **Test** button is the
+  proof: a test notification that arrives means the receiver is verified.)
+- **After the first `main` apply**, if no test had been possible beforehand,
+  open the action group in the portal and complete or **Resend** the verification
+  within 30 minutes of the apply. Until it completes, treat this alert as **not
+  installed** and read step 3 instead — the Activity Log query there finds the
+  same events without depending on mail.
+- **If the address ever changes** (`azure-native:roleAssignmentAlertEmail`), the
+  new address is a new receiver and needs its own one-time verification.
+
+### 1. Read the event, and decide whether it is the stack's own
+
+An Activity Log alert's mail carries the common alert schema (`useCommonAlertSchema`
+is on), so `caller`, `operationName`, `resourceGroup` and the timestamp are in
+the body. Cross-check against the workflow run first:
+
+```sh
+# The last few deploy-azure runs on main, with their times.
+gh run list --workflow deploy-azure.yml --branch main --limit 5 \
+  --json createdAt,displayTitle,conclusion,url
+```
+
+A write inside a run's window, from the deploy SP, at `rg-foundry`, is almost
+always one of the two assignments the stack declares. Confirm which by reading
+the assignment list and its principals:
+
+```sh
+az role assignment list --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry" \
+  --query '[].{role:roleDefinitionName, principalId:principalId, type:principalType, created:createdOn}' \
+  -o table
+```
+
+Expected, and nothing else:
+
+- `Foundry Owner` for the Foundry account's system-assigned identity —
+  `pulumi stack output foundryIdentityPrincipalId` (from `cd deploy-azure`).
+- `Foundry User` for Bifrost's runtime service principal —
+  `pulumi stack output foundryRuntimeServicePrincipalObjectId`.
+
+**Any third principal is the event this runbook is about.** So is either of those
+two names against a principal id that is not the one the stack exports.
+
+### 2. If it is not the stack's own, treat it as a live incident
+
+The order matters: cut the authority before you investigate, because the
+identity that can do this again is still holding the grant.
+
+1. **Look at what else the run did**, before the log retention window moves:
+
+```sh
+az monitor activity-log list --resource-group rg-foundry \
+  --start-time "$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  --query '[?status.value==`Succeeded`].{time:eventTimestamp, op:operationName.value, caller, status:status.value}' \
+  -o table
+```
+
+   `Microsoft.Authorization/roleAssignments/write` is the one this alert names.
+   **`Microsoft.Graph/*` does not appear here** — Graph writes are directory
+   operations and land in the Entra audit log, not the Azure Activity Log — so
+   also read `Entra ID > Audit logs`, filtered to the deploy app, for
+   `Add application` / `Add service principal` in the same window. An assignment
+   to a principal the stack did not create is the pair to look for.
+
+2. **List what the deploy SP itself can still do**, and narrow it:
+   `az role assignment list --assignee "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
+   --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry" -o table`.
+   If the condition has been tampered with, re-issue the bootstrap from
+   [`foundry-backup-provider.md`](./foundry-backup-provider.md) §7.1 — and this
+   time with the `PrincipalId` clauses §10 item 5a defers, which is the fix.
+
+3. **Delete the assignment and the principal if they are not the stack's**:
+   `az role assignment delete --ids <the assignment's id>`, then, if the app
+   registration or service principal was created by the run, remove it in Entra.
+   Removing the role assignment alone leaves the principal; that is exactly the
+   residue this alert exists to surface.
+
+4. **Rotate the deploy app's federated credential** if there is any sign the
+   identity was used from outside the pipeline. It is a human bootstrap (§7.1)
+   and the change is one credential object, not a code change.
+
+5. **Escalate to the engineer who owns `rg-foundry`** with the Activity Log
+   rows, the Entra audit rows, and what was deleted. Do not merge a revert and
+   call it handled: the directory objects are the part a revert does not reach.
+
+### 3. Verify the filter with a real trigger, not by reading the resource
+
+Reading the alert's JSON proves the filter is *written*; it proves nothing about
+whether `caller` matches the event Azure records. The cheap test, run once when
+the alert is installed and again whenever the filter is edited:
+
+1. **Point the alert's caller filter at another object id you control** —
+   temporarily, and in stack config rather than in the committed default, so the
+   change is visible and revertible. **Use a throwaway service principal for
+   this, not your own user id.** The alert's `caller` matches a
+   `ServicePrincipal`, and a write by a signed-in user records a UPN instead of
+   an object id — so a test filtered on your user id proves the rule fires, not
+   that the *service-principal* form of the filter matches. The right test value
+   is a second service principal you can authenticate as:
+
+```sh
+cd deploy-azure
+# A throwaway principal to write the test assignment as. It needs no role of its
+# own; what is being tested is that the alert matches WHO wrote.
+TEST_SP_OBJECT_ID="$(az ad sp create-for-rbac --name foundry-alert-filter-test \
+  --skip-assignment --query clientId -o tsv | xargs -I{} \
+  az ad sp show --id {} --query id -o tsv)"
+echo "$TEST_SP_OBJECT_ID"
+
+pulumi config set azure-native:deployServicePrincipalObjectId "$TEST_SP_OBJECT_ID"
+pulumi up --diff --yes                            # an in-place update of the alert
+```
+
+   `az ad sp create-for-rbac` prints a password for the new principal, which
+   the step below needs: the write has to be made *by* that principal for the
+   `caller` filter to be exercised at all. Keep it for the length of the test,
+   and let deleting the principal at step 4 discard it. If you would rather mint
+   no credential, `az ad app create` + `az ad sp create` + `az ad app credential
+   reset` is the same thing spelled out — and a second service principal the
+   tenant already has, which you can run a one-off job as, is cheaper still.
+
+2. **Write one throwaway role assignment as that principal.** It needs no
+   permission of its own: nothing here is testing what the test principal *may*
+   do, only that the alert matches *who* wrote. The grant has to satisfy the ABAC
+   condition, though, because the condition is what refuses anything else — so
+   it is one of the two admitted role definitions (`Foundry Owner` or
+   `Foundry User`), to a `ServicePrincipal`. Grant it to a **second** throwaway
+   principal, one that holds nothing else, and delete the assignment immediately
+   after the mail arrives. **Never** grant either role to a real principal or to
+   a user to test with: that is the very thing the alert exists to catch.
+
+3. **Confirm the mail arrives** at the receiver. A mail means the tenant records
+   `caller` as the object id the filter names, which is the fact the whole
+   control rests on. **No mail means the filter is wrong**, and the most likely
+   wrongness is the other value from the same blade: the app registration's
+   **client id**, which never matches. An alert filtered on a client id is
+   created, reads as correctly configured, and never fires.
+
+4. **Restore the filter** and apply:
+
+```sh
+cd deploy-azure
+pulumi config rm azure-native:deployServicePrincipalObjectId   # if it was not set before
+# or: pulumi config set azure-native:deployServicePrincipalObjectId "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
+pulumi up --diff --yes
+```
+
+   Then delete the throwaway principal and confirm the assignment list is back to
+   the two entries step 1 expects.
+
+**Status:** written 2026-12-10 with the alert, and **not yet run**: there is no
+`pulumi` binary and no Azure state access where it was written, so the apply,
+the OTP verification and the real-trigger check above are all still to be done.
+Until step 0 has been completed and step 3 has produced a mail, treat the alert
+as installed-but-unproven and use step 1's Activity Log query rather than
+waiting for a notification.

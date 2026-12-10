@@ -142,6 +142,46 @@ export PULUMI_CONFIG_PASSPHRASE
   if [ -n "$AZURE_TENANT_ID" ]; then
     pulumi config set azuread:tenantId "$AZURE_TENANT_ID"
   fi
+  # The receiver for the role-assignment alert, in the `azure-native`
+  # namespace beside everything else this stack reads. Optional: the program
+  # defaults it to the workbench alias (`deploy-azure/alerts.ts` mirrors it
+  # rather than importing `deploy-workbench/`, and says why), so this is only
+  # set when somebody needs a different mailbox. It is not a secret.
+  #
+  # **The receiver must be OTP-verified before this runs.** Microsoft's action
+  # group documentation: an email address has to be verified with a one-time
+  # passcode within 30 minutes of the action group being saved, and an
+  # unverified receiver cannot receive alert or test notifications. A pipeline
+  # apply creates the action group at 2am and nobody is reading the group
+  # mailbox then, so verification is the runbook's first step, not a follow-up
+  # (`docs/runbooks.md`, "A role assignment was written by the deploy service
+  # principal"). Verification is per-tenant and persists across action groups,
+  # so it is a one-time act: one one-time passcode, verified once per tenant.
+  # Open the action group in the portal and select "Resend" if it expired.
+  if [ -n "$AZURE_ROLE_ASSIGNMENT_ALERT_EMAIL" ]; then
+    pulumi config set azure-native:roleAssignmentAlertEmail \
+      "$AZURE_ROLE_ASSIGNMENT_ALERT_EMAIL"
+  fi
+
+  # **The deploy service principal's object id, and the value this script
+  # cannot default.** The role-assignment alert filters Activity Log on
+  # `caller`, and `caller` is the service principal's object id when the writer
+  # is an app — not the application (client) id. Setting the client id here (or
+  # in the repository variable) is the silent failure: the alert is created, it
+  # reads as configured, and it never matches an event.
+  #
+  # The program throws when it is unset rather than creating an unfiltered
+  # alert, so an apply without this fails at evaluation with a message naming
+  # the blade. In CI it comes from the `DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID`
+  # repository variable; the name differs from `AZURE_CLIENT_ID` on purpose,
+  # so the two cannot be swapped without the names disagreeing.
+  #
+  # Not a secret: an object id is an identifier, and §7.1's own bootstrap
+  # command takes one on the command line.
+  if [ -n "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID" ]; then
+    pulumi config set azure-native:deployServicePrincipalObjectId \
+      "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
+  fi
 } 1>&2
 
 if [ "$PREVIEW" = "true" ]; then

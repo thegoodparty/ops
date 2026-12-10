@@ -170,4 +170,14 @@ jobs:
           # automatically, so `main` would have gone red on every merge for a
           # reason no code change fixes. That constraint expired with the tier.
           AZURE_CREATE_DEPLOYMENTS: "1"
+          # The deploy service principal's **object id**, which is what the
+          # role-assignment alert filters Activity Log on. `vars` rather than a
+          # secret: an object id is an identifier. And a *different* variable
+          # from `AZURE_CLIENT_ID` above on purpose — pointing this at the
+          # client id is the failure that produces an alert that never fires
+          # and looks correctly configured (`deploy-azure/alerts.ts`).
+          #
+          # The apply fails, by design, if it is unset: the program throws
+          # rather than creating an alert that matches every caller.
+          DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID: ${{ vars.DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID }}
         run: ./deploy.sh
