@@ -28,7 +28,7 @@ export const POSTMORTEMS_DIR = join(__dirname, "postmortems");
 export const POSTMORTEM_SELECTOR: AgentConfig = {
   name: "postmortem-selector",
   systemPrompt: "You choose which past post-mortems a code reviewer reads. Answer with only the JSON object you are asked for.",
-  model: "bedrock:claude-sonnet-5-5",
+  model: "claude-sonnet-5-5",
   // No tools at all: it reads the lessons in its prompt and answers with JSON.
   tools: toolSet(),
   allowedTools: [],

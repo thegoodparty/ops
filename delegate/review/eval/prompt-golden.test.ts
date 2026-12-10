@@ -99,7 +99,7 @@ test("the post-mortem selector's config is what its prompt assumes", () => {
   // A guard against the prompt test passing while the selector quietly gained
   // tools or a different model: both are model input the hashes above cannot
   // see, because they are config rather than prompt text.
-  assert.equal(POSTMORTEM_SELECTOR.model, "bedrock:claude-sonnet-5-5");
+  assert.equal(POSTMORTEM_SELECTOR.model, "claude-sonnet-5-5");
   assert.deepEqual(POSTMORTEM_SELECTOR.tools, {});
   assert.equal(POSTMORTEM_SELECTOR.maxTurns, 2);
 });
