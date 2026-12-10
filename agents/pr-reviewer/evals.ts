@@ -2,7 +2,16 @@ import { consistencyFlag } from '../../delegate/review/gating'
 import { promptDiff } from '../../delegate/review/prompt-diff'
 import type { ReviewOutput } from '../../delegate/review/schema'
 import { defineAgentEvalSuite } from '../eval'
-import reviewer, { reviewTools } from './agent'
+import reviewer from './agent'
+import {
+  readFileTool,
+  grepTool,
+  globTool,
+  logTool,
+  showTool,
+  diffTool,
+  blameTool,
+} from '../tools/repo'
 import { loadReviewCases } from './cases'
 
 const cases = loadReviewCases()
@@ -55,14 +64,20 @@ const matches = (answer: ReviewOutput, expected: Expected): boolean => {
 }
 
 export default defineAgentEvalSuite(reviewer, {
-  tools: (_world, prompt) => {
-    const entry = byHead.get(prompt.repo + '@' + prompt.headSha)
-    if (!entry) throw new Error(`no review fixture for ${prompt.repo}@${prompt.headSha}`)
-    const { diff, title } = entry.request
-    return reviewTools(prompt, {
-      ...(entry.source === 'simulated' ? { synthetic: { title, patch: diff } } : {}),
-      ...(prompt.oversized ? { diff: promptDiff(diff).inline } : {}),
-    })
+  // Same repo tools the live agent gets. A case that needs a tree the fixture
+  // describes and the commit does not has to build it, which is what `prepare`
+  // does for a real review: the tools never invent content.
+  tools: (world) => {
+    const checkouts = world.checkouts ?? {}
+    return {
+      readFile: readFileTool(checkouts),
+      grep: grepTool(checkouts),
+      glob: globTool(checkouts),
+      log: logTool(checkouts),
+      show: showTool(checkouts),
+      diff: diffTool(checkouts),
+      blame: blameTool(checkouts),
+    }
   },
   matches,
 }, cases)

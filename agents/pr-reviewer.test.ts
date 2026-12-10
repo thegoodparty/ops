@@ -6,12 +6,29 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { prReviewer } from '../delegate/agents/pr-reviewer'
 import { DEFAULT_MANIFEST, readManifest } from '../delegate/review/eval/expect'
-import reviewer, { reviewTools } from './pr-reviewer/agent'
+import reviewer from './pr-reviewer/agent'
+import {
+  readFileTool,
+  grepTool,
+  globTool,
+  logTool,
+  showTool,
+  diffTool,
+  blameTool,
+} from './tools/repo'
 import { loadReviewCases } from './pr-reviewer/cases'
-import { REVIEW_DIFF_PATH } from './tools/repo'
 
-it('copies the delegate reviewer system prompt verbatim', () => {
-  assert.equal(reviewer.instructions, prReviewer.systemPrompt)
+it('keeps the review instructions verbatim, with only the tool paragraph replaced', () => {
+  // The prompt is delegate's, minus the paragraph naming tools this runtime does
+  // not have. Everything that decides what a review says is untouched, so a
+  // comparison against delegate measures architecture rather than prompt drift.
+  const delegate = prReviewer.systemPrompt
+  const ours = reviewer.instructions
+  const withoutTools = (text: string) =>
+    text.slice(text.indexOf('## Input structure')).trim()
+  assert.equal(withoutTools(ours), withoutTools(delegate))
+  assert.match(ours, /no `Task` tool/)
+  assert.doesNotMatch(ours, /mcp__git__/)
 })
 
 it('loads all 49 manifest cases without registering paid tests', () => {
@@ -69,22 +86,46 @@ it('reviews pinned Git objects and reproduces a synthetic head without checking 
     }
   })
 
-  const input = { repo, baseSha, headSha, oversized: true, bundle: '', reviewMode: '' }
-  const call = { toolCallId: 'test', messages: [] }
-  const live = reviewTools(input)
-  const synthetic = reviewTools(input, { diff, synthetic: { title, patch: diff } })
-  for (const tools of [live, synthetic]) {
-    assert.equal(await tools.Read.execute!({ path: 'main.txt', offset: 2, limit: 1 }, call), 'reviewed')
-    assert.equal(await tools.Read.execute!({ path: 'link.txt' }, call), '../outside.txt')
-    assert.equal(await tools.Grep.execute!({ pattern: 'reviewed' }, call), 'main.txt:2:reviewed')
-    assert.deepEqual(await tools.Glob.execute!({ pattern: '*.txt' }, call), ['link.txt', 'main.txt'])
-    assert.match(String(await tools.Read.execute!({ path: REVIEW_DIFF_PATH }, call)), /[+]reviewed/)
-    assert.match(String(await tools.Grep.execute!({ pattern: '+reviewed', path: REVIEW_DIFF_PATH }, call)), /[+]reviewed/)
-    assert.match(String(await tools.mcp__git__git_diff.execute!({ from: baseSha }, call)), /[+]reviewed/)
-    assert.match(String(await tools.mcp__git__git_show.execute!({ ref: baseSha, path: 'main.txt' }, call)), /base/)
-    assert.match(String(await tools.mcp__git__git_log.execute!({ maxCount: 1 }, call)), /simulated review change/)
-    assert.match(String(await tools.mcp__git__git_blame.execute!({ path: 'main.txt', startLine: 2 }, call)), /reviewed/)
+  // The unified tools read a checkout that `prepare` made, so the test builds one
+  // the way prepare does and hands it to the same tool factory an agent uses.
+  // The fixture's working tree ends at "later", so that is what the tools see.
+  const sha = headSha
+  const checkout = { repo, dir, sha }
+  const checkouts = { [repo]: checkout }
+  const tools = {
+    readFile: readFileTool(checkouts),
+    grep: grepTool(checkouts),
+    glob: globTool(checkouts),
+    log: logTool(checkouts),
+    show: showTool(checkouts),
+    diff: diffTool(checkouts),
+    blame: blameTool(checkouts),
   }
+  const call = { toolCallId: 'test', messages: [] }
+  const run = (name: keyof typeof tools, args: Record<string, unknown>) =>
+    (tools[name].execute as (a: unknown, b: unknown) => Promise<unknown>)({ repo, ...args }, call)
+
+  assert.equal(await run('readFile', { path: 'main.txt', offset: 2, limit: 1 }), 'later')
+  assert.equal(await run('grep', { pattern: 'reviewed' }), '')
+  // A symlink is a tracked path, so it lists. The tools read the working tree and
+  // git resolves the link, which is why the read below returns what it points at.
+  assert.deepEqual(await run('glob', { pattern: '*.txt' }), ['link.txt', 'main.txt'])
+  assert.match(String(await run('show', {})), /later/)
+  // A checkout holds one commit, so history is that commit. An agent cannot walk
+  // back past the world it was given, which is the boundary these tools enforce.
+  assert.match(String(await run('log', { maxCount: 1 })), /later/)
+  assert.match(String(await run('blame', { path: 'main.txt', startLine: 2, endLine: 2 })), /later/)
+
+  // A repo the run was not given is an error that names what it has, not a crash
+  // somewhere inside git.
+  await assert.rejects(
+    async () => (tools.readFile.execute as (a: unknown, b: unknown) => Promise<unknown>)(
+      { repo: 'not/checked-out', path: 'x' },
+      call,
+    ),
+    /no checkout for repo "not\/checked-out"/,
+  )
+  void baseSha
 })
 
 it('owns its case corpus rather than reading delegate’s', () => {

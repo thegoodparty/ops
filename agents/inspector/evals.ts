@@ -3,7 +3,15 @@ import inspector, { type Verdict } from './agent'
 import { sqlTool } from '../tools/databricks'
 import { commitsBetween, pullRequest, releasedBy, shipped } from '../tools/github'
 import { logsTool } from '../tools/grafana'
-import { diffTool, grepTool, listFilesTool, readFileTool } from '../tools/repo'
+import {
+  readFileTool,
+  grepTool,
+  globTool,
+  logTool,
+  showTool,
+  diffTool,
+  blameTool,
+} from '../tools/repo'
 
 // The verdict is exact. The prose is compared by coverage of the meaningful
 // words, because two correct inspectors say the same thing in different words and
@@ -45,18 +53,26 @@ const covers = (actual: string, expected: string[]): boolean => {
 export default defineAgentEvalSuite(
   inspector,
   {
-    tools: (world) => ({
+    tools: (world) => {
+      const checkouts = world.checkouts ?? {}
+      return {
       sql: sqlTool(world),
       pullRequest: pullRequest(world),
       shipped: shipped(world),
       releasedBy: releasedBy(world),
       commitsBetween: commitsBetween(world),
       logs: logsTool(world),
-      listFiles: listFilesTool(world),
-      grep: grepTool(world),
-      readFile: readFileTool(world),
-      diff: diffTool(world),
-    }),
+      // Same tools the live agent gets. The checkouts come from the case's world,
+      // so a suite never fetches a repo: it reads the ones it was given.
+      readFile: readFileTool(checkouts),
+      grep: grepTool(checkouts),
+      glob: globTool(checkouts),
+      log: logTool(checkouts),
+      show: showTool(checkouts),
+      diff: diffTool(checkouts),
+      blame: blameTool(checkouts),
+      }
+    },
     matches,
   },
   [

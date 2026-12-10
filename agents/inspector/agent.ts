@@ -7,7 +7,18 @@ import {
   shipped,
 } from '../tools/github'
 import { logsTool } from '../tools/grafana'
-import { diffTool, grepTool, listFilesTool, readFileTool } from '../tools/repo'
+import {
+  blameTool,
+  checkoutAt,
+  diffTool,
+  globTool,
+  grepTool,
+  logTool,
+  readFileTool,
+  refAt,
+  showTool,
+} from '../tools/repo'
+import type { Checkouts } from '../tools/repo'
 
 import { loadPrompt } from '../prompt'
 import { modelFor } from '../providers'
@@ -42,6 +53,11 @@ export const InspectorInput = z.object({
 
 export type InspectorInput = z.infer<typeof InspectorInput>
 
+// The two repos a bug about a rendered value can live in: the product code that
+// renders it and the pipeline that produces what it renders. An agent that has to
+// guess which one is at fault cannot answer.
+export const REPOS = ['thegoodparty/omni', 'thegoodparty/gp-data-platform'] as const
+
 export default defineAgent({
   id: 'inspector',
   description:
@@ -52,19 +68,39 @@ export default defineAgent({
   // Nothing to assemble: the bug arrives as prose. `prepare` earns its place when
   // an agent has a phase of its own to run first — delegate choosing which
   // post-mortems the reviewer reads — and inspector has none.
-  prepare: (input) => ({ input }),
+  // The repos are checked out here, deterministically, at the commit that was the
+  // default branch's tip when the bug was reported. The tools then navigate what is
+  // on disk, so a run's cost does not depend on how many times the model looks.
+  //
+  // A verdict about a user-visible bug needs two repos: the product code that
+  // renders the value, and the pipeline that feeds it. Both are `REPOS`.
+  prepare: async (input, ctx) => {
+    const checkouts: Checkouts = {}
+    for (const repo of REPOS) {
+      const sha = await refAt(repo, ctx.instant)
+      checkouts[repo] = await checkoutAt(repo, sha)
+    }
+    return { input, world: { checkouts } }
+  },
   output: VerdictSchema,
-  tools: (world) => ({
+  tools: (world) => {
+    const checkouts = world.checkouts ?? {}
+    return {
     sql: sqlTool(world),
     pullRequest: pullRequest(world),
     shipped: shipped(world),
     releasedBy: releasedBy(world),
     commitsBetween: commitsBetween(world),
     logs: logsTool(world),
-    listFiles: listFilesTool(world),
-    grep: grepTool(world),
-    readFile: readFileTool(world),
-    diff: diffTool(world),
-  }),
+    // The code, as of the instant. `prepare` checked it out, so a read is a read.
+    readFile: readFileTool(checkouts),
+    grep: grepTool(checkouts),
+    glob: globTool(checkouts),
+    log: logTool(checkouts),
+    show: showTool(checkouts),
+    diff: diffTool(checkouts),
+    blame: blameTool(checkouts),
+    }
+  },
   maxSteps: 20,
 })

@@ -1,18 +1,49 @@
 import { tool } from 'ai'
 import { z } from 'zod'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, matchesGlob } from 'node:path'
-import type { World } from '../types'
+import { join } from 'node:path'
+import { matchesGlob } from 'node:path'
+
+// A review's diff, when it is too large to inline. Written into the checkout so
+// the agent reads it with the same tools as any other file, rather than being
+// handed a special case in a prompt.
+export const REVIEW_DIFF_PATH = '.agent-review.diff'
+
+// The code an agent reads, checked out deterministically before the loop runs.
+//
+// A checkout is the one thing every repo tool needs and the one thing worth doing
+// once: `prepare` resolves the commit and fetches it, the tools then read the
+// working tree with plain git. An earlier version of this resolved commits inside
+// the tools and shelled `gh` on every read, which made a run's cost a function of
+// how curious the model was.
+//
+// The commit a checkout is bound to is resolved by the agent's own `prepare`,
+// because that is the only place that knows what the run is about: a bug report
+// names an instant, a review names a commit, and both are "read the repo at one
+// commit" from here down.
 
 const execFileAsync = promisify(execFile)
-const MAX_BYTES = 40_000
-const MAX_MATCHES = 40
 
-const git = async (cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout?: number) => {
+// The shape of a repo identity in an agent's input schema. `<owner>/<name>`,
+// which is also the key a checkout is filed under.
+export const repoName = z
+  .string()
+  .regex(/^[\w.-]+\/[\w.-]+$/, 'expected <owner>/<name>')
+
+export const commitSha = z.string().regex(/^[0-9a-f]{7,40}$/, 'expected a commit sha')
+
+export const MAX_BYTES = 40_000
+export const MAX_MATCHES = 40
+
+export const git = async (
+  cwd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  timeout?: number,
+): Promise<string> => {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
     env,
@@ -22,333 +53,225 @@ const git = async (cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout?
   return stdout
 }
 
+const clipped = (text: string): string =>
+  text.length > MAX_BYTES ? `${text.slice(0, MAX_BYTES)}\n[truncated]` : text
+
+// A repo, checked out at one commit, in a directory the agent's tools read.
+export type Checkout = {
+  // The repo, as `<owner>/<name>`. It is also the path the agent sees it under, so
+  // a prompt can say "the code is in ./thegoodparty/omni" and mean it.
+  repo: string
+  // Absolute path on disk.
+  dir: string
+  // The commit the working tree is at. Every tool answers as of this.
+  sha: string
+}
+
+const checkouts = new Map<string, Promise<Checkout>>()
+
+// The commit that was the default branch's tip at an instant.
+//
+// GitHub's `until` filters by committer date and returns newest first, so this is
+// the newest commit *dated* at or before the instant. That is an approximation of
+// "what `main` was then": a commit authored earlier but merged later still passes
+// the filter, because no REST endpoint answers branch membership at a time. For a
+// case pinned within a day of the incident it does not change a verdict, and the
+// error is always toward showing code that is slightly too new rather than too
+// old.
 export const refAt = async (
   repo: string,
   instant: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> => {
-  const limit = new Date(instant).getTime()
-
-  // `until` asks GitHub for commits authored before the instant, so one page
-  // reaches as far back as the case needs however busy the repo has been since.
   const { stdout } = await execFileAsync(
     'gh',
-    [
-      'api',
-      `repos/${repo}/commits?per_page=1&until=${encodeURIComponent(instant)}`,
-      // Plain field selection, not a quoted template: execFile passes arguments
-      // straight through with no shell, so the quoting a person would type in a
-      // terminal becomes literal characters here.
-      '--jq',
-      '.[].sha',
-    ],
+    ['api', `repos/${repo}/commits?per_page=1&until=${encodeURIComponent(instant)}`, '--jq', '.[].sha'],
     { env, maxBuffer: 32 * 1024 * 1024, timeout: 60_000 },
   )
   const sha = stdout.trim().split('\n')[0]
   if (!sha) {
     throw new Error(
-      `no commit on ${repo}'s default branch is at or before ${instant}. The case predates the repo's reachable history.`,
+      `no commit on ${repo}'s default branch is dated at or before ${instant}. The case predates the repo's reachable history.`,
     )
   }
-  void limit
   return sha
 }
 
-const checkouts = new Map<string, Promise<string>>()
-
+// A shallow checkout at exactly one commit, with no other object in the store.
+//
+// Shallow and single-commit on purpose: an agent that can walk history can read a
+// commit after the world it was given, and the boundary is the whole reason these
+// tools exist. `git log` still works within the commit's own tree.
 export const checkoutAt = async (
   repo: string,
   sha: string,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<string> => {
+): Promise<Checkout> => {
   const key = `${repo}@${sha}`
   const cached = checkouts.get(key)
   if (cached) return cached
 
   const pending = (async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
-    await execFileAsync('git', ['init', '--quiet', dir], { env })
-    await execFileAsync('git', ['remote', 'add', 'origin', `https://github.com/${repo}.git`], {
-      cwd: dir,
-      env,
-    })
-    await execFileAsync('git', ['fetch', '--depth', '1', 'origin', sha], {
-      cwd: dir,
-      env,
-      timeout: 180_000,
-    })
-    await execFileAsync('git', ['checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD'], {
-      cwd: dir,
-      env,
-    })
-    return dir
+    try {
+      await execFileAsync('git', ['init', '--quiet', dir], { env })
+      await execFileAsync('git', ['remote', 'add', 'origin', `https://github.com/${repo}.git`], { cwd: dir, env })
+      await execFileAsync('git', ['fetch', '--depth', '1', 'origin', sha], { cwd: dir, env, timeout: 180_000 })
+      await execFileAsync('git', ['checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD'], { cwd: dir, env })
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true })
+      throw new Error(
+        `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    return { repo, dir, sha }
   })()
 
   checkouts.set(key, pending)
   return pending
 }
 
-export const listFiles = async (dir: string, path: string, env: NodeJS.ProcessEnv) =>
-  (await git(dir, ['ls-tree', '-r', '--name-only', 'HEAD', '--', path], env))
-    .split('\n')
-    .filter((line) => line.length > 0)
-    .slice(0, 200)
+// The checkouts a run was given, keyed by repo. A tool call names the repo it
+// wants, because a run can hold more than one and the model should say which.
+export type Checkouts = Record<string, Checkout>
 
-export const grepCommitted = async (
-  dir: string,
-  pattern: string,
-  env: NodeJS.ProcessEnv,
-) => {
-  try {
-    // `-E`: a pattern with `|` or `+` is a regex the agent wrote, and extended
-    // syntax is what makes it mean what it looks like. With basic syntax git
-    // treats the whole string literally and often exits non-zero instead.
-    const stdout = await git(dir, ['grep', '-n', '-I', '--no-color', '-E', '-e', pattern], env)
-    return stdout
-      .split('\n')
-      .filter((line) => line.length > 0)
-      .slice(0, MAX_MATCHES)
-      .map((line) => {
-        const [file, number, ...rest] = line.split(':')
-        return { file: file ?? '', line: Number(number ?? 0), text: rest.join(':') }
-      })
-  } catch (error) {
-    if (error instanceof Error && /exit code 1$/.test(error.message)) return []
-    throw error
+const repoRoot = (checkout: Checkout) => {
+  const run = (...args: string[]) => git(checkout.dir, ['--literal-pathspecs', ...args])
+  return { ...checkout, run }
+}
+
+const describe = (key: string, checkouts: Checkouts) => {
+  const checkout = checkouts[key]
+  if (!checkout) {
+    throw new Error(
+      `no checkout for repo "${key}". This run has: ${Object.keys(checkouts).join(', ') || '(none)'}.`,
+    )
   }
+  return repoRoot(checkout)
 }
 
-export const readFileAt = async (dir: string, path: string, env: NodeJS.ProcessEnv) => {
-  const stdout = await git(dir, ['show', `HEAD:${path}`], env)
-  return stdout.length > MAX_BYTES ? `${stdout.slice(0, MAX_BYTES)} [truncated]` : stdout
-}
+const repoRef = (checkouts: Checkouts) =>
+  z.enum(Object.keys(checkouts) as [string, ...string[]])
 
-export const diffOfCommit = async (dir: string, env: NodeJS.ProcessEnv) => {
-  // `--stat` only, then a bounded patch: a merge commit's patch is the whole
-  // repo, and `maxBuffer` turns that into a failure the agent reads as a broken
-  // tool rather than as "this commit is too big to read at once".
-  const stat = await git(dir, ['show', '--stat', '--format=%s%n%n%b', 'HEAD'], env)
-  const names = await git(dir, ['show', '--name-only', '--format=', 'HEAD'], env)
-  const files = names.split('\n').filter(Boolean)
-  const patch = await git(
-    dir,
-    ['show', '--patch', '--format=', '--first-parent', '--', ...files.slice(0, 5)],
-    env,
-  ).catch(() => '[the patch is too large to read; ask for specific files instead]')
-  const body = `${stat}\n\n--- patch for the first ${Math.min(5, files.length)} file(s) ---\n${patch}`
-  return body.length > MAX_BYTES ? `${body.slice(0, MAX_BYTES)} [truncated]` : body
-}
-
-export type RepoOptions = { repo?: string }
-
-// Each tool is its own export so an agent's `tools` list is the whole story: a
-// reader sees exactly what the agent can do without opening a bundle.
-//
-// The checkout is shared per (repo, instant), so an agent that reads six files
-// clones once. `ready` is the one piece of state, and it is created per call
-// because the world is: two runs at different instants must not share a checkout.
-const checkoutFor = (world: World, options: RepoOptions) => {
-  const repo = options.repo ?? 'thegoodparty/omni'
-  let dir: Promise<string> | undefined
-  return () => (dir ??= refAt(repo, world.instant).then((sha) => checkoutAt(repo, sha)))
-}
-
-export const listFilesTool = (world: World, options: RepoOptions = {}) => {
-  const ready = checkoutFor(world, options)
-  return tool({
-    description: 'List tracked files under a path in the repo.',
-    inputSchema: z.object({ path: z.string().describe('a directory or file prefix') }),
-    execute: async ({ path }) => listFiles(await ready(), path, process.env),
-  })
-}
-
-export const grepTool = (world: World, options: RepoOptions = {}) => {
-  const ready = checkoutFor(world, options)
-  return tool({
+export const readFileTool = (checkouts: Checkouts) =>
+  tool({
     description:
-      'Search the source and return file, line and text. Use it to find the code that renders a value, or every place a field is written.',
-    inputSchema: z.object({ pattern: z.string().describe('a regular expression') }),
-    execute: async ({ pattern }) => grepCommitted(await ready(), pattern, process.env),
+      'Read a repo-relative file at the checked-out commit. Lines are one-based; use offset and limit for a large file.',
+    inputSchema: z.object({
+      repo: repoRef(checkouts),
+      path: z.string(),
+      offset: z.number().int().min(1).optional(),
+      limit: z.number().int().min(1).max(2_000).optional(),
+    }),
+    execute: async ({ repo, path, offset = 1, limit = 2_000 }) => {
+      const root = describe(repo, checkouts)
+      const content = await root.run('show', `HEAD:${path}`)
+      return clipped(content.split('\n').slice(offset - 1, offset - 1 + limit).join('\n'))
+    },
   })
-}
 
-export const readFileTool = (world: World, options: RepoOptions = {}) => {
-  const ready = checkoutFor(world, options)
-  return tool({
-    description: 'Read one file. Prefer a targeted file over a directory.',
-    inputSchema: z.object({ path: z.string().describe('a repo-relative path') }),
-    execute: async ({ path }) => readFileAt(await ready(), path, process.env),
-  })
-}
-
-export const diffTool = (world: World, options: RepoOptions = {}) => {
-  const ready = checkoutFor(world, options)
-  return tool({
+export const grepTool = (checkouts: Checkouts) =>
+  tool({
     description:
-      'The patch the newest commit introduced, which is the fastest way to learn what a fix changed and what it forgot to change.',
-    inputSchema: z.object({}),
-    execute: async () => diffOfCommit(await ready(), process.env),
-  })
-}
-
-export const repoName = z.string().regex(/^[a-z\d][\w.-]*\/[a-z\d_][\w.-]*$/i)
-export const commitSha = z.string().regex(/^[a-f\d]{40}$/)
-
-const reviewPath = z.string().min(1).refine((path) =>
-  !path.startsWith('/') && !path.includes('\0') && !path.split('/').includes('..'),
-)
-const reviewRef = z.string().regex(/^(?:[a-f\d]{40}|HEAD)(?:~\d+|\^\d*)?$/)
-const lineNumber = z.number().int().positive()
-const clipped = (text: string) => text.length > MAX_BYTES ? `${text.slice(0, MAX_BYTES)} [truncated]` : text
-const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color']
-
-export const REVIEW_DIFF_PATH = '.agent-review.diff'
-
-type PinnedReview = {
-  repo: string
-  baseSha: string
-  headSha: string
-  oversized: boolean
-}
-
-type ReviewFixture = { diff?: string; synthetic?: { title: string; patch: string } }
-
-const snapshots = new Map<string, Promise<string>>()
-const snapshotDirs = new Set<string>()
-
-export const pinnedReviewRepo = (source: PinnedReview, fixture?: ReviewFixture) => {
-  const { repo, baseSha, headSha } = source
-  const synthetic = fixture?.synthetic
-  const key = `${repoName.parse(repo)}@${commitSha.parse(baseSha)}..${commitSha.parse(headSha)}:${synthetic !== undefined}`
-  const ready = () => {
-    const cached = snapshots.get(key)
-    if (cached) return cached
-    const pending = (async () => {
-      const cwd = await mkdtemp(join(tmpdir(), 'agent-review-'))
+      'Search tracked files at the checked-out commit with a regular expression. Returns path, line and text.',
+    inputSchema: z.object({
+      repo: repoRef(checkouts),
+      pattern: z.string().min(1),
+      path: z.string().optional(),
+    }),
+    execute: async ({ repo, pattern, path }) => {
+      const root = describe(repo, checkouts)
       try {
-        await git(cwd, ['init', '--quiet', '--template='], process.env)
-        await git(cwd, [
-          '-c', 'credential.helper=',
-          '-c', 'credential.https://github.com.helper=!gh auth git-credential',
-          'fetch', '--quiet', '--no-tags', '--depth=50', `https://github.com/${repo}.git`,
-          ...new Set(synthetic === undefined ? [headSha, baseSha] : [baseSha]),
-        ], { ...process.env, GIT_TERMINAL_PROMPT: '0' }, 180_000)
-        if (synthetic !== undefined) {
-          // Use the index, not a checkout: repo-controlled files and symlinks never reach the filesystem.
-          await git(cwd, ['read-tree', baseSha], process.env)
-          execFileSync('git', ['apply', '--cached', '-'], { cwd, input: synthetic.patch, timeout: 60_000, stdio: 'pipe' })
-          const tree = (await git(cwd, ['write-tree'], process.env)).trim()
-          const timestamp = '2026-10-13T00:00:00Z'
-          const author = 'delegate-eval'
-          const email = 'delegate-eval@goodparty.invalid'
-          const sha = (await git(cwd, ['commit-tree', tree, '-p', baseSha, '-m', synthetic.title], {
-            ...process.env,
-            GIT_AUTHOR_NAME: author, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: timestamp,
-            GIT_COMMITTER_NAME: author, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: timestamp,
-          })).trim()
-          if (sha !== headSha) throw new Error(`simulated head is ${sha}, bundle says ${headSha}`)
-        }
-        await git(cwd, ['update-ref', '--no-deref', 'HEAD', headSha], process.env)
-        if (snapshotDirs.size === 0) {
-          process.once('exit', () => {
-            for (const dir of snapshotDirs) rmSync(dir, { recursive: true, force: true })
-          })
-        }
-        snapshotDirs.add(cwd)
-        return cwd
+        const out = await root.run('grep', '-n', '-I', '--no-color', '-E', '-e', pattern, 'HEAD', '--', ...(path ? [path] : []))
+        return clipped(
+          out
+            .split('\n')
+            .filter(Boolean)
+            .slice(0, MAX_MATCHES)
+            .map((line) => line.replace(/^HEAD:/, ''))
+            .join('\n'),
+        )
       } catch (error) {
-        await rm(cwd, { recursive: true, force: true })
+        // git grep exits 1 when nothing matched, which is an answer.
+        if ((error as { code?: number }).code === 1) return ''
         throw error
       }
-    })().catch((error) => {
-      snapshots.delete(key)
-      throw error
-    })
-    snapshots.set(key, pending)
-    return pending
-  }
+    },
+  })
 
-  const run = async (...args: string[]) => git(await ready(), ['--literal-pathspecs', ...args], process.env, 60_000)
-  let patch: Promise<string> | undefined
-  const diff = () => patch ??= (fixture?.diff !== undefined
-    ? Promise.resolve(fixture.diff)
-    : run('diff', ...diffFlags, '--diff-filter=d', baseSha, headSha))
-  return {
-    run,
-    isDiff: (path: string | undefined) => source.oversized && path === REVIEW_DIFF_PATH,
-    diff,
-  }
-}
+export const globTool = (checkouts: Checkouts) =>
+  tool({
+    description: 'List tracked file paths at the checked-out commit matching a glob, for example **/package.json.',
+    inputSchema: z.object({ repo: repoRef(checkouts), pattern: z.string().min(1) }),
+    execute: async ({ repo, pattern }) => {
+      const root = describe(repo, checkouts)
+      const all = (await root.run('ls-tree', '-r', '--name-only', '-z', 'HEAD')).split('\0')
+      return all.filter((path) => path && matchesGlob(path, pattern)).slice(0, 200)
+    },
+  })
 
-type ReviewRepo = ReturnType<typeof pinnedReviewRepo>
+export const logTool = (checkouts: Checkouts) =>
+  tool({
+    description: 'Commit history at the checked-out commit, newest first. Reachable history is one commit, so use it for what that commit changed.',
+    inputSchema: z.object({
+      repo: repoRef(checkouts),
+      path: z.string().optional(),
+      maxCount: z.number().int().min(1).max(50).optional(),
+    }),
+    execute: async ({ repo, path, maxCount = 20 }) => {
+      const root = describe(repo, checkouts)
+      return clipped(await root.run('log', `--max-count=${maxCount}`, 'HEAD', '--', ...(path ? [path] : [])))
+    },
+  })
 
-export const readPinnedFileTool = (repo: ReviewRepo) => tool({
-  description: 'Read a repo-relative file at the reviewed head, or the oversized PR diff. Lines are one-based.',
-  inputSchema: z.object({ path: reviewPath, offset: lineNumber.optional(), limit: lineNumber.max(2_000).optional() }),
-  execute: async ({ path, offset = 1, limit = 2_000 }) => {
-    const content = await (repo.isDiff(path) ? repo.diff() : repo.run('show', `HEAD:${path}`))
-    return clipped(content.split('\n').slice(offset - 1, offset - 1 + limit).join('\n'))
-  },
-})
+export const showTool = (checkouts: Checkouts) =>
+  tool({
+    description: 'The patch the checked-out commit introduced, or a file at a given ref. The fastest way to learn what a fix changed.',
+    inputSchema: z.object({
+      repo: repoRef(checkouts),
+      ref: z.string().optional(),
+      path: z.string().optional(),
+    }),
+    execute: async ({ repo, ref = 'HEAD', path }) => {
+      const root = describe(repo, checkouts)
+      return clipped(await root.run('show', '--format=%s%n%n%b', path ? `${ref}:${path}` : ref, '--'))
+    },
+  })
 
-export const grepPinnedTool = (repo: ReviewRepo) => tool({
-  description: 'Search tracked text at the reviewed head using a regular expression. For the oversized diff path, use literal text such as a file name.',
-  inputSchema: z.object({ pattern: z.string().min(1), path: reviewPath.optional() }),
-  execute: async ({ pattern, path }) => {
-    if (repo.isDiff(path)) {
-      const matches: string[] = []
-      for (const [index, line] of (await repo.diff()).split('\n').entries()) {
-        if (line.includes(pattern)) matches.push(`${index + 1}:${line}`)
-        if (matches.length === MAX_MATCHES) break
-      }
-      return clipped(matches.join('\n'))
-    }
-    try {
-      const matches = await repo.run('grep', '-n', '-I', '--no-color', '-E', '-e', pattern, 'HEAD', '--', ...(path ? [path] : []))
-      return clipped(matches.split('\n').filter(Boolean).slice(0, MAX_MATCHES).map((line) => line.replace(/^HEAD:/, '')).join('\n'))
-    } catch (error) {
-      if ((error as { code?: number }).code === 1) return ''
-      throw error
-    }
-  },
-})
+export const diffTool = (checkouts: Checkouts) =>
+  tool({
+    description: 'Changes between two refs, or a commit against its parent when only one is given.',
+    inputSchema: z.object({
+      repo: repoRef(checkouts),
+      from: z.string(),
+      to: z.string().optional(),
+      path: z.string().optional(),
+    }),
+    execute: async ({ repo, from, to, path }) => {
+      const root = describe(repo, checkouts)
+      const args = to
+        ? ['diff', from, to, '--', ...(path ? [path] : [])]
+        : ['show', '--format=%s%n%n%b', from, '--', ...(path ? [path] : [])]
+      return clipped(await root.run(...args))
+    },
+  })
 
-export const globPinnedTool = (repo: ReviewRepo) => tool({
-  description: 'List tracked file paths at the reviewed head matching a glob, for example **/package.json.',
-  inputSchema: z.object({ pattern: z.string().min(1) }),
-  execute: async ({ pattern }) => (await repo.run('ls-tree', '-r', '--name-only', '-z', 'HEAD'))
-    .split('\0').filter((path) => path && matchesGlob(path, pattern)).slice(0, 200),
-})
+export const blameTool = (checkouts: Checkouts) =>
+  tool({
+    description: 'What last modified each line of a file at the checked-out commit.',
+    inputSchema: z.object({
+      repo: repoRef(checkouts),
+      path: z.string(),
+      startLine: z.number().int().min(1).optional(),
+      endLine: z.number().int().min(1).optional(),
+    }),
+    execute: async ({ repo, path, startLine, endLine }) => {
+      const root = describe(repo, checkouts)
+      const range =
+        startLine === undefined && endLine === undefined
+          ? []
+          : ['-L', `${startLine ?? 1},${endLine ?? startLine}`]
+      return clipped(await root.run('blame', ...range, 'HEAD', '--', path))
+    },
+  })
 
-export const gitLogTool = (repo: ReviewRepo) => tool({
-  description: 'Show commit history from a ref in the review snapshot. Defaults to the reviewed head.',
-  inputSchema: z.object({ path: reviewPath.optional(), ref: reviewRef.optional(), maxCount: lineNumber.max(50).optional() }),
-  execute: async ({ path, ref = 'HEAD', maxCount = 20 }) => clipped(await repo.run(
-    'log', `--max-count=${maxCount}`, ref, '--', ...(path ? [path] : []),
-  )),
-})
-
-export const gitShowTool = (repo: ReviewRepo) => tool({
-  description: 'Show a commit patch, or a file at a ref in the review snapshot.',
-  inputSchema: z.object({ ref: reviewRef, path: reviewPath.optional() }),
-  execute: async ({ ref, path }) => clipped(await repo.run(
-    'show', ...diffFlags, path ? `${ref}:${path}` : ref, '--',
-  )),
-})
-
-export const gitDiffTool = (repo: ReviewRepo) => tool({
-  description: 'Show changes between two refs in the review snapshot. The target defaults to the reviewed head.',
-  inputSchema: z.object({ from: reviewRef, to: reviewRef.optional(), path: reviewPath.optional() }),
-  execute: async ({ from, to = 'HEAD', path }) => clipped(await repo.run(
-    'diff', ...diffFlags, from, to, '--', ...(path ? [path] : []),
-  )),
-})
-
-export const gitBlameTool = (repo: ReviewRepo) => tool({
-  description: 'Show what last modified each line of a file at the reviewed head.',
-  inputSchema: z.object({ path: reviewPath, startLine: lineNumber.optional(), endLine: lineNumber.optional() }),
-  execute: async ({ path, startLine, endLine }) => clipped(await repo.run(
-    'blame', ...(startLine === undefined && endLine === undefined ? [] : ['-L', `${startLine ?? 1},${endLine ?? startLine}`]),
-    'HEAD', '--', path,
-  )),
-})

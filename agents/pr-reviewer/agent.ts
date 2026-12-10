@@ -4,16 +4,15 @@ import { z } from 'zod'
 import { BundleSchema, ReviewOutputSchema } from '../../delegate/review/schema'
 import { defineAgent } from '../types'
 import {
+  blameTool,
   commitSha,
-  gitBlameTool,
-  gitDiffTool,
-  gitLogTool,
-  gitShowTool,
-  globPinnedTool,
-  grepPinnedTool,
-  pinnedReviewRepo,
-  readPinnedFileTool,
+  diffTool,
+  globTool,
+  grepTool,
+  logTool,
+  readFileTool,
   repoName,
+  showTool,
 } from '../tools/repo'
 import { prepareReview } from './prepare'
 
@@ -32,27 +31,28 @@ export const ReviewPromptSchema = PinnedRefs.extend({
   bundle: z.string(),
 })
 
-export const reviewTools = (input: ReviewPrompt, fixture?: Parameters<typeof pinnedReviewRepo>[1]) => {
-  const repo = pinnedReviewRepo(input, fixture)
-  return {
-    Read: readPinnedFileTool(repo),
-    Grep: grepPinnedTool(repo),
-    Glob: globPinnedTool(repo),
-    mcp__git__git_log: gitLogTool(repo),
-    mcp__git__git_show: gitShowTool(repo),
-    mcp__git__git_diff: gitDiffTool(repo),
-    mcp__git__git_blame: gitBlameTool(repo),
-  }
-}
-
 export default defineAgent({
   id: 'pr-reviewer',
   description: 'Finds merge-blocking defects in a pull request at its pinned head commit.',
   instructions: loadPrompt('pr-reviewer', __dirname),
   model: modelFor('pr-reviewer', 'bedrock:anthropic.claude-opus-5-5'),
   input: ReviewInput,
-  prepare: prepareReview,
+  prepare: (input) =>
+    prepareReview(input, { checkout: { repo: input.repo, sha: input.headSha } }),
   output: ReviewOutputSchema,
-  tools: (_world, prompt) => reviewTools(prompt),
+  // The same repo tools every agent gets. `prepare` checked the PR's repo out at
+  // its head commit, so a read is a read of the working tree.
+  tools: (world) => {
+    const checkouts = world.checkouts ?? {}
+    return {
+      readFile: readFileTool(checkouts),
+      grep: grepTool(checkouts),
+      glob: globTool(checkouts),
+      log: logTool(checkouts),
+      show: showTool(checkouts),
+      diff: diffTool(checkouts),
+      blame: blameTool(checkouts),
+    }
+  },
   maxSteps: 80,
 })
