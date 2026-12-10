@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { loadPrompt } from '../prompt'
 import { z } from 'zod'
 import { BundleSchema, ReviewOutputSchema } from '../../delegate/review/schema'
 import { defineAgent } from '../types'
@@ -48,7 +47,7 @@ export const reviewTools = (input: ReviewPrompt, fixture?: Parameters<typeof pin
 export default defineAgent({
   id: 'pr-reviewer',
   description: 'Finds merge-blocking defects in a pull request at its pinned head commit.',
-  instructions: readFileSync(join(__dirname, 'prompt.md'), 'utf8'),
+  instructions: loadPrompt('pr-reviewer', __dirname),
   model: 'bedrock:anthropic.claude-opus-5-5',
   input: ReviewInput,
   prepare: prepareReview,

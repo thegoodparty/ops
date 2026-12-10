@@ -9,8 +9,7 @@ import {
 import { logsTool } from '../tools/grafana'
 import { diffTool, grepTool, listFilesTool, readFileTool } from '../tools/repo'
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { loadPrompt } from '../prompt'
 import { z } from 'zod'
 
 // Three states, not a boolean pair. "resolved" means provably fixed, "unresolved"
@@ -30,7 +29,7 @@ export const VerdictSchema = z.object({
 
 export type Verdict = z.infer<typeof VerdictSchema>
 
-const PROMPT = readFileSync(join(__dirname, 'prompt.md'), 'utf8')
+const PROMPT = loadPrompt('inspector', __dirname)
 
 // The bug as prose, whatever condensed it. A caller that has a ClickUp ticket
 // flattens it before invoking; this agent never learns which system the text came
