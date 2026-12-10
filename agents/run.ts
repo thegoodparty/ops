@@ -2,18 +2,18 @@ import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { BEDROCK_MAX_OUTPUT_TOKENS, isBedrockModel, PROVIDER_OPTIONS } from './providers'
-import type { Agent, RunContext, RunResult, RunUsage, World } from './types'
+import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
 //
-//   intake  →  the agent  →  onComplete
+//   prepare  →  the agentic loop  →  onComplete
 //
-// Intake and onComplete are ordinary code the agent owns. Keeping them here
+// `prepare` and `onComplete` are ordinary code the agent owns. Keeping them here
 // rather than in a caller means one code path for the CLI, the Lambda and an
-// eval: an eval exercises the intake that assembles a prompt and the handler
-// that acts on the answer, not only the loop between them.
+// eval: an eval exercises the phase that assembles a prompt and the handler that
+// acts on the answer, not only the loop between them.
 
-export type RunOptions = {
+export type RunOptions<Prompt = unknown> = {
   // Overrides on the world a live run builds. An eval passes the case's instant
   // so every tool answers as of it.
   world?: Partial<World>
@@ -30,7 +30,7 @@ export type RunOptions = {
   skipOnComplete?: boolean
   // Replaces the agent's live tools. Only an eval sets this: a case supplies the
   // same shape bound to a fixed world, which is what makes it hermetic.
-  tools?: (world: World) => ToolSet
+  tools?: (world: World, prompt: Prompt) => ToolSet
 }
 
 export type RunStep = {
@@ -49,72 +49,61 @@ const addUsage = (a: RunUsage, b: RunUsage): RunUsage => ({
   outputTokens: a.outputTokens + b.outputTokens,
 })
 
-const contextFor = <Request>(
+const contextFor = <Input>(
   runId: string,
-  request: Request,
+  input: Input,
   world: World,
   log: RunContext['log'],
-): RunContext<Request> => ({ runId, instant: world.instant, request, world, log })
+): RunContext<Input> => ({ runId, instant: world.instant, input, world, log })
 
-export const runAgent = async <Intake, Input, Output>(
-  agent: Agent<Intake, Input, Output>,
-  request: Intake,
+export const runAgent = async <Input, Prompt, Output>(
+  agent: Agent<Input, Prompt, Output>,
+  request: Input,
   log: RunContext['log'],
-  options: RunOptions,
+  options: RunOptions<Prompt>,
 ): Promise<RunResult<Output>> => {
   const runId = options.runId ?? crypto.randomUUID()
   const requestedWorld: World = {
     instant: options.world?.instant ?? new Date().toISOString(),
     pages: options.world?.pages ?? {},
   }
-  const ctx = contextFor(runId, request, requestedWorld, log)
 
-  const parsedRequest = agent.intake.safeParse(request)
-  if (!parsedRequest.success) {
-    return {
-      status: 'failed',
-      reason: 'error_invalid_input',
-      message: `the request does not match the agent's intake schema: ${parsedRequest.error.message}`,
-      usage: emptyUsage(),
-      steps: 0,
-    }
-  }
-
-  // Intake is where a partial context would become a confident wrong answer, so
-  // a throw here fails the run rather than degrading to whatever came back.
-  let prepared: Awaited<ReturnType<typeof agent.prepare>>
-  try {
-    prepared = await agent.prepare(parsedRequest.data, ctx)
-  } catch (error) {
-    return {
-      status: 'failed',
-      reason: 'error_intake',
-      message: `intake failed: ${error instanceof Error ? error.message : String(error)}`,
-      usage: emptyUsage(),
-      steps: 0,
-    }
-  }
-
-  const parsedInput = agent.input.safeParse(prepared.input)
+  const parsedInput = agent.input.safeParse(request)
   if (!parsedInput.success) {
     return {
       status: 'failed',
-      reason: 'error_intake',
-      message: `intake produced something the agent's input schema rejects: ${parsedInput.error.message}`,
+      reason: 'error_invalid_input',
+      message: `the request does not match the agent's input schema: ${parsedInput.error.message}`,
+      usage: emptyUsage(),
+      steps: 0,
+    }
+  }
+  const ctx = contextFor(runId, parsedInput.data, requestedWorld, log)
+
+  // Prepare is where a partial context would become a confident wrong answer, so
+  // a throw here fails the run rather than degrading to whatever came back.
+  let prepared: Prepared<Prompt>
+  try {
+    prepared = await agent.prepare(parsedInput.data, ctx)
+  } catch (error) {
+    return {
+      status: 'failed',
+      reason: 'error_prepare',
+      message: `prepare failed: ${error instanceof Error ? error.message : String(error)}`,
       usage: emptyUsage(),
       steps: 0,
     }
   }
 
-  // The caller's world wins over intake's. An eval pins the instant its tools must
-  // answer as of, and intake is ordinary code that could name any instant it
-  // likes; letting intake win would silently un-pin the case it is graded on.
+  // The caller's world wins over prepare's. An eval pins the instant its tools
+  // must answer as of, and prepare is ordinary code that could name any instant it
+  // likes; letting prepare win would silently un-pin the case it is graded on.
   const world: World = {
     instant: options.world?.instant ?? prepared.world?.instant ?? requestedWorld.instant,
     pages: { ...prepared.world?.pages, ...options.world?.pages },
   }
 
-  const answer = await runLoop(agent as Agent<unknown, Input, Output>, parsedInput.data, world, options)
+  const answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
   if (answer.status === 'failed') return answer
 
   if (agent.onComplete && !options.skipOnComplete) {
@@ -123,7 +112,7 @@ export const runAgent = async <Intake, Input, Output>(
     try {
       await agent.onComplete(
         { output: answer.output, usage: answer.usage, steps: answer.steps },
-        contextFor(runId, parsedRequest.data, world, log),
+        contextFor(runId, parsedInput.data, world, log),
       )
     } catch (error) {
       return {
@@ -138,11 +127,11 @@ export const runAgent = async <Intake, Input, Output>(
   return answer
 }
 
-const runLoop = async <Input, Output>(
-  agent: Agent<unknown, Input, Output>,
-  input: Input,
+const runLoop = async <Prompt, Output>(
+  agent: Agent<unknown, Prompt, Output>,
+  input: Prompt,
   world: World,
-  options: RunOptions,
+  options: RunOptions<Prompt>,
 ): Promise<RunResult<Output>> => {
   const maxSteps = agent.maxSteps ?? DEFAULT_MAX_STEPS
   let usage = emptyUsage()
@@ -158,7 +147,7 @@ const runLoop = async <Input, Output>(
         : {}),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
-      tools: (options.tools ?? agent.tools)(world),
+      tools: (options.tools ?? agent.tools)(world, input),
       // One extra step beyond the cap: the answering call is a model call too,
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.

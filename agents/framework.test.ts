@@ -21,9 +21,8 @@ const fakeAgent = (id: string, overrides: Partial<Parameters<typeof defineAgent>
     description: 'a test agent',
     instructions: 'do the thing',
     model: 'bedrock:anthropic.claude-opus-5-5',
-    intake: z.object({ ticketId: z.string() }),
-    prepare: (request: { ticketId: string }) => ({ input: { body: `ticket ${request.ticketId}` } }),
-    input: z.object({ body: z.string() }),
+    input: z.object({ ticketId: z.string() }),
+    prepare: (input: { ticketId: string }) => ({ input: { body: `ticket ${input.ticketId}` } }),
     output: z.object({ resolved: z.boolean() }),
     tools: () => ({}),
     onComplete: () => {},
@@ -54,10 +53,10 @@ describe('the registry', () => {
 })
 
 describe('the request an agent accepts', () => {
-  it('fails before intake when the request does not fit', async () => {
-    const agent = fakeAgent('intake-validation', {
+  it('fails before prepare when the input does not fit', async () => {
+    const agent = fakeAgent('input-validation', {
       prepare: () => {
-        throw new Error('intake should not be reached')
+        throw new Error('prepare should not be reached')
       },
     })
     const result = await runAgent(agent, { ticketId: 42 as never }, log, {
@@ -68,10 +67,10 @@ describe('the request an agent accepts', () => {
     assert.equal(result.status === 'failed' && result.reason, 'error_invalid_input')
   })
 
-  it('fails the run when intake throws', async () => {
+  it('fails the run when prepare throws', async () => {
     // A partial context produces a confident wrong answer, which is worse than no
     // answer at all.
-    const agent = fakeAgent('intake-throws', {
+    const agent = fakeAgent('prepare-throws', {
       prepare: () => {
         throw new Error('the warehouse is down')
       },
@@ -81,20 +80,8 @@ describe('the request an agent accepts', () => {
       resolveModel: noModel,
     })
     assert.equal(result.status, 'failed')
-    assert.equal(result.status === 'failed' && result.reason, 'error_intake')
+    assert.equal(result.status === 'failed' && result.reason, 'error_prepare')
     assert.equal(result.status === 'failed' && /warehouse is down/.test(result.message), true)
-  })
-
-  it('fails when intake produces something the input schema rejects', async () => {
-    const agent = fakeAgent('intake-wrong-shape', {
-      prepare: () => ({ input: { body: 42 as never } }),
-    })
-    const result = await runAgent(agent, { ticketId: 'x' }, log, {
-      world: { instant: new Date().toISOString(), pages: {} },
-      resolveModel: noModel,
-    })
-    assert.equal(result.status, 'failed')
-    assert.equal(result.status === 'failed' && result.reason, 'error_intake')
   })
 })
 

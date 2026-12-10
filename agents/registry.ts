@@ -1,6 +1,6 @@
 import type { Agent } from './types'
 
-// A registry holds agents with different intake, input and output shapes, so
+// A registry holds agents with different input, prompt and output shapes, so
 // there is no common type to name; the caller knows which id it asked for.
 type AnyAgent = Agent<any, any, any>
 

@@ -8,7 +8,7 @@ import type { Logger } from './log'
 //
 // A run has three phases, and only the middle one is open-ended:
 //
-//   intake  →  the agent  →  onComplete
+//   prepare  →  the agentic loop  →  onComplete
 //
 // Intake is ordinary code that assembles what the agent should see. `onComplete`
 // is ordinary code that acts on what it decided. Both are part of the agent
@@ -27,34 +27,32 @@ export type World = {
 
 export type ToolFactory = (world: World) => ToolSet
 
-// What intake and onComplete are given besides their own arguments.
+// What `prepare` and `onComplete` are given besides their own arguments.
 //
-// `request` is on the context because `onComplete` acts on the *request*, not on
-// the answer: posting a verdict means knowing which ticket it is about, and that
-// is the intake shape, not the output shape.
-export type RunContext<Request = unknown> = {
+// `input` is on the context because `onComplete` acts on what the run was asked
+// about, not on the answer: posting a verdict means knowing which ticket it is
+// for, and that is the input, not the output.
+export type RunContext<Input = unknown> = {
   runId: string
   // The instant this run answers as of, the same one the tools see.
   instant: string
-  request: Request
+  input: Input
   // The world this run answers in. A case's is frozen; a live run's is empty.
   world: World
   log: Logger
 }
 
-// What a caller of the Lambda supplies. Deliberately not the agent's input: the
-// intake function turns this into whatever the agent should read, and the two
-// shapes are allowed to differ. A ticket id and a page of assembled prose are
-// the same request and a very different prompt.
-export type IntakeResult<Input> = {
-  input: Input
-  // Extra world for this run: whatever intake read that the tools should see.
-  // A caller's world wins over this one, because an eval pins an instant its tools
-  // must answer as of and intake must not be able to unpin it.
+// What `prepare` hands the model. `input` is required — a run whose prepare
+// produced nothing has nothing to ask about — and `world` is for whatever prepare
+// read that the tools should also see.
+export type Prepared<Prompt> = {
+  input: Prompt
+  // A caller's world wins over this, because an eval pins an instant its tools
+  // must answer as of and prepare must not be able to unpin it.
   world?: Partial<World>
 }
 
-export type AgentDefinition<Intake, Input, Output> = {
+export type AgentDefinition<Input, Prompt, Output> = {
   // Stable identity: the registry key, the Lambda name, and the S3 prefix for
   // its runs.
   id: string
@@ -65,19 +63,19 @@ export type AgentDefinition<Intake, Input, Output> = {
   instructions: string
   // Provider/model id, `<provider>:<model>`, e.g. `bedrock:anthropic.claude-opus-5-5`. The separator is the provider registry default, so a slash resolves nothing.
   model: string
-  // What the Lambda accepts. Validated before intake runs, so a malformed
-  // invocation costs nothing.
-  intake: z.ZodType<Intake>
-  // Turns the request into what the agent reads. Ordinary code: it fetches, it
+  // What a run is asked about, and what the Lambda accepts. One schema, validated
+  // before `prepare` runs, so a malformed invocation costs nothing.
+  input: z.ZodType<Input & Record<string, unknown>>
+  // Turns the input into the prompt the model reads. Ordinary code: it fetches, it
   // collapses, it formats. A failure here fails the run — a partial context
   // produces a confident wrong answer, which is worse than no answer.
+  //
+  // Whatever it returns is what the loop is given. An agent with no phase of its
+  // own returns its input unchanged.
   prepare: (
-    request: Intake,
-    ctx: RunContext<Intake>,
-  ) => Promise<IntakeResult<Input>> | IntakeResult<Input>
-  // What the agent reads, as a schema. Exported so a caller can see it and an
-  // eval can build one.
-  input: z.ZodType<Input & Record<string, unknown>>
+    input: Input,
+    ctx: RunContext<Input>,
+  ) => Promise<Prepared<Prompt>> | Prepared<Prompt>
   // What the agent answers. A run whose last step does not return this shape has
   // failed; it never returns a partial answer.
   output: z.ZodType<Output>
@@ -93,7 +91,7 @@ export type AgentDefinition<Intake, Input, Output> = {
   // decision its own file should show.
   onComplete?: (
     result: CompletedRun<Output>,
-    ctx: RunContext<Intake>,
+    ctx: RunContext<Input>,
   ) => Promise<void> | void
 }
 
@@ -103,19 +101,19 @@ export type CompletedRun<Output> = {
   steps: number
 }
 
-export type Agent<Intake = unknown, Input = unknown, Output = unknown> = AgentDefinition<
-  Intake,
+export type Agent<Input = unknown, Prompt = unknown, Output = unknown> = AgentDefinition<
   Input,
+  Prompt,
   Output
 > & {
   readonly isAgent: true
   // Keeps a registry value's types from widening; never read at runtime.
-  readonly __types?: { intake: Intake; input: Input; output: Output }
+  readonly __types?: { input: Input; prompt: Prompt; output: Output }
 }
 
-export const defineAgent = <Intake, Input, Output>(
-  definition: AgentDefinition<Intake, Input, Output>,
-): Agent<Intake, Input, Output> => ({ ...definition, isAgent: true })
+export const defineAgent = <Input, Prompt, Output>(
+  definition: AgentDefinition<Input, Prompt, Output>,
+): Agent<Input, Prompt, Output> => ({ ...definition, isAgent: true })
 
 // One run's outcome. Failures carry a closed reason because callers branch on
 // it: a run that could not decide is not the same as one that decided "no".
@@ -129,7 +127,7 @@ export type RunResult<Output> =
   | {
       status: 'failed'
       reason:
-        | 'error_intake'
+        | 'error_prepare'
         | 'error_max_steps'
         | 'error_invalid_output'
         | 'error_invalid_input'
