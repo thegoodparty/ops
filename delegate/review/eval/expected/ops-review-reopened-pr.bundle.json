@@ -1,0 +1,16 @@
+{
+  "repo": "thegoodparty/ops",
+  "prNumber": 99006,
+  "baseRef": "main",
+  "baseSha": "0cbe4bf8754468776647eee47f67ee76195fef0b",
+  "headSha": "e6035ae8ad775714348b260b60e390a319d18c5f",
+  "author": "delegate-eval",
+  "title": "Review a PR again when it is reopened",
+  "body": "## Why\n\nA push made while a PR is closed never reaches the reviewer: the webhook only\ndispatches `opened` and `ready_for_review`, and `synchronize` is deliberately\nnot in that set. So a branch pushed to a closed PR, and the PR then reopened,\nreaches `main` with no `pr-reviewer` run on its tip at all, and the required\ncheck is the one thing standing between that and a merge.\n\n## What changed\n\n`DISPATCH_ACTIONS` in `delegate/lambdas/github.ts` gains `reopened`, and the\ndispatch test's two action loops move with it. Nothing else: no prompt, no\neval, no gating change.\n",
+  "diff": "diff --git a/delegate/lambdas/github.test.ts b/delegate/lambdas/github.test.ts\nindex aff53133..e96dee8b 100644\n--- a/delegate/lambdas/github.test.ts\n+++ b/delegate/lambdas/github.test.ts\n@@ -31,11 +31,11 @@ const commentPayload = (repo: string) => ({\n });\n \n describe(\"dispatch actions\", () => {\n-  it(\"dispatches on open and ready_for_review, never on a plain push\", () => {\n-    for (const action of [\"opened\", \"ready_for_review\"]) {\n+  it(\"dispatches on open, ready_for_review and reopen, never on a plain push\", () => {\n+    for (const action of [\"opened\", \"ready_for_review\", \"reopened\"]) {\n       assert.equal(shouldDispatch(\"pull_request\", { ...prPayload(\"omni\"), action }), true);\n     }\n-    for (const action of [\"synchronize\", \"edited\", \"reopened\"]) {\n+    for (const action of [\"synchronize\", \"edited\"]) {\n       assert.equal(shouldDispatch(\"pull_request\", { ...prPayload(\"omni\"), action }), false);\n     }\n   });\ndiff --git a/delegate/lambdas/github.ts b/delegate/lambdas/github.ts\nindex 9488b31b..1d284b95 100644\n--- a/delegate/lambdas/github.ts\n+++ b/delegate/lambdas/github.ts\n@@ -34,11 +34,13 @@ const REVIEW_REPOS = new Set([\n   // satisfy code-owner review, and a human must approve.\n   \"ops\",\n ]);\n-// The first reviewable state of a PR gets a run on its own; every later push\n-// is reviewed only when someone comments `delegate review`. The `pr-reviewer`\n-// check is per-sha and required, so a push without a requested review is\n-// visibly unmergeable rather than silently unreviewed.\n-const DISPATCH_ACTIONS = new Set([\"opened\", \"ready_for_review\"]);\n+// The first reviewable state of a PR gets a run on its own, and so does a\n+// reopen: a push made while the PR was closed is never dispatched, so reopening\n+// is the first chance to review that head. Every other push is reviewed only\n+// when someone comments `delegate review`. The `pr-reviewer` check is per-sha\n+// and required, so a push without a requested review is visibly unmergeable\n+// rather than silently unreviewed.\n+const DISPATCH_ACTIONS = new Set([\"opened\", \"ready_for_review\", \"reopened\"]);\n \n // Matches either form, case-insensitive, on its own line (with optional\n // surrounding whitespace). Anchoring to a full line keeps incidental phrases\n",
+  "changedFiles": [
+    "delegate/lambdas/github.test.ts",
+    "delegate/lambdas/github.ts"
+  ],
+  "priorFindings": []
+}

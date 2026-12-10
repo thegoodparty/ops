@@ -6,7 +6,7 @@ import { runAgent } from "../framework/agent";
 import { mintBedrockToken } from "../framework/bedrock-token";
 import type { AgentConfig, AgentResult, RunOverrides, SubagentCall, ToolCallHandler, TokenUsage } from "../framework/types";
 import { pathGuardHook } from "./guards";
-import { buildRepairPrompt, buildReviewPrompt, prReviewer } from "../agents/pr-reviewer";
+import { buildRepairPrompt, buildReviewPrompt, prReviewer, reviewerForBundle } from "../agents/pr-reviewer";
 import { POSTMORTEM_SELECTOR, selectPostmortems } from "./postmortems";
 import type { SelectedPostmortem } from "./postmortems";
 import { promptDiff } from "./prompt-diff";
@@ -488,9 +488,10 @@ export const reviewPass = async (
     },
   });
 
+  const reviewer = reviewerForBundle(bundle);
   let result: AgentResult;
   try {
-    result = await run(prReviewer, buildReviewPrompt(bundle, { diffPath, postmortems }), {
+    result = await run(reviewer, buildReviewPrompt(bundle, { diffPath, postmortems }), {
       gitTools: createGitTools({ root: deps.cwd }),
     });
   } catch (err) {
@@ -545,7 +546,7 @@ export const reviewPass = async (
   if ("error" in parsed && result.messages !== undefined && deps.repair) {
     const previous = result.structuredOutput !== undefined ? JSON.stringify(result.structuredOutput) : result.output;
     try {
-      const repair = await run({ ...prReviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
+      const repair = await run({ ...reviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
         gitTools: createGitTools({ root: deps.cwd }),
         continuation: result.messages,
       });

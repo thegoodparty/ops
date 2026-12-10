@@ -4,10 +4,12 @@ import {
   buildRepairPrompt,
   buildReviewPrompt,
   prReviewer,
+  reviewerForBundle,
   REVIEW_OUTPUT_JSON_SCHEMA,
   REVIEW_OUTPUT_SCHEMA,
 } from "./pr-reviewer";
 import { prReviewerSubagents } from "./pr-reviewer-subagents";
+import { findSchemaProblem } from "../framework/child/schema-validator";
 import {
   BundleSchema,
   FindingSchema,
@@ -378,6 +380,19 @@ describe("the plan-gated schema fields", () => {
   it("keeps BundleSchema backwards compatible and accepts a plan", () => {
     assert.equal(BundleSchema.parse(baseBundle).plan, undefined);
     assert.deepEqual(BundleSchema.parse({ ...baseBundle, plan }).plan, plan);
+  });
+
+  it("requires a plan answer from the model only when a plan is supplied", () => {
+    const complete = { status: "complete", humanApproval: { required: false }, findings: [], summary: "Reviewed the change." };
+    const unplanned = reviewerForBundle(baseBundle).output?.schema;
+    const planned = reviewerForBundle({ ...baseBundle, plan }).output?.schema;
+    assert.equal(findSchemaProblem(unplanned, complete), undefined);
+    assert.match(findSchemaProblem(planned, complete) ?? "", /missing "planConsistency"/);
+    assert.equal(findSchemaProblem(planned, {
+      ...complete,
+      planConsistency: { verdict: "consistent", reasoning: "Implements step one." },
+    }), undefined);
+    assert.equal(findSchemaProblem(planned, { status: "failed", reason: "Review did not complete." }), undefined);
   });
 
   it("accepts a complete output with or without planConsistency", () => {

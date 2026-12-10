@@ -5,7 +5,7 @@ import type { AgentConfig } from "../framework/types";
 import { findPlanSteps, parsePlanBinding } from "../review/gating";
 import { GIT_TOOL_NAMES } from "../review/tool-names";
 import { promptDiff } from "../review/prompt-diff";
-import { ReviewOutputSchema, type Bundle } from "../review/schema";
+import { ReviewOutputSchema, ReviewWithPlanOutputSchema, type Bundle } from "../review/schema";
 import { prReviewerSubagents } from "./pr-reviewer-subagents";
 
 // **The flat, model-facing schema and the dialect rewrite are gone.** They
@@ -22,11 +22,10 @@ import { prReviewerSubagents } from "./pr-reviewer-subagents";
 //   itself (checked in the 3.0.143 tarball), so the rewrite is now a second
 //   translation of the same construct.
 //
-// **`ReviewOutputSchema` stays the authority.** It is what the object call is
-// given (`output: { schema: REVIEW_OUTPUT_SCHEMA }` below), what the child
-// validates the answer against before it reports success (`schemaValidator` in
-// `framework/child/schema-validator.ts`), and what `parseReviewOutput` re-parses
-// in `run.ts`. One schema, three readers, and no per-vendor copy between them.
+// **`ReviewOutputSchema` stays the authority.** `parseReviewOutput` re-parses
+// against it in `run.ts`. The object call uses the same fields and requires
+// `planConsistency` only when the bundle includes a plan. The child validates
+// that shape before it reports success (`framework/child/schema-validator.ts`).
 //
 // The JSON Schema form is what crosses into the child, because the contract's ask
 // is `{ schema: object }` (`StructuredOutputAsk`, S2) and a Zod value does not
@@ -34,6 +33,12 @@ import { prReviewerSubagents } from "./pr-reviewer-subagents";
 // the union cannot leave a stale dialect behind.
 export const REVIEW_OUTPUT_SCHEMA = ReviewOutputSchema;
 export const REVIEW_OUTPUT_JSON_SCHEMA = z.toJSONSchema(ReviewOutputSchema, { target: "draft-7" });
+const REVIEW_WITH_PLAN_JSON_SCHEMA = z.toJSONSchema(ReviewWithPlanOutputSchema, { target: "draft-7" });
+
+export const reviewerForBundle = (bundle: Bundle): AgentConfig =>
+  bundle.plan
+    ? { ...prReviewer, output: { schema: REVIEW_WITH_PLAN_JSON_SCHEMA } }
+    : prReviewer;
 
 // Author-controlled text, and model output that processed it, cannot be
 // allowed to close its own wrapper.
@@ -285,7 +290,7 @@ Anti-reversal: if a prior finding on a given path/line recommended a specific fi
 
 Every complete answer carries "humanApproval", which says whether a human has to review this PR even when you found nothing. Set "required": true when the PR:
 
-- changes org-wide or employee access policy;
+- changes org-wide or employee access policy, including code that decides which employees get access or can receive credentials;
 - changes the core mechanics of the Delegate reviewer itself: what input it receives, what output it must return, when it runs, or how it decides whether to approve;
 - removes, disables, or weakens an eval case for the Delegate reviewer.
 
@@ -299,6 +304,8 @@ Your final message must be ONLY a valid JSON object. No text before or after it.
 
 Status "complete" — review ran cleanly:
 {"status":"complete","humanApproval":{"required":false},"findings":[...],"summary":"1–3 sentences for the human reviewer."}
+
+If the input contains a plan, also include "planConsistency", even if the review found defects or the PR edits the plan itself. "humanApproval" does not replace that answer.
 
 Status "failed" — scout errored or a subagent failure prevents a reliable verdict:
 {"status":"failed","reason":"<specific reason>"}
