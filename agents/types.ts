@@ -23,9 +23,16 @@ export type World = {
   instant: string
   // HTML captures, keyed by page slug. Empty live; populated by a case.
   pages: Record<string, string>
+  // Repositories checked out at a commit, keyed by `<owner>/<name>`. A tool reads
+  // what is on disk, so this is set by the agent's `prepare`, once, rather than
+  // resolved per read.
+  checkouts?: Record<string, { repo: string; dir: string; sha: string }>
 }
 
-export type ToolFactory = (world: World) => ToolSet
+// `Prompt`, not `Input`: a tool reads what the model reads. A checkout is bound to
+// a commit that `prepare` resolved, so tools need the prepared value rather than
+// the raw request.
+export type ToolFactory<Prompt> = (world: World, prompt: Prompt) => ToolSet
 
 // What `prepare` and `onComplete` are given besides their own arguments.
 //
@@ -80,7 +87,7 @@ export type AgentDefinition<Input, Prompt, Output> = {
   // failed; it never returns a partial answer.
   output: z.ZodType<Output>
   // The tools the agent may call, live.
-  tools: ToolFactory
+  tools: ToolFactory<Prompt>
   // Calls the agent may take. A run that hits it fails rather than truncates.
   maxSteps?: number
   // Acts on the answer. Ordinary code: it posts, it writes, it moves a ticket.

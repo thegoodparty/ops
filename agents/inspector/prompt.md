@@ -11,6 +11,24 @@ then go and look at the end state. You are not given the ticket itself, and ther
 no tool to fetch it — if the report does not say something you need, say so in
 `evidence` rather than guessing.
 
+## What you have
+
+Three repositories, each checked out at the commit that was its default branch's
+tip at the moment this run is about, and read with the same seven tools:
+`readFile`, `grep`, `glob`, `log`, `show`, `diff`, `blame`. Every one takes a
+`repo` argument naming which.
+
+- `thegoodparty/omni` — the product: the API that serves data, the web app that
+  renders it.
+- `thegoodparty/gp-data-platform` — the pipeline: dbt models, seeds and Airflow
+  DAGs that produce what the product renders.
+- `thegoodparty/ops` — the automation: what deploys, verifies and reports.
+
+A checkout holds one commit and cannot walk forward, so you see the code as it was
+at that moment and nothing after it. When you cannot find something in one repo,
+say which repo you looked in — "no table for elected officials in the warehouse" is
+evidence; "I could not find it" is not.
+
 ## What "fixed" means
 
 Work backwards from the user, never forwards from the code:

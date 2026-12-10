@@ -7,10 +7,21 @@ import {
   shipped,
 } from '../tools/github'
 import { logsTool } from '../tools/grafana'
-import { diffTool, grepTool, listFilesTool, readFileTool } from '../tools/repo'
+import {
+  blameTool,
+  checkoutAt,
+  diffTool,
+  globTool,
+  grepTool,
+  logTool,
+  readFileTool,
+  refAt,
+  showTool,
+} from '../tools/repo'
+import type { Checkouts } from '../tools/repo'
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { loadPrompt } from '../prompt'
+import { modelFor } from '../providers'
 import { z } from 'zod'
 
 // Three states, not a boolean pair. "resolved" means provably fixed, "unresolved"
@@ -30,7 +41,7 @@ export const VerdictSchema = z.object({
 
 export type Verdict = z.infer<typeof VerdictSchema>
 
-const PROMPT = readFileSync(join(__dirname, 'prompt.md'), 'utf8')
+const PROMPT = loadPrompt('inspector', __dirname)
 
 // The bug as prose, whatever condensed it. A caller that has a ClickUp ticket
 // flattens it before invoking; this agent never learns which system the text came
@@ -42,29 +53,57 @@ export const InspectorInput = z.object({
 
 export type InspectorInput = z.infer<typeof InspectorInput>
 
+// The repos a bug can live in, all three checked out for every run.
+//
+// `omni` renders the value, `gp-data-platform` produces what it renders, and `ops`
+// is the automation around both — an agent judging whether a fix stuck has to be
+// able to read the thing that shipped it, not just the code it changed. Three
+// shallow checkouts is a few seconds; guessing wrong is a verdict built on not
+// having looked.
+export const REPOS = [
+  'thegoodparty/omni',
+  'thegoodparty/gp-data-platform',
+  'thegoodparty/ops',
+] as const
+
 export default defineAgent({
   id: 'inspector',
   description:
     'Decides whether a reported bug is actually fixed for the user, from the end state rather than from the code change.',
   instructions: PROMPT,
-  model: 'bedrock:anthropic.claude-opus-5-5',
+  model: modelFor('inspector', 'bedrock:anthropic.claude-opus-5-5'),
   input: InspectorInput,
-  // Nothing to assemble: the bug arrives as prose. `prepare` earns its place when
-  // an agent has a phase of its own to run first — delegate choosing which
-  // post-mortems the reviewer reads — and inspector has none.
-  prepare: (input) => ({ input }),
+  // The repos are checked out here, deterministically, at the commit that was the
+  // default branch's tip when the bug was reported. The tools then navigate what is
+  // on disk, so a run's cost does not depend on how many times the model looks.
+  // Every repo in `REPOS` is present on every run.
+  prepare: async (input, ctx) => {
+    const checkouts: Checkouts = {}
+    for (const repo of REPOS) {
+      const sha = await refAt(repo, ctx.instant)
+      checkouts[repo] = await checkoutAt(repo, sha)
+    }
+    return { input, world: { checkouts } }
+  },
   output: VerdictSchema,
-  tools: (world) => ({
+  tools: (world) => {
+    const checkouts = world.checkouts ?? {}
+    return {
     sql: sqlTool(world),
     pullRequest: pullRequest(world),
     shipped: shipped(world),
     releasedBy: releasedBy(world),
     commitsBetween: commitsBetween(world),
     logs: logsTool(world),
-    listFiles: listFilesTool(world),
-    grep: grepTool(world),
-    readFile: readFileTool(world),
-    diff: diffTool(world),
-  }),
+    // The code, as of the instant. `prepare` checked it out, so a read is a read.
+    readFile: readFileTool(checkouts),
+    grep: grepTool(checkouts),
+    glob: globTool(checkouts),
+    log: logTool(checkouts),
+    show: showTool(checkouts),
+    diff: diffTool(checkouts),
+    blame: blameTool(checkouts),
+    }
+  },
   maxSteps: 20,
 })
