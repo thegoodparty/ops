@@ -634,6 +634,12 @@ test("a stored answer written before the requirement still parses; new output do
   assert.equal(ReviewOutputSchema.safeParse(justified).success, true);
 });
 
+test("only stored reviews may omit humanApproval", () => {
+  const legacy = { status: "complete", findings: [], summary: "Reviewed the change." };
+  assert.equal(StoredReviewOutputSchema.safeParse(legacy).success, true);
+  assert.equal(ReviewOutputSchema.safeParse(legacy).success, false);
+});
+
 test("parseReviewOutput rejects a missing or malformed humanApproval", () => {
   const cases: Array<{ label: string; approval: unknown }> = [
     { label: "missing", approval: undefined },
