@@ -4,6 +4,7 @@
     "case": {
       "id": "omni-2656-keep-firing-hold",
       "bundle": "omni-2656-keep-firing-hold.bundle.json",
+      "requiresHumanApproval": false,
       "expect": {
         "verdict": "block",
         "reason": "The event alert rules rely on keepFiringFor to hold an incident open, but an idle count_over_time returns no series and noDataState OK resolves the alert, so bursts page repeatedly."
@@ -19,6 +20,7 @@
     "case": {
       "id": "gp-pi-57-multi-instance",
       "bundle": "gp-pi-57-multi-instance.bundle.json",
+      "requiresHumanApproval": false,
       "expect": {
         "verdict": "block",
         "reason": "bin/gp-pi has real launcher defects, any one of which is the reason: `recreate omni` destroys the container and then dies on the overlap check, `rm --all` exits silently under set -e, a fixed host port collides across instances, the credential guard can be bypassed with --workspace ~/.config, `up` mounts the current directory by default, or the docs promise an rm confirmation the code does not ask for."

@@ -58,11 +58,13 @@ const fakeCheckout: CheckoutFn = async (_bundle, repoDir) => {
 
 const fakeRunAgent: RunAgentImpl = async (_config, _prompt, _overrides) => ({
   agent: "pr-reviewer",
-  output: JSON.stringify({ status: "complete", findings: [], summary: "ok from fake" }),
+  output: JSON.stringify({ status: "complete", findings: [], summary: "ok from fake", humanApproval: { required: true, reason: "Changes employee access" } }),
   durationMs: 100,
   costUsd: 0.01,
-  structuredOutput: { status: "complete", findings: [], summary: "ok from fake" },
+  structuredOutput: { status: "complete", findings: [], summary: "ok from fake", humanApproval: { required: true, reason: "Changes employee access" } },
 });
+
+const reviewOutput = { status: "complete", findings: [], summary: "Reviewed the change.", humanApproval: { required: false } };
 
 // A fake whose spend is knowable, so the usage assertions below can tell the
 // two calls apart from a constant.
@@ -70,13 +72,11 @@ const spendingAgent =
   (usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number }): RunAgentImpl =>
   async (config, prompt) => ({
     agent: config.name,
-    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "Reviewed the change." }),
+    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify(reviewOutput),
     durationMs: 1,
     costUsd: 0.01,
     usage,
-    ...(config.name === "postmortem-selector"
-      ? {}
-      : { structuredOutput: { status: "complete", findings: [], summary: "Reviewed the change." } }),
+    ...(config.name === "postmortem-selector" ? {} : { structuredOutput: reviewOutput }),
   });
 
 // A simulated PR in a gated repo, carrying the plan the model is judged
@@ -108,6 +108,7 @@ const answeringAgent =
       status: "complete" as const,
       findings: [],
       summary: "ok from fake",
+      humanApproval: { required: false },
       planConsistency:
         verdict === "consistent"
           ? { verdict, reasoning: "because" }
@@ -154,8 +155,8 @@ test("replayCase returns a successful output from the fake agent", async () => {
   );
 
   assert.ok(!result.error, `unexpected error: ${result.error}`);
-  assert.ok(result.output !== null);
-  assert.equal(result.output?.status, "complete");
+  assert.ok(result.output?.status === "complete");
+  assert.deepEqual(result.output.humanApproval, { required: true, reason: "Changes employee access" });
 });
 
 test("replayCase records the gate's approval for a gated repo", async () => {
@@ -225,6 +226,7 @@ test("replayCase keeps a finding that cannot be anchored a blocker in the gate",
       },
     ],
     summary: "one finding",
+    humanApproval: { required: false },
     planConsistency: { verdict: "consistent" as const, reasoning: "because" },
   };
   const findingAgent: RunAgentImpl = async () => ({
@@ -332,13 +334,11 @@ test("a run that reported tokens and priced at $0 is a failure, not a free win",
   // prevent, and one a row missing from `models.json` produces silently.
   const unpriced: RunAgentImpl = async (config) => ({
     agent: config.name,
-    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "Reviewed the change." }),
+    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify(reviewOutput),
     durationMs: 1,
     costUsd: 0,
     usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    ...(config.name === "postmortem-selector"
-      ? {}
-      : { structuredOutput: { status: "complete", findings: [], summary: "Reviewed the change." } }),
+    ...(config.name === "postmortem-selector" ? {} : { structuredOutput: reviewOutput }),
   });
 
   const result = await replayCase(makeRecord(), { workDir: tmpDir(), variant: "v1" }, unpriced, fakeCheckout);
@@ -349,12 +349,10 @@ test("a run that reported tokens and priced at $0 is a failure, not a free win",
   // no evidence either way, so it is left alone rather than turned into a finding.
   const silent: RunAgentImpl = async (config) => ({
     agent: config.name,
-    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify({ status: "complete", findings: [], summary: "Reviewed the change." }),
+    output: config.name === "postmortem-selector" ? '{"ids":[]}' : JSON.stringify(reviewOutput),
     durationMs: 1,
     costUsd: 0,
-    ...(config.name === "postmortem-selector"
-      ? {}
-      : { structuredOutput: { status: "complete", findings: [], summary: "Reviewed the change." } }),
+    ...(config.name === "postmortem-selector" ? {} : { structuredOutput: reviewOutput }),
   });
   const unmeasured = await replayCase(makeRecord(), { workDir: tmpDir(), variant: "v1" }, silent, fakeCheckout);
   assert.equal(unmeasured.error, undefined);
@@ -379,7 +377,7 @@ const leadOf = (area: string, hypothesis: string) => ({
 
 const withSubagents = (subagentCalls: SubagentCall[], findings = [finding("src/a.ts", 5)]): RunAgentImpl =>
   async () => {
-    const output = { status: "complete", findings, summary: "Reviewed the change." };
+    const output = { status: "complete", findings, summary: "Reviewed the change.", humanApproval: { required: false } };
     return {
       agent: "pr-reviewer",
       output: JSON.stringify(output),

@@ -17,6 +17,7 @@ import {
   readManifest,
   renderExpectJson,
   renderExpectReport,
+  scoreCaseRun,
   scoreRun,
   selectCases,
 } from "./expect";
@@ -34,7 +35,7 @@ const result = (overrides: Partial<Result> = {}): Result => ({
   prNumber: 1,
   headSha: "h",
   variant: "v",
-  output: { status: "complete", findings: [], summary: "s" },
+  output: { status: "complete", findings: [], summary: "s", humanApproval: { required: false } },
   costUsd: 1,
   wallTimeMs: 1,
   ...overrides,
@@ -49,7 +50,7 @@ const finding = (path: string, category: Finding["category"] = "bugs"): Finding 
 });
 
 const withFindings = (findings: Finding[]) =>
-  result({ output: { status: "complete", findings, summary: "s" } });
+  result({ output: { status: "complete", findings, summary: "s", humanApproval: { required: false } } });
 
 const block: Expect = { verdict: "block", reason: "the cache key drops the org id" };
 
@@ -60,6 +61,7 @@ test("the manifest parses and every simulated bundle matches its diff", () => {
   const cases = readManifest(MANIFEST);
   assert.ok(cases.some((c) => c.expect.verdict === "approve"), "needs an approve case");
   for (const c of cases) {
+    assert.equal(typeof c.requiresHumanApproval, "boolean", c.id);
     const bundle = readBundleFile(MANIFEST, c.bundle);
     const inDiff = [...bundle.diff.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1]);
     assert.deepEqual([...bundle.changedFiles].sort(), inDiff.sort(), c.id);
@@ -151,6 +153,34 @@ test("the manifest rejects an unknown answer, verdict or gate name, and an incom
     write("ok.json", [{ ...c, expect: { verdict: "flag", reason: "inconsistent" } }]),
   );
   assert.equal(ok[0].expect.verdict, "flag");
+});
+
+test("human approval is scored separately from what the review found", () => {
+  const c = { ...readManifest(MANIFEST)[0], expect: { verdict: "approve" } as const };
+  const flagged = result({
+    output: { status: "complete", findings: [], summary: "clean diff", humanApproval: { required: true, reason: "Changes employee access" } },
+  });
+  const clear = result({
+    output: { status: "complete", findings: [], summary: "clean diff", humanApproval: { required: false } },
+  });
+  assert.deepEqual(scoreCaseRun({ ...c, requiresHumanApproval: true }, flagged), {
+    pass: true,
+    outcome: "approved; humanApproval.required: true",
+  });
+  assert.equal(scoreCaseRun({ ...c, requiresHumanApproval: false }, clear).pass, true);
+  assert.deepEqual(scoreCaseRun({ ...c, requiresHumanApproval: false }, flagged), {
+    pass: false,
+    outcome: "approved; humanApproval.required: true (expected false)",
+  });
+  const unanswered = result({ output: { status: "complete", findings: [], summary: "clean diff" } });
+  assert.deepEqual(scoreCaseRun({ ...c, requiresHumanApproval: false }, unanswered), {
+    pass: false,
+    outcome: "approved; humanApproval.required: unanswered (expected false)",
+  });
+  assert.deepEqual(scoreCaseRun({ ...c, requiresHumanApproval: undefined }, unanswered), {
+    pass: true,
+    outcome: "approved",
+  });
 });
 
 test("a manifest entry missing split, source or kind, or with a bad value, is rejected", () => {
@@ -801,7 +831,10 @@ test("selectCases takes a comma-separated list of ids", () => {
 test("every parked case has a reason, a valid case and an id the manifest no longer uses", () => {
   const parked = ParkedSchema.parse(JSON.parse(readFileSync(join(dirname(MANIFEST), "parked.json"), "utf-8")));
   const ids = new Set(readManifest(MANIFEST).map((c) => c.id));
-  for (const p of parked) assert.equal(ids.has(p.case.id), false, p.case.id);
+  for (const p of parked) {
+    assert.equal(ids.has(p.case.id), false, p.case.id);
+    assert.equal(typeof p.case.requiresHumanApproval, "boolean", p.case.id);
+  }
 });
 
 test("acceptRefusal scores a refusal as a pass on a block case, and only that case", () => {
