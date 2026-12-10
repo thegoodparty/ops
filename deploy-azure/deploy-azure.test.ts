@@ -128,18 +128,22 @@ describe("the subscription is config, not a resource", () => {
     );
   });
 
-  // The empty stack is the point of step 3: nothing is created, so nothing
-  // needs a role. A resource declared here would need one, and the deploy SP
-  // does not have it until step 4.
-  it("declares no Azure resource", () => {
+  // Step 3's point: nothing in *index.ts* is constructed directly, and the
+  // resources that exist arrive through the component modules (`foundry.ts`,
+  // `runtime.ts`) rather than as bare `new azure.*` calls in the wiring. The
+  // import check below is what keeps that true: `index.ts` names no provider
+  // namespace, so a resource added here would have to import one.
+  it("declares no Azure resource directly", () => {
     assert.equal(
-      /new\s+(azure|azureNative|native)\s*\./.test(INDEX_CODE),
+      /new\s+(azure|azureNative|native|azuread)\s*\./.test(INDEX_CODE),
       false,
-      "deploy-azure/index.ts creates an Azure resource; step 3 creates none",
+      "deploy-azure/index.ts constructs a resource; components own them",
     );
     // Without the import there is nothing to construct with, which keeps the
-    // empty stack empty even if the regex above is defeated by an alias.
+    // wiring free of provider details even if the regex above is defeated by an
+    // alias. `azuread` is constructed in `runtime.ts` for the same reason.
     assert.equal(/@pulumi\/azure-native/.test(INDEX_CODE), false);
+    assert.equal(/@pulumi\/azuread/.test(INDEX_CODE), false);
   });
 });
 

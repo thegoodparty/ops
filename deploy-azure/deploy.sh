@@ -2,8 +2,8 @@
 set -e
 
 # Step 3 of `docs/foundry-backup-provider.md`: this project's stack and its CI
-# credential chain. No Azure resource exists after this runs, and the apply is
-# expected to report an empty update.
+# credential chain. Step 4c adds the directory provider below, configured from
+# the credential this script already establishes.
 #
 # Mirrors `deploy-org/deploy.sh`: neither project builds a container, so there
 # is no image plumbing. Two things are this project's own -- the stack name,
@@ -90,6 +90,57 @@ export PULUMI_CONFIG_PASSPHRASE
   # than inventing a value.
   if [ -n "$AZURE_TENANT_ID" ]; then
     pulumi config set azure-native:tenantId "$AZURE_TENANT_ID"
+  fi
+
+  # The directory provider's config, in its own `azuread` namespace, because
+  # that is where `@pulumi/azuread` reads it. It is a *second* provider for one
+  # reason: app registrations and service principals are Microsoft Graph
+  # objects and `@pulumi/azure-native` is the ARM API (plan §7.1, step 4c).
+  #
+  # **It reuses the credential this job already has. There is no second app
+  # registration and no second federated credential**, which is the decision of
+  # record: one Entra app registration, one subject
+  # (`repo:thegoodparty/ops:environment:azure-deploy`), every Azure provider the
+  # deploy needs.
+  #
+  # The reuse is not an assumption about how the provider works; it follows the
+  # same chain `azure-native` already rides. `azure/login` exchanges the GitHub
+  # OIDC token and writes a token for the deploy SP into the Azure CLI's
+  # credential store, and the workflow passes `AZURE_CLIENT_ID`,
+  # `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` from `vars.*`, so:
+  #
+  #   - `useOidc` true has the provider exchange the GitHub token itself. It
+  #     reads `ACTIONS_ID_TOKEN_REQUEST_TOKEN`/`_URL` (which Actions sets) and
+  #     requests its token with audience `api://AzureADTokenExchange` -- the
+  #     same audience the federated credential pins -- so it presents the same
+  #     subject the existing login does. GitHub issues one token per run per
+  #     audience, so both providers get the same exchange.
+  #   - `useCli` true, which is this provider's default, falls back to
+  #     `az account get-access-token` against the CLI session `azure/login`
+  #     established. That is what `azure-native` already uses on every run, and
+  #     it needs no additional credential either.
+  #
+  # In the provider's own source both are one switch: `useOidc` sets
+  # `EnableAuthenticationUsingOIDC` and `EnableAuthenticationUsingGitHubOIDC`,
+  # and the OIDC branch is tried before the CLI one when a token can be
+  # configured. Setting both means the run works whichever of the two it reaches.
+  #
+  # They are set explicitly rather than left to defaults, because a default that
+  # happens to work is exactly the sort of thing a later provider upgrade
+  # changes quietly. The client and tenant ids are the deploy app's, the same
+  # two repository variables the Azure login step reads; neither is a secret.
+  #
+  # The ids are set only when supplied, like `azure-native:tenantId` above, so a
+  # local run under `az login` keeps working: with no client id the OIDC path
+  # cannot configure itself and `useCli` answers, which is the developer loop
+  # `deploy.sh` already documents.
+  pulumi config set azuread:useOidc true
+  pulumi config set azuread:useCli true
+  if [ -n "$AZURE_CLIENT_ID" ]; then
+    pulumi config set azuread:clientId "$AZURE_CLIENT_ID"
+  fi
+  if [ -n "$AZURE_TENANT_ID" ]; then
+    pulumi config set azuread:tenantId "$AZURE_TENANT_ID"
   fi
 } 1>&2
 

@@ -41,11 +41,20 @@ const { NetworkRuleAction, PublicNetworkAccess, DeploymentModelVersionUpgradeOpt
  * subscription from creating a Foundry resource elsewhere, or a deployment on
  * a different SKU, and Azure's own audit trail is the control.
  *
+ * The **runtime app registration, its service principal and its grant**: those
+ * are `runtime.ts`'s, since step 4c (§7.1 item 14), and they are deliberately a
+ * sibling module rather than something this component grows — the account is an
+ * ARM resource and the identity is a directory object reached through a
+ * different provider, and one module that needed both would make the ARM
+ * provider's shape depend on the Graph one's.
+ *
  * The **runtime credential** (§7.2) and the **quota** the deployment's capacity
- * is carved from. Quota is an ARM/support-plane act with no Pulumi resource;
- * the portal is the only route, and capacity below must match what the
- * subscription actually holds or the apply is refused with an error that does
- * not name the ceiling.
+ * is carved from. The credential is not a resource in any module, deliberately:
+ * a client secret in a Pulumi program is a client secret in state (§7.3), so it
+ * is minted in Entra and written to the gateway's secret by hand. Quota is an
+ * ARM/support-plane act with no Pulumi resource; the portal is the only route,
+ * and capacity below must match what the subscription actually holds or the
+ * apply is refused with an error that does not name the ceiling.
  */
 
 /**
