@@ -786,9 +786,9 @@ of what this key is for.
 4. **Smoke-test before anything is pointed at it.** A fallback whose credential
    was never exercised is a fallback nobody knows is broken.
 
-**Name the provider in the request, and use the gateway's own route.** Two
-things about this call are load bearing, and both were got wrong on
-2026-12-10:
+**Name the provider in the request, and know which route you are on.** Two
+things about this call matter on 2026-12-10's evidence, and only the first of
+them was the cause of the failure:
 
 - **the model is `azure/gpt-6.2-sol`, not `gpt-6.2-sol`.** On the live gateway
   on 2026-12-10 a call with `"model": "gpt-6.2-sol"` came back `400 could not
