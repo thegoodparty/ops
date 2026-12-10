@@ -189,13 +189,13 @@ jobs:
       # The ops stack's webhook Lambda is a FileArchive of dist/lambda, so the
       # archive hash is part of the preview. Without the build, every preview
       # would look like a Lambda code change.
-      # The agents stack's Lambda is a FileArchive of dist/agent-lambda, so the
-      # bundle is part of the preview. `build:agents` runs the codegen the agent
-      # registry needs first; this job holds a read-only preview role.
+      #
+      # This runs before the credentials step below, on purpose: `npm run build`
+      # executes nothing from the repository. The agents bundle is built by
+      # `build:agents`, which does run codegen, and that is deliberately absent
+      # here — a preview that needs it should get it from a job with no role.
       - if: matrix.build
         run: npm run build
-      - if: matrix.build
-        run: npm run build:agents
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
