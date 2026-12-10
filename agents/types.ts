@@ -41,7 +41,7 @@ export type RunContext = {
 // the same request and a very different prompt.
 export type IntakeResult<Input> = {
   input: Input
-  // Extra world for this run: documents intake fetched, and pages if it read any.
+  // Extra world for this run: whatever intake read that the tools should see.
   // A caller's world wins over this one, because an eval pins an instant its tools
   // must answer as of and intake must not be able to unpin it.
   world?: Partial<World>
