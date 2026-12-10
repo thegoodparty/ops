@@ -148,6 +148,12 @@ jobs:
         env:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          # The same client id the Azure login step above exchanges for a token,
+          # passed again so `deploy.sh` can point the directory provider
+          # (`@pulumi/azuread`, step 4c) at the *same* app registration. Not a
+          # secret, and not a second credential: one app registration, one
+          # federated credential, every Azure provider this job needs.
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           # Whether the model deployments are created. Not a variable on purpose:
           # a repository setting is invisible in review and can be changed in
           # the UI without a diff, so the value is a committed one.

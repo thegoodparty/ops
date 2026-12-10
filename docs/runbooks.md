@@ -443,10 +443,45 @@ definition resolves those three into the gateway container's environment, and
 `config.json` references them; the endpoint is a literal in `config.json` and is
 not part of this.
 
+**The app registration is the stack's, and the secret is not.** Since step 4c of
+the plan the app registration, its service principal and its
+`Cognitive Services OpenAI User` grant are `deploy-azure/runtime.ts`'s
+(§7.1 item 14), so two of the three values come from the stack rather than from a
+portal blade:
+
+```sh
+cd deploy-azure
+pulumi stack select organization/azure/main
+pulumi stack output foundryRuntimeClientId     # AZURE_CLIENT_ID
+pulumi stack output foundryRuntimeTenantId     # AZURE_TENANT_ID
+```
+
+The third, `AZURE_CLIENT_SECRET`, exists nowhere in Pulumi state or in this
+repository — deliberately (§7.2 of the plan). Mint it on the app registration the
+stack created, and mint it as an **append** so an existing credential keeps
+working until this one has been proven:
+
+```sh
+cd deploy-azure
+CLIENT_ID="$(pulumi stack output foundryRuntimeClientId)"
+az ad app credential reset --id "$CLIENT_ID" --display-name "bifrost-$(date +%Y%m%d)" --append
+```
+
+That prints `appId`, `password` and `tenant` — **the `password` is the secret and
+it is shown once**. The CLI does not print the `keyId` of the credential it just
+created (`keyId` is commented out of the command's own result, in
+`_reset_credential`), so if you need the id — you do for step 2's rotation — read
+it back from the list, newest first:
+
+```sh
+az ad app credential list --id "$CLIENT_ID" \
+  --query 'sort_by(@, &endDateTime)[-1].{keyId:keyId,displayName:displayName,end:endDateTime}' -o table
+```
+
 **You need:** an AWS session that can write Secrets Manager in the workbench
 account (`024901689212`), which `WorkbenchAccess` deliberately cannot — use
-`/breakglass` in Slack first ([`sheriff.md`](./sheriff.md)). And the three values
-from the service principal. The gateway's own management API is reachable at
+`/breakglass` in Slack first ([`sheriff.md`](./sheriff.md)). And the three
+values above. The gateway's own management API is reachable at
 `https://bifrost.workbench.goodparty.org`; steps 2 and 4 set `$GW` and `$TOKEN`
 for it.
 
@@ -563,7 +598,14 @@ always two acts: write the new secret, then force the task.
 
 1. In Entra, add the **new** client secret to the service principal. Keep the
    old one until step 4 passes with the new one — that overlap is the entire
-   point of a client secret over an API key.
+   point of a client secret over an API key. **The app registration is Pulumi's
+   since step 4c, and the secret is not**, so this is an append on the app the
+   stack created; the stack does not see it and an apply does not revert it
+   (`ignoreChanges: ["password"]`, plan §7.3). `$CLIENT_ID` is the value step 1
+   read from `pulumi stack output foundryRuntimeClientId` — if this is a new
+   shell, set it again. Note the `keyId` from the `credential list` command above:
+   step 4 needs it to delete the right credential after a rotation that ran more
+   than once.
 2. Write the new value. `--force` is the only route that rewrites an existing
    key, and it is broader than it sounds: it regenerates
    `BIFROST_ADMIN_PASSWORD`, `BIFROST_SETUP_TOKEN` and
@@ -602,7 +644,13 @@ aws ecs update-service --cluster bifrost --service bifrost \
 ```
 
 4. Call an Azure model through a hand-minted key (step 4) and confirm it
-   succeeds. **Only then** delete the old secret in Entra.
+   succeeds. **Only then** delete the old secret in Entra, **by its `keyId`** —
+   not "the oldest one":
+
+   ```sh
+   az ad app credential list --id "$CLIENT_ID" --query '[].{keyId:keyId,displayName:displayName,end:endDateTime}' -o table
+   az ad app credential delete --id "$CLIENT_ID" --key-id <the old keyId>
+   ```
 
 If the smoke call fails with a 401, the running task did not restart: check
 `deployments[].rolloutState` and the task's started-at time.

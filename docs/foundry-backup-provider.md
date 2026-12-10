@@ -23,14 +23,27 @@
 > prerequisite is satisfied rather than outstanding; the section's support-case
 > remedy is corrected to the automatic upgrade Microsoft documents, and the
 > same PR lifts the deployment gate and sizes the deployment to the allocation.
-> Repository facts were
+> **Revised 2026-12-10:** Bifrost's runtime app registration moves out of the
+> portal and into `deploy-azure/` (§7.1 item 14, step 4c) — the same argument
+> that moved the account identity's role assignment off the runbook, and the
+> self-reference rule that keeps the *deploy* app registration a human
+> bootstrap is now written down rather than implied. Two costs come with it and
+> are recorded rather than discovered: a second Pulumi provider
+> (`@pulumi/azuread`, because app registrations are Graph objects and
+> `azure-native` is the ARM API) and a Graph application permission on the
+> deploy SP, which is a **new human bootstrap that blocks the merge**. The
+> client secret stays a hand-minted value outside state, and §7.2, §7.3 and
+> step 6 say what that means for rotation. Repository facts were
 > read at `main` (`67a85d4`) and upstream facts at the pinned tag,
 > `maximhq/bifrost@transports/v2.4.0`
 > ([`deploy-workbench/bifrost/gateway.Dockerfile:39`](../deploy-workbench/bifrost/gateway.Dockerfile)).
 > Azure platform facts were read from Microsoft Learn on 2026-11-30, and the
 > subscription-creation and quota facts on 2026-12-02, and are cited where they
 > carry weight; anything that needs the Azure portal to settle is marked
-> **portal** rather than asserted.
+> **portal** rather than asserted. The directory-plane facts in §7.1 — the ARM/Graph
+> split, what `Application.ReadWrite.OwnedBy` can and cannot do, and the two role
+> definition GUIDs — were read from Microsoft Learn and the pinned providers'
+> own schema and source on 2026-12-10, and each carries its source.
 
 ## What this document decides
 
@@ -603,7 +616,11 @@ So: one project, **`deploy-azure/`**, one stack, `organization/azure/main`, and
 one component module that owns the account, its deployments and nothing else.
 The model list is imported rather than declared (§5.5), for the same reason
 `bedrockInvokeResources` imports from `utils/bedrock-models.ts`: one list that
-both the resource and the gateway read cannot drift from itself.
+both the resource and the gateway read cannot drift from itself. **Since step 4c
+there is a second module beside it**, `runtime.ts`, for Bifrost's app
+registration and its one grant — the same project and the same stack, but a
+directory object reached through a different provider, which is why it is a
+sibling component rather than a corner of `foundry.ts` (§7.1 item 14).
 
 ### 3.5 Why `deploy-azure/` and not `deploy-foundry/`
 
@@ -869,6 +886,18 @@ grant stops being `(Foundry Owner, any service principal)` and becomes
 and this section, §7.1's table and step 4b all say so. An Activity Log alert on
 `roleAssignments/write` by this principal is the fallback if the re-run is
 deferred, and it is the weaker of the two.
+
+**Step 4c widens that condition by one role definition, and the residual with
+it — added 2026-12-10.** The runtime identity's `Cognitive Services OpenAI User`
+grant is declared by the same pipeline, so the deploy SP's condition now admits
+both role definitions. The residual is therefore *two* roles at this one
+resource group, to any service principal in the tenant; it is not a new kind of
+residual, and it does not reach outside `rg-foundry`. **Do the `PrincipalId`
+re-run once, after step 4c, with both ids** —
+`foundryIdentityPrincipalId` and `foundryRuntimeServicePrincipalObjectId`, both
+stack outputs — rather than doing it twice and re-creating the assignment a
+second time. A bootstrap that pins one id and leaves the other unpinned is
+narrower in appearance and not in effect.
 
 What is *not* true is that the grant lets the SP assign an arbitrary role to an
 arbitrary principal at `rg-foundry`: the role is pinned, and the recipient type
@@ -1209,6 +1238,15 @@ Two separate credential stories. They are separate because they have different
 lifetimes, different owners and different failure modes, and conflating them is
 how a CI secret ends up in a container.
 
+**Amended 2026-12-10: they are separate in *ownership*, not in *declaration*.**
+Both identities are now described by this repository — the deploy app
+registration in this section (still a human bootstrap, for the self-reference
+reason below) and the runtime app registration as a Pulumi resource (§7.1 item
+14, step 4c). What stays separate is the secret: the deploy app's credential is
+an Entra federated credential the pipeline never sees as a secret, and the
+runtime app's client secret is a stored value that is not in Pulumi state. The
+sentence above is still the right rule, narrowed to what it was always about.
+
 ### 7.1 CI: the `@pulumi/azure-native` project
 
 **Recommendation: an Entra app registration with a service principal, created
@@ -1225,6 +1263,26 @@ it more authority (self-management, which the same comment rejects explicitly);
 and it is only reachable from workloads Azure can attach it to, so a GitHub
 Actions job would still need a federated credential on it — the same mechanism,
 with a resource that can be deleted by the thing it authenticates.
+
+**And this app registration is the one Azure identity that stays manual, for a
+reason that is a rule rather than a preference — so it is stated here, because
+it is the question the next reviewer asks.** The deploy app registration is the
+credential the apply authenticates as. **A stack cannot create the identity it
+authenticates with**: no `pulumi up` can run before it exists, and a stack that
+could create it could also **delete** it — the pipeline's own identity, in the
+hands of the pipeline. That is the self-reference rule, and it is the reason the
+rule is not "anything with a credential is manual". The runtime app
+registration (§7.1 item 14) is a credential too, and it *is* stack-owned, because
+the plane is different: the deploy SP authenticates the **apply** (ARM control
+plane plus, now, Graph directory writes), while the runtime SP authenticates
+**inference calls** (the account's data plane). Nothing about a credential being
+involved makes it bootstrap; whether the apply itself runs as it does.
+
+**The same rule answers step 8's preview app registration.** That one is also a
+pipeline credential, presented by a `pull_request` run, so it is also bootstrap
+and stays deferred with step 8 — not because it is a secret, and not because PR
+previews are unimportant, but because the identity a `pulumi preview`
+authenticates as is on the same side of the line as the one `pulumi up` uses.
 
 **Federated credential: which subject, and why not the obvious one.** The AWS
 side pins two conditions on the GitHub token, and they do different jobs
@@ -1271,10 +1329,12 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments. Cannot create a role assignment, cannot touch another resource group |
-| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write the account identity's role assignment (§5.0). Two clauses bound it: only assignments of `Foundry Owner` at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the Foundry identity's own object id, so the SP could still grant Foundry Owner to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). **The bootstrap is then re-run with a `PrincipalId` clause** once `foundryIdentityPrincipalId` exists — §5.0 and step 4b make that an acceptance item, not an option |
+| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Cognitive Services OpenAI User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Cognitive Services OpenAI User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). **The bootstrap is then re-run with a `PrincipalId` clause** once `foundryIdentityPrincipalId` exists — §5.0 and step 4b make that an acceptance item, not an option |
+| Deploy SP | Microsoft Graph application permission `Application.ReadWrite.OwnedBy`, **admin-consented** | tenant (Graph) | The only directory authority the pipeline holds, and the one thing an Azure RBAC role cannot give it: an app registration is a **Graph** object, so creating one needs a Graph permission, not a role assignment. `OwnedBy` is the least-privileged choice — it can create applications and fully manage the ones it owns, and cannot touch any app it does not — where `Application.ReadWrite.All` can manage every app in the tenant. `Application.ReadWrite.OwnedBy` is the *least privileged* permission for both `POST /applications` and `POST /servicePrincipals` on Microsoft's own API pages. **Admin consent is required** (the permission reference lists `AdminConsentRequired: Yes`), so this too is a one-time human act, and it blocks step 4c's merge |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
-| Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments, the two app registrations, **and the deploy SP's one conditional `Role Based Access Control Administrator` grant** (§7.1's command). Nothing standing. No row in this table is granted a billing-role action for the subscription itself — that is the human's pre-step act in §3.2, not part of this table |
+| Human bootstrap (one-off) | `Owner` **via a time-boxed PIM activation** | subscription | Creates the resource group, the policy assignments, the deploy app registration, **and the deploy SP's one conditional `Role Based Access Control Administrator` grant** (§7.1's command). **The preview app registration too**, when step 8 is wanted, for the self-reference reason above. It does **not** create the runtime app registration any more — that is `deploy-azure/runtime.ts` (§7.1 item 14, step 4c). Nothing standing. No row in this table is granted a billing-role action for the subscription itself — that is the human's pre-step act in §3.2, not part of this table |
+| Human bootstrap (one-off) | **Global Administrator** (or Privileged Role Administrator), for one consent | tenant | Grants **admin consent** to `Application.ReadWrite.OwnedBy` on the deploy app registration. A Graph application permission is not an RBAC role and nothing in this repository can grant it: `az role assignment create` writes ARM, and the permission is a directory consent. It is a one-time act per app registration, and it is the second half of why step 4c needs a human before it merges |
 
 `Contributor` is the wrong answer for the deploy identity in both places it is
 tempting: at subscription scope it carries `*/write` over everything, and it
@@ -1283,42 +1343,66 @@ carries resource-group management, which is how an ephemeral second RG appears.
 account and its deployments need.
 
 **The role-assignment grant, exactly and reproducibly.** This is a prerequisite
-of the merge that makes `deploy-azure/foundry.ts` able to write the assignment,
-and **the PR that declares the assignment does not perform it** — no Pulumi
-resource creates it, and no AWS policy can. It is run once by a human holding
-`Owner` at subscription scope, the same time-boxed bootstrap identity §7.1's
-last row describes. Substitute the deploy app registration's principal object id
-(the app's *service principal* object id, not the app registration's), which the
-person running it reads from the portal or with
-`az ad sp show --id <client-id> --query id -o tsv`:
+of the merge that makes `deploy-azure/foundry.ts` and `deploy-azure/runtime.ts`
+able to write their assignments, and **the PR that declares them does not
+perform it** — no Pulumi resource creates it, and no AWS policy can. It is run
+once by a human holding `Owner` at subscription scope, the same time-boxed
+bootstrap identity §7.1's table describes. Substitute the deploy app
+registration's principal object id (the app's *service principal* object id, not
+the app registration's), which the person running it reads from the portal or
+with `az ad sp show --id <client-id> --query id -o tsv`:
 
 ```bash
 SUBSCRIPTION=5a6b3a19-c607-4789-86ea-3c07d751956d
 RG=rg-foundry
 DEPLOY_SP_OBJECT_ID='<the azure-deploy app registration's service principal object id>'
 FOUNDRY_OWNER_ID=c883944f-8b7b-4483-af10-35834be79c4a
+COGNITIVE_SERVICES_OPENAI_USER_ID=5e0bd9bd-7b93-4f28-af87-19fc36ad61bd
 
-# Role Based Access Control Administrator, constrained to the one role
-# definition the pipeline may assign, and to service-principal recipients.
+# Role Based Access Control Administrator, constrained to the two role
+# definitions the pipeline may assign, and to service-principal recipients.
 #
-# Three things about this string, each of them load bearing:
+# Four things about this string, each of them load bearing:
 #   - both actions need their own clause: the attribute source is Request for
 #     write and Resource for delete, and Microsoft documents that the two cannot
 #     share one expression;
 #   - RoleDefinitionId is what stops the SP granting Owner, Contributor or a
-#     policy-related role;
-#   - PrincipalType {'ServicePrincipal'} is what stops it granting Foundry
-#     Owner to a user or a group. Without this clause the condition constrains
-#     only *which* role may be assigned, not *to whom*, and the deploy SP could
-#     hand Foundry Owner to any principal in the tenant — including an app
+#     policy-related role. It is a *set* and both ids are in it since step 4c:
+#     Foundry Owner for the account identity's assignment (§5.0) and Cognitive
+#     Services OpenAI User for the runtime identity's (§7.1 item 14).
+#     `ForAnyOfAnyValues:GuidEquals` is true when the requested role matches
+#     any value in the set, so adding the second id widens the condition by
+#     exactly one role definition and nothing else;
+#   - PrincipalType {'ServicePrincipal'} is what stops it granting either role
+#     to a user or a group. Without this clause the condition constrains only
+#     *which* role may be assigned, not *to whom*, and the deploy SP could hand
+#     Foundry Owner to any principal in the tenant — including an app
 #     registration outside this project. Microsoft's "constrain roles and
-#     principal types" template is the source for it.
+#     principal types" template is the source for it;
+#   - it is deliberately NOT pinned to foundryIdentityPrincipalId: the identity
+#     does not exist until the first apply creates the account, and a
+#     PrincipalId clause naming an id that does not exist yet would make the
+#     bootstrap unrunnable. See §5.0 for the residual that leaves.
 #
-# It is deliberately NOT pinned to foundryIdentityPrincipalId: the identity does
-# not exist until the first apply creates the account, and a PrincipalId clause
-# naming an id that does not exist yet would make the bootstrap unrunnable. See
-# §5.0 for the residual that leaves.
-CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
+# **This is a replacement, not an edit.** A role assignment's condition is a
+# property of the assignment, and `az role assignment create` generates a fresh
+# GUID name each run — so running this against an existing grant creates a
+# *second* assignment rather than changing the first, and the old, narrower one
+# keeps its authority. Delete the existing assignment first (the `az role
+# assignment delete` below), then create this one. There is a window between the
+# two where the deploy SP cannot write a role assignment: it holds one Azure
+# grant, and a bootstrap that replaced it without the gap would need
+# `az role assignment update --role-assignment <json>`, which takes the whole
+# assignment body and is the route to use if the window matters. It does not
+# matter for a merge that follows the bootstrap.
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $COGNITIVE_SERVICES_OPENAI_USER_ID} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $COGNITIVE_SERVICES_OPENAI_USER_ID} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
+
+# The pre-step, only when an assignment from before step 4c exists. Find it by
+# name, so the delete cannot miss and cannot take the wrong one:
+az role assignment list --assignee "$DEPLOY_SP_OBJECT_ID" \
+  --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG" \
+  --query '[?roleDefinitionName==`Role Based Access Control Administrator`].{name:name,condition:condition}' -o table
+# az role assignment delete --ids "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.Authorization/roleAssignments/<name>"
 
 az role assignment create \
   --assignee-object-id "$DEPLOY_SP_OBJECT_ID" \
@@ -1327,13 +1411,13 @@ az role assignment create \
   --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG" \
   --condition "$CONDITION" \
   --condition-version "2.0" \
-  --description "azure-deploy may assign Foundry Owner at rg-foundry to service principals"
+  --description "azure-deploy may assign Foundry Owner and Cognitive Services OpenAI User at rg-foundry to service principals"
 ```
 
 The condition text is Microsoft's "constrain roles and principal types" template
 ([delegate role assignments with
 conditions](https://learn.microsoft.com/en-us/azure/role-based-access-control/delegate-role-assignments-examples),
-read 2026-12-04), with the role set narrowed to the one guid and the principal
+read 2026-12-04), with the role set narrowed to the two guids and the principal
 type set to `ServicePrincipal`. `Role Based Access Control Administrator` is the
 role Microsoft designed for this: it holds
 `Microsoft.Authorization/roleAssignments/write` and `/delete` and `*/read`, and
@@ -1344,7 +1428,83 @@ project's intent is read control-plane metadata for every resource type in
 definition, bounded by the resource-group scope. The group holds only the Foundry
 account, so this is stated for accuracy rather than treated as a hazard.
 
-**Verify it took**, before merging:
+**The `Application.ReadWrite.OwnedBy` grant, which is not a role.** The second
+half, and the one no `az role assignment` can do: creating an app registration is
+a **Microsoft Graph** write, so the deploy SP needs a Graph *application
+permission*, admin-consented — not an Azure role. `Application.ReadWrite.OwnedBy`
+is the least privileged of the two that work, and it is sufficient for both
+objects this stack creates:
+
+- `POST /applications` — Microsoft's [create application
+  page](https://learn.microsoft.com/en-us/graph/api/application-post-applications)
+  lists `Application.ReadWrite.OwnedBy` as an application permission for it;
+- `POST /servicePrincipals` — the [create service principal
+  page](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-serviceprincipals)
+  lists it as the *least privileged* application permission, and the service
+  principal of an app the caller owns is exactly the case it describes.
+
+The provider's own documentation states the requirement from its side too: for
+`azuread.Application`, "when using the `Application.ReadWrite.OwnedBy`
+application role, you should ensure that the principal being used to run
+Terraform is included in the `owners` property", and for
+`azuread.ServicePrincipal` it "must be an owner of *both* the linked application
+registration, *and* the service principal being managed". `deploy-azure/runtime.ts`
+declares the owner on both objects for that reason — an ownerless object is one
+the next apply may not be allowed to read.
+
+**What it cannot do, which is the reason it is the choice.** It cannot add an
+owner to an app it created: Microsoft's [add
+owner](https://learn.microsoft.com/en-us/graph/api/application-post-owners) page
+carries the note "`Application.ReadWrite.OwnedBy` isn't sufficient to add
+another owner. Consent also to `Application.ReadWrite.All`" — so this grant
+does *not* let the pipeline hand ownership of the runtime app to a human, and
+that is deliberate. If a human needs to own it, `az ad app owner add` is a
+one-off with the administrator's own credentials, or `Application.ReadWrite.All`
+is the widening and it is not taken here. It also cannot grant a permission or
+assign a role. **It is not read-only on credentials, though**, and that is the
+one capability a reader should not be surprised by: Microsoft's [add
+password](https://learn.microsoft.com/en-us/graph/api/application-addpassword)
+page lists `Application.ReadWrite.OwnedBy` as an application permission, so the
+deploy SP *could* mint a client secret on an app it owns. It does not, because
+the secret would then be in `organization/azure/main`'s state (§7.2), and that
+is enforced in the program rather than by the permission: `runtime.ts` declares
+no password resource and `runtime.test.ts` pins its absence. "Anything with a
+credential is manual" is not this section's rule — the runtime identity is
+proof of that — so the boundary is drawn by what the program declares.
+
+The command, run by a human with `Global Administrator` or `Privileged Role
+Administrator` — `az ad app permission admin-consent` requires the former
+according to its own help text, and the permission reference lists
+`AdminConsentRequired: Yes` for it:
+
+```bash
+DEPLOY_CLIENT_ID='<the azure-deploy app registration's client id>'
+GRAPH_APP_ID=00000003-0000-0000-c000-000000000000
+APPLICATION_READWRITE_OWNEDBY=18a4783c-866b-4cc7-a460-3d5e5662c884
+
+# 1. Declare the permission on the deploy app. `Role`, not `Scope`: this is an
+#    application permission (an app role), which is what an app-only caller
+#    gets; `Scope` would be a delegated permission and needs a signed-in user.
+az ad app permission add \
+  --id "$DEPLOY_CLIENT_ID" \
+  --api "$GRAPH_APP_ID" \
+  --api-permissions "$APPLICATION_READWRITE_OWNEDBY=Role"
+
+# 2. Consent it. A permission added but not consented grants nothing at run
+#    time, and the failure is a 403 from Graph at the apply — which reads like
+#    a bug in deploy-azure/ rather than a missing consent. `az ad app permission
+#    add` prints this reminder itself.
+az ad app permission admin-consent --id "$DEPLOY_CLIENT_ID"
+```
+
+The permission id `18a4783c-866b-4cc7-a460-3d5e5662c884` is Microsoft's own,
+from the [Graph permissions
+reference](https://learn.microsoft.com/en-us/graph/permissions-reference)
+("Manage apps that this app creates or owns", `AdminConsentRequired: Yes`), read
+2026-12-10 — not from memory.
+
+**Verify both halves took**, before merging. The role grant, which must show the
+*widened* condition:
 
 ```bash
 az role assignment list --assignee "$DEPLOY_SP_OBJECT_ID" \
@@ -1352,14 +1512,26 @@ az role assignment list --assignee "$DEPLOY_SP_OBJECT_ID" \
   --query '[].{role:roleDefinitionName,condition:condition}' -o table
 ```
 
+And the Graph permission, which must list it as granted rather than merely
+requested:
+
+```bash
+az ad app permission list --id "$DEPLOY_CLIENT_ID" \
+  --query "[?resourceAppId=='$GRAPH_APP_ID'].resourceAccess[].id" -o tsv
+# then, for the consent itself:
+az ad app permission list-grants --id "$DEPLOY_CLIENT_ID" -o table
+```
+
 **If it is skipped, the apply fails closed.** `deploy-azure/foundry.ts` declares
-the `RoleAssignment` unconditionally, so the first `main` apply after this
-merges fails with `AuthorizationFailed` on
-`Microsoft.Authorization/roleAssignments/write` at `rg-foundry`; the account
-update and the assignment are in the same stack, so the run reports a failed
-apply rather than a green one that quietly did nothing. The fix is to run the
-command above, not to add anything to `deploy/` — an Azure permission cannot
-reach Azure through the AWS role this workflow assumes.
+the account identity's `RoleAssignment` unconditionally, and
+`deploy-azure/runtime.ts` declares the runtime app, its service principal and the
+second assignment. So the first `main` apply after this merges fails — with
+`AuthorizationFailed` on `Microsoft.Authorization/roleAssignments/write` at
+`rg-foundry` if the condition was not widened, or with a Graph 403 on
+`POST /applications` if the permission was not consented. Either way the run
+reports a failed apply rather than a green one that quietly did nothing, and the
+fix is to run the commands above, not to add anything to `deploy/` — an Azure or
+Graph permission cannot reach Azure through the AWS role this workflow assumes.
 
 **The residual, and why the plan's answer is to take it off the pipeline.** The
 identity that applies a Policy assignment can also exclude or remove it, so a
@@ -1392,7 +1564,11 @@ holds.
 - Steps: `azure/login` with `client-id`/`tenant-id` **and
   `allow-no-subscriptions: true` instead of `subscription-id`**, then `npm ci`,
   then `./deploy-azure/deploy.sh`. The Azure login and the AWS role are both
-  needed: Pulumi state lives in S3 (§ below).
+  needed: Pulumi state lives in S3 (§ below). **Since step 4c the Deploy step
+  also passes `AZURE_CLIENT_ID`**, so `deploy.sh` can point the second provider
+  (`@pulumi/azuread`) at the same app registration the login step exchanges a
+  token for. It is the same repository variable, read twice, not a second
+  credential.
 
   **Corrected 2026-12-04, and this bullet contradicted the plan's own ordering.**
   Step 3 runs before §7.1 item 8 grants the deploy SP any RBAC, and `az login`
@@ -1507,6 +1683,49 @@ plainly rather than discover:
   it at all — which answers the technical-owner question rather than deferring
   it to a build-time measurement. The fallback (a separate
   `deploy-azure/package.json`) is therefore not needed.
+
+**`package.json` gains a second provider, `@pulumi/azuread` — added
+2026-12-10, and it is the cost step 4c's decision actually carries.** The short
+version: `azure-native` cannot create this resource. Its README says what it is
+— "This provider uses the Azure Resource Manager REST API directly and therefore
+provides full access to the ARM API" — and an app registration is a directory
+object, not an ARM one. Entra's own [application and service principal
+objects](https://learn.microsoft.com/en-us/entra/identity-platform/app-objects-and-service-principals)
+page is explicit that they are created with `POST /applications` and
+`POST /servicePrincipals` on Microsoft Graph, and `azuread` exposes exactly
+those as `azuread.Application` and `azuread.ServicePrincipal`. There is no ARM
+resource type to point `azure-native` at, so "use the provider we already have"
+is not an option that exists.
+
+What it costs, in the same two terms the `azure-native` bullet uses:
+
+- **The technical-owner review is owed again**, for the same CODEOWNERS reason
+  and with the same answer. `@pulumi/azuread` is a devDependency, its one lock
+  entry pulls `@pulumi/pulumi` which is already there, and the worker image's
+  `npm ci --omit=dev` does not install it — so the image that holds the GitHub
+  App token gains nothing. The review question is "what does a Graph SDK do in
+  an image that holds a GitHub token", and the answer is "it is not in that
+  image". It is stated here rather than left implicit because a new dependency
+  beside a credential is exactly what CODEOWNERS exists to make somebody say out
+  load.
+- **No second credential, and this is the decision of record.** The provider is
+  configured in `deploy-azure/deploy.sh` from the *same* app registration, the
+  same tenant and the same OIDC token the `azure-native` provider already uses:
+  one Entra app registration, one federated credential, one subject
+  (`repo:thegoodparty/ops:environment:azure-deploy`). The reuse was
+  checked rather than assumed, in the provider's own source: `azuread:useOidc`
+  sets `EnableAuthenticationUsingOIDC` **and** `EnableAuthenticationUsingGitHubOIDC`,
+  which reads `ACTIONS_ID_TOKEN_REQUEST_TOKEN`/`_URL` — the two variables GitHub
+  Actions sets for the job — and requests its token with audience
+  `api://AzureADTokenExchange`, the same audience the existing federated
+  credential pins and the same subject the `azure/login` exchange presents.
+  `azuread:useCli` is this provider's default and falls back to
+  `az account get-access-token` against the session `azure/login` established,
+  which is what `azure-native` already rides on every run. Both are set
+  explicitly so neither depends on a default a later upgrade could change.
+  **A second app registration, a second federated credential or a second subject
+  was considered and rejected**: it would be a second thing to rotate and a
+  second door in a trust whose whole argument is that it names one principal.
 
 **CODEOWNERS: one new tree needs no line, and one existing tree does.** The new
 one first. `*` already owns everything
@@ -1703,6 +1922,29 @@ role before the second one merges — the same grant-then-consumer rule as
 workflows". `deploy.yml` runs on every push to `main` and the new workflow fires
 on the same merge, so a single PR would race the two with nothing ordering them.
 
+**And the same rule applies twice more now, to step 4c, and it is the reason
+step 4c cannot merge before its bootstrap is in place.** The two grants in the
+row above are made by a human in Azure, so nothing applies them and no workflow
+order can: they are *before the merge* or the merge is a failed apply. The order
+is:
+
+1. **Widen the deploy SP's `Role Based Access Control Administrator`
+   condition** to admit `Cognitive Services OpenAI User`'s role definition
+   (§7.1's command). The existing assignment is replaced, not edited, because a
+   role assignment's condition is a property of the assignment and a fresh
+   `az role assignment create` mints a new name.
+2. **Add and admin-consent `Application.ReadWrite.OwnedBy`** on the deploy app
+   registration (§7.1's second command). Without it the apply cannot create the
+   app at all, and the failure is a Graph 403 that names no resource.
+3. **Then merge step 4c.** `deploy-azure.yml` applies on that push, creates the
+   app, the service principal and the assignment, and the merge is the apply.
+
+Reversed, the merge is a red `main`: the workflow fires, the directory write is
+refused, and the pipeline's own credential chain is the thing that has to be
+fixed before it can recover. That is why both commands are written as exact,
+copyable blocks rather than prose — a bootstrap somebody has to reconstruct
+from a description is one that gets skipped.
+
 ### The ordered checklist: what to create, and where it lands
 
 Every item names what it blocks. "Phase N" refers to §9.
@@ -1772,15 +2014,42 @@ Every item names what it blocks. "Phase N" refers to §9.
 7. **The `azure-deploy` GitHub environment**: deployment branch policy `main`
    only; required reviewers optional but recommended. *Blocks*: step 3.
 8. **RBAC**: `Cognitive Services Contributor` for the deploy SP on `rg-foundry`;
-   `Reader` for the preview SP (§7.1's table). **Plus one conditional grant for
-   the deploy SP**: `Role Based Access Control Administrator` at `rg-foundry`,
-   ABAC-conditioned to the Foundry Owner role definition and to
-   `ServicePrincipal` recipients, which is what lets the stack write the account
-   identity's assignment (§5.0). It is a **one-time human bootstrap and a
-   prerequisite of that merge**, not something the PR performs; the exact `az
-   role assignment create` command is in §7.1. *Blocks*: step 4, and
-   specifically step 4b's `RoleAssignment` resource — without it that apply
-   fails closed with `AuthorizationFailed`.
+   `Reader` for the preview SP (§7.1's table). **Plus two grants for the deploy
+   SP, and a fourth row that is a permission rather than a role:**
+
+   - `Role Based Access Control Administrator` at `rg-foundry`,
+     ABAC-conditioned to **two role definitions** — Foundry Owner and
+     `Cognitive Services OpenAI User` — and to `ServicePrincipal` recipients.
+     It is what lets the stack write the account identity's assignment (§5.0)
+     *and* the runtime identity's (§7.1 item 14, step 4c). **It is a
+     replacement, not an edit:** the existing assignment's condition cannot be
+     changed in place through `az role assignment create`, which mints a fresh
+     assignment name — so the narrow one is deleted and the widened one created.
+   - **Microsoft Graph application permission `Application.ReadWrite.OwnedBy`,
+     admin-consented**, on the deploy app registration. This is the one
+     authority an Azure role cannot provide: creating an app registration is a
+     Graph write, not an ARM one, so without it the pipeline cannot create the
+     runtime app at all.
+
+   **Both answers the obvious questions about the permission, and they are worth
+   having on the record.** It is enough for both objects this stack creates — both
+   Graph create pages list it, and the create-service-principal page lists it as
+   the *least privileged* application permission — and the provider's own docs
+   require the running principal to be in `owners` on both `azuread.Application`
+   and `azuread.ServicePrincipal`, which `runtime.ts` declares. It is **not**
+   read-only on credentials, though: it can add a password to an app it owns,
+   which is why "no credential material" is a property of the program pinned by
+   `runtime.test.ts` rather than something the permission prevents. It cannot add
+   an owner (`Application.ReadWrite.All` is required for that), grant a
+   permission, or assign a role.
+
+   Both are **one-time human bootstraps and prerequisites of step 4c's merge**,
+   not something the PR performs; the exact commands are in §7.1, including the
+   pre-step that lists and deletes the old assignment. *Blocks*: step 4b's
+   `RoleAssignment` (the single-role condition already covers it), and **step
+   4c**, where both halves are required — without them that apply fails closed
+   with `AuthorizationFailed` on `roleAssignments/write`, or a Graph 403 on
+   `POST /applications`.
 9. **Preview app registration + federated credential**, subject
    `repo:thegoodparty/ops:pull_request`, if PR previews are wanted — **and the
    `azure` entry in the preview role's
@@ -1832,9 +2101,20 @@ Every item names what it blocks. "Phase N" refers to §9.
     catalogue sweep, which has not been run.
 14. **Runtime app registration + service principal** for Bifrost, with
     `disableLocalAuth: true` on the account and `Cognitive Services OpenAI User`
-    on it. *Blocks*: step 6.
+    on it. **Owned by the stack as of 2026-12-10**: `deploy-azure/runtime.ts`
+    declares the app registration, its service principal and the assignment on
+    the account, so this is no longer a portal act — it needs §7.1 item 8's two
+    deploy-SP grants (the widened ABAC condition and the admin-consented Graph
+    permission) before it applies. **The client secret is still manual**, and
+    still the engineer's: it is minted in Entra on the Pulumi-created app and
+    written into `bifrost/gateway` by hand (§7.2, §7.3, step 6). That split is
+    deliberate and is §7.2's first paragraph. *Blocks*: step 4c (for the
+    resources), then step 6 (for the secret).
 15. **The three runtime secrets**, written into `bifrost/gateway` out of band by
-    `fill-secrets.sh` (§7.2). *Blocks*: step 5 (as the sentinel) and step 6 (as the real values).
+    `fill-secrets.sh` (§7.2). The two ids are stack outputs from step 4c
+    (`foundryRuntimeClientId`, `foundryRuntimeTenantId`); the secret is minted
+    on the app registration step 4c creates, and nothing in this repository
+    writes it. *Blocks*: step 5 (as the sentinel) and step 6 (as the real values).
 
 ### 7.2 Runtime: what Bifrost itself uses
 
@@ -1857,6 +2137,39 @@ ones a reviewer will accept, in order of how much they matter:
 4. **`disableLocalAuth: true` is only meaningful with a token credential.** With
    API-key auth in use the flag has to stay false, and the key path stays open to
    anybody who can read the secret.
+
+**Where the identity comes from now, and why the secret is not with it.** As of
+2026-12-10 the app registration, its service principal and its
+`Cognitive Services OpenAI User` grant on the account are **Pulumi resources**
+(`deploy-azure/runtime.ts`, §7.1 item 14, step 4c). The `client_id` and
+`tenant_id` are stack outputs — `foundryRuntimeClientId` and
+`foundryRuntimeTenantId` — because they identify the app and are not secrets.
+
+The `client_secret` is **not** a stack output, and this is the part to read
+before suggesting otherwise. A credential the stack creates is a credential in
+`organization/azure/main`'s state file, and §7.1 item 9 gives the preview
+service principal `Reader` on `rg-foundry` plus a read of the `azure` state
+prefix. **State readability must not become secret readability.** So the split
+is: the stack owns the identity and ends at the non-secret identifiers; the
+engineer mints the client secret in Entra, on the app registration the stack
+created, and writes all three values into `bifrost/gateway` by hand.
+
+**Why the stack does not even *observe* the secret.** `runtime.ts` sets
+`ignoreChanges: ["password"]` on the app registration. Without it the program's
+unconfigured `password` block would plan to *remove* whatever credential the
+portal minted, and an apply that silently deletes the runtime credential is an
+outage with no deploy to blame — the failure shape §7.3 describes. With it, the
+credential is not Pulumi's to see, a session that adds a second one during a
+rotation does not make an apply want to remove it, and §7.3's rotation reads the
+way it now does.
+
+**That hand-write is the current state of the world, not the destination.** A
+safe way to get a minted secret from Entra to `bifrost/gateway` without it
+touching state or a terminal is being built elsewhere, and **it is not in this
+step**: step 4c adds the identity and the outputs, and adding a half-built
+path here — a dormant workflow, a TODO in the program, a resource that would
+mint it — would be the thing this paragraph exists to rule out. Until that
+machinery lands, the operation is the manual one §7.3 and step 6 describe.
 
 **Endpoint: a literal in `config.json`, not a secret.** `azure_key_config.endpoint`
 is a `SecretVar` (`core/schemas/account.go:804-815`) and accepts a plain string,
@@ -1979,6 +2292,43 @@ a restart measured in a minute or two — the exact cost the sizing change alrea
 pays ([`bifrost-gateway.md`](./bifrost-gateway.md), "Sizing was raised on measured
 CPU"). A planned one-minute restart in a window somebody chose is strictly better
 than an unplanned one at the next cold start.
+
+**What one rotation is, now that the app registration is stack-owned — added
+2026-12-10.** The *procedure* is unchanged and the *ownership* of the app is not
+part of it, which is worth saying because it looks as though it should be. The
+app registration's lifetime is Pulumi's; the secret's is not. So a rotation is
+still three acts in this order:
+
+1. **Append a credential in Entra** on the app registration `deploy-azure/runtime.ts`
+   creates — `az ad app credential reset --id "$CLIENT_ID" --append` (or the
+   portal's *Certificates & secrets → New client secret*), which leaves the
+   existing one valid. This is the overlap window, and it is the whole point of
+   a client secret over an API key (§7.2 reason 2). The command prints the secret
+   once and **not** its `keyId`, so read that from
+   `az ad app credential list --id "$CLIENT_ID"` — the runbook has the command.
+2. **Write the new value** into `bifrost/gateway` through `fill-secrets.sh
+   --force` and force the task, exactly as before.
+3. **Delete the old credential** once the smoke call passes — by its
+   `keyId`, not "the oldest", so a rotation run twice does not delete the wrong
+   one.
+
+**`ignoreChanges` is what keeps an apply from reverting a hand-minted secret,
+and it is why step 1 does not need a Pulumi change.** Before step 4c the app
+registration was not in state at all; now it is, and a program that declared no
+`password` block would plan to remove every credential the portal holds — on the
+next apply, presumably days after the rotation, as a diff nobody connected to it.
+`runtime.ts` ignores the property, so appending and deleting credentials is an
+operation Pulumi neither sees nor reverts. **Anything that touches credentials on
+this app must stay outside the stack**: a `password` block, a
+`azuread.ApplicationPassword`, or a `rotateWhenChanged` wiring are all the same
+mistake, and `runtime.test.ts` pins their absence.
+
+The trap itself is unchanged and so is the lever: the credential is read at task
+start, so **writing the secret without `--force-new-deployment` is the silent
+failure** — nothing rolls, `--check` passes, and the outage arrives at the next
+cold start. The order inside the runbook (secret first, then forced deployment)
+is deliberate: the new secret is valid before the task that reads it starts, and
+the old one is still valid until step 3.
 
 The alternative — "rotation is not performed, the secret is set once and lives
 until something forces it" — is defensible for a dormant fallback and it is
@@ -2181,8 +2531,10 @@ therefore carries one genuinely dangerous change (classification) instead of two
 ## 9. Implementation plan
 
 One step per pull request — except step 6, which has none (§9 explains how its
-status is recorded). Nine steps, and two phases are split on purpose. Step 4b was
-added on 2026-12-04 rather than reopening 4, which is merged.
+status is recorded). Ten steps, and two phases are split on purpose. Step 4b was
+added on 2026-12-04 rather than reopening 4, which is merged, and step 4c on
+2026-12-10 for the same reason — 4, 4b and the 2026-12-09 gate lift have all
+applied, and reopening a merged step would relabel work that is already done.
 Phase 1 is steps 2 and 3 because `deploy/` has to apply before the workflow that
 assumes it exists. Phase 3 is steps 5 and 6 because the provider has to be
 provably unreachable before the credential is real.
@@ -2335,12 +2687,14 @@ workflows" — and the consumer lands once it is applied.
    **What is deliberately not asserted here: that a call succeeds.** After this
    step the only identity in the subscription is the deploy SP, holding a
    control-plane role that cannot make an inference call, and the runtime SP and
-   its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 6.
-   A positive-path check would need a data-plane identity that does not exist
-   yet, so the **positive half moves to step 6**, where a real credential and a
-   hand-minted key exist. That leaves this step proving the denial (no local
-   auth, and a default-deny network ACL) and step 6 proving the allow, which is
-   the honest split rather than a check that would silently pass by failing.
+   its `Cognitive Services OpenAI User` grant are §7.1 item 14 — step 4c creates
+   the identity, and step 6 is where it gets a secret and proves the allow.
+   A positive-path check would need a data-plane identity with a credential that
+   does not exist yet, so the **positive half moves to step 6**, where a real
+   credential and a hand-minted key exist. That leaves this step proving the
+   denial (no local auth, and a default-deny network ACL) and step 6 proving the
+   allow, which is the honest split rather than a check that would silently pass
+   by failing.
 
    **Rollback:** `pulumi destroy` in the new stack. It removes the account, its
    deployments and anything else in the stack — and **not** the resource group,
@@ -2445,6 +2799,112 @@ workflows" — and the consumer lands once it is applied.
    **Human-owned:** yes — `docs/` is owned, and `deploy-azure/` is de-owned, so a
    single PR touching both needs a human on `@thegoodparty/gp-contrib` anyway.
    That is why this is one PR rather than the plan's usual "plan first" shape.
+
+4c. **The runtime identity becomes a Pulumi resource.** Added 2026-12-10. §7.1
+   item 14 made Bifrost's app registration a portal act, and the engineer's
+   judgement is that this is wrong for the same reason the account identity's
+   role assignment was wrong: *"IaC is significantly less useful if manual steps
+   are required."* This step declares it, and stops where the credential starts.
+
+   **What the stack creates.** In a new module, `deploy-azure/runtime.ts`,
+   following the shape `foundry.ts` already has — one component, stack config for
+   the one name, `pulumi.interpolate` for ids assembled from values the stack
+   already holds:
+
+   - `azuread.Application` — the app registration, `signInAudience:
+     AzureADMyOrg`, `preventDuplicateNames: true` so an existing registration of
+     the same name is a failed apply rather than an object this stack silently
+     adopts, and `owners: [<the deploy SP's object id>]` because
+     `Application.ReadWrite.OwnedBy` only reaches objects the caller owns (the
+     provider's own docs say so, §7.1);
+   - `azuread.ServicePrincipal` — the enterprise application, also owned by the
+     deploy SP, and the object a role assignment names. Its **`objectId`, never
+     the app registration's**, is what the role goes on;
+   - `azure.authorization.RoleAssignment` — `Cognitive Services OpenAI User`
+     (`5e0bd9bd-7b93-4f28-af87-19fc36ad61bd`, verified against Microsoft's
+     built-in-roles page for AI + machine learning on 2026-12-10) at **the
+     account's** ARM id, not the resource group's.
+
+   **What it deliberately does not create, and the reason is state.** No
+   `password` block, no `azuread.ApplicationPassword`, nothing secret in an
+   output. A credential the stack creates is a credential in
+   `organization/azure/main`'s state file, and §7.1 item 9 gives the preview SP a
+   read of that prefix — so state readability would become secret readability.
+   The app registration carries `ignoreChanges: ["password"]` instead: without
+   it, a program that declares no credential would plan to **remove** the one
+   the engineer mints, and an apply that deletes the runtime credential is an
+   outage with no deploy to blame (§7.3). **There is no automated path from
+   Entra to `bifrost/gateway` in this PR** — the engineer writes the three values
+   by hand, and the machinery to do it safely is being built elsewhere (§7.2).
+
+   **The second provider, and what it costs.** `@pulumi/azuread` is a new
+   devDependency. It is unavoidable rather than chosen: `azure-native` is the ARM
+   API and an app registration is a Graph object (§7.1). The CODEOWNERS review is
+   owed again and the answer is the same — devDependency, `npm ci --omit=dev`
+   does not install it, the worker image's import graph is unchanged. **No second
+   credential:** `deploy-azure/deploy.sh` configures `azuread:clientId`,
+   `azuread:tenantId`, `azuread:useOidc` and `azuread:useCli` from the same app
+   registration, the same two repository variables and the same OIDC token the
+   existing provider already uses, and `.github/workflows/deploy-azure.yml`
+   passes `AZURE_CLIENT_ID` to the script for it. The reuse was checked in the
+   provider's source rather than assumed: `useOidc` sets
+   `EnableAuthenticationUsingGitHubOIDC`, which reads the
+   `ACTIONS_ID_TOKEN_REQUEST_*` variables Actions sets and requests its token at
+   `api://AzureADTokenExchange` — the audience the existing federated credential
+   pins. One app registration, one federated credential, one subject.
+
+   **The two human bootstraps, and they block this merge.** Grant first,
+   consumer second — the same rule as phase 1, applied twice in §7.1 item 8:
+   the deploy SP's `Role Based Access Control Administrator` condition is
+   **replaced** with one admitting both Foundry Owner and `Cognitive Services
+   OpenAI User` (the existing assignment cannot be edited, so it is listed and
+   deleted, then recreated), and `Application.ReadWrite.OwnedBy` is added to the
+   deploy app registration and **admin-consented**. Exact commands, with the
+   load-bearing clauses commented, are in §7.1. **The PR performs neither** —
+   they are Azure and Entra acts by a human holding the tenant authority, and no
+   Pulumi resource and no AWS policy can make them.
+
+   **Acceptance:**
+
+   - `npm test` green and `tsc --noEmit` clean, including the new
+     `deploy-azure/runtime.test.ts`, which pins the two things that fail
+     oppositely: the identity is declared, and **no credential material is**
+     (no `password` block, no password resource, no `clientSecret`).
+   - `pulumi preview` for `organization/azure/main` shows **three creates** and
+     no update or replacement to anything already in the stack: the
+     `azuread:index/Application`, the `azuread:index/ServicePrincipal`, and the
+     `azure-native:authorization:RoleAssignment` scoped to the account's id.
+     **It must not show** a change to the Foundry account, the existing identity
+     assignment, the deployments, or anything in `rbac`: the runtime identity is
+     additive. A preview that plans a replacement of the account is a signal that
+     something in the new module reached into `foundry.ts`'s resources, and the
+     step stops there.
+   - After the apply, `pulumi stack output foundryRuntimeClientId`,
+     `foundryRuntimeTenantId` and `foundryRuntimeServicePrincipalObjectId` all
+     print values, and none of them is marked secret; the app registration exists
+     in Entra at the display name the stack configured, with an empty
+     *Certificates & secrets* list (the stack created no credential).
+   - `az role assignment list --scope <the account's ARM id> -o table` shows
+     `Cognitive Services OpenAI User` for the service principal's object id —
+     read back, not inferred from a green apply. A second `pulumi preview` reports
+     no changes, which is the check that the role definition id is
+     subscription-scoped and does not drift.
+   - **The second preview check, and it is the one that matters for §7.3:** with
+     a client secret minted in Entra after the apply, `pulumi preview` still
+     reports **no changes**. If it plans to remove a credential, `ignoreChanges`
+     is not doing its job and the step is not done.
+
+   **Rollback:** revert the module, apply, and the three resources go. The app
+   registration goes with them — **including any client secret minted on it**, so
+   a rollback after step 6 is the credential going dark, not just a code revert.
+   `az ad app credential delete` on the minted credential first, a revert and an
+   apply second, and `bifrost/gateway` back to the sentinel third (§7.3). The
+   deploy SP's widened condition and the Graph permission are the human
+   bootstrap's and are removed by hand.
+
+   **Human-owned:** yes, twice over — `docs/` is owned, `deploy-azure/` is
+   de-owned, and `package.json`/`package-lock.json` are owned for the
+   technical-owner review. One PR anyway, for the reason step 4b gives.
 
 **Phase 3 — the provider in the gateway, staged so the proof lands before the
 reachable state. This is the phase that changes the two parity tests.**
@@ -2604,11 +3064,27 @@ trace and uncapped spend.
    place this step can fail without taking the gateway down. An earlier draft had
    no rollback entry here at all.
 
-6. **The credential goes live.** The real `AZURE_*` values overwrite the sentinel
-   in `bifrost/gateway` — `fill-secrets.sh --env-file … --force` — followed by
+6. **The credential goes live.** **Mint the secret for the Pulumi-created app,
+   write the three values, then force a new deployment.** The app registration
+   is step 4c's, not a portal act (2026-12-10): its client id and tenant id are
+   `pulumi stack output foundryRuntimeClientId` and `foundryRuntimeTenantId`, and
+   the client secret is minted **on that app** — `az ad app credential reset
+   --id "$CLIENT_ID" --append` or the portal's *Certificates & secrets → New
+   client secret*. Then the real `AZURE_*` values overwrite the sentinel in
+   `bifrost/gateway` — `fill-secrets.sh --env-file … --force` — followed by
    **`aws ecs update-service --force-new-deployment`**, because §7.3's whole
    point is that writing the secret rolls no task and the running task keeps the
    old value until something restarts it.
+
+   **The three values, and where each comes from.** `AZURE_CLIENT_ID` and
+   `AZURE_TENANT_ID` are the two stack outputs named above; `AZURE_CLIENT_SECRET`
+   is the minted secret and exists nowhere in this repository, in Pulumi state or
+   in the stack's outputs — deliberately (§7.2). **Writing them is manual in this
+   step, and that is the current state of the world**: the machinery that would
+   move a minted secret into `bifrost/gateway` safely is being built elsewhere and
+   is not part of step 4c or this one. Nothing here should grow a half-measure
+   for it — no workflow, no Pulumi resource, no script that writes a secret into
+   state.
 
    **`--force` is broader than it sounds, and the step says what else moves.**
    It regenerates every generated key whose `ensure_generated` third argument is
@@ -2662,19 +3138,28 @@ trace and uncapped spend.
    it rather than authoring it. That ordering is the correction to a circularity
    the first draft had — step 6 closing on a runbook step 7 writes from step 6.
 
-   **Acceptance for step 6:** one Azure call succeeds through the gateway using
-   the hand-minted key, `usage-export`'s `cost` column is non-zero for it or a
-   pricing override is added until it is, and a *minted* key is refused with
-   `provider_blocked` again — now against a provider that really is reachable.
-   That pair is the whole proof, and it is the one thing this plan cannot
-   establish by reading.
+   **Acceptance for step 6:** the app registration exists and is Pulumi's
+   (step 4c's outputs resolve), a client secret minted on it works, one Azure
+   call succeeds through the gateway using the hand-minted key, `usage-export`'s
+   `cost` column is non-zero for it or a pricing override is added until it is,
+   and a *minted* key is refused with `provider_blocked` again — now against a
+   provider that really is reachable. That pair is the whole proof, and it is the
+   one thing this plan cannot establish by reading. Two more, specific to the app
+   now being stack-owned: **`pulumi preview` reports no changes after the secret
+   is minted** (the `ignoreChanges` check from step 4c's acceptance, re-run here
+   with the real credential in place), and `az ad app credential list --id
+   "$CLIENT_ID" --query '[].keyId' -o tsv` names the credential that is in use, so
+   the next rotation has something to delete by id rather than by guess (§7.3).
 
    **Rollback:** blank the secret to the sentinel, `--force-new-deployment`, and
    the gateway is back to step 5's state. A git revert does none of that, which
-   is why this step has no PR to revert. There is no budget to delete, because
-   budgeting and forecasting are out of this plan (§11) — the credential is still
-   the last step of the phase, and step 5's negative test is what stands in front
-   of it.
+   is why this step has no PR to revert. **The app registration is not part of
+   this rollback and must not be**: it is step 4c's resource, so reverting it
+   means reverting step 4c, and that steps 4c's rollback covers — including the
+   fact that deleting the app deletes the credential with it. There is no budget
+   to delete, because budgeting and forecasting are out of this plan (§11) — the
+   credential is still the last step of the phase, and step 5's negative test is
+   what stands in front of it.
 
 The classification decision, stated because it is the trap: every leaf of
 `providers.azure.keys[].azure_key_config.*` is claimed by **neither**
@@ -2760,13 +3245,14 @@ that split is for. So promotions are cheap to apply and cheap to review, and
 the count below is a base plus one per class rather than a single figure.
 
 **Effort, stated plainly.** Phase 0 is a day. Phase 1 is a day plus whatever the
-Azure subscription takes. Phase 2 is a day of Pulumi, and the quota wait that was
+Azure subscription takes. Phase 2 is a day of Pulumi, plus step 4c's day for the
+runtime identity and the second provider, and the quota wait that was
 in nobody's control **is over** — the tier upgraded itself on 2026-12-07
 (§3.2b), which is the whole reason step 4's second half is a one-line change
 rather than a procurement cycle. Phase 3 is three to four days across its two
 steps, most of it the negative test, the override refusal and the classification.
 Phase 4 is a day, and it is the one that decides whether this was worth doing.
-Phase 5 is a day. **Seven PRs plus one per promoted model class, and multi-week
+Phase 5 is a day. **Eight PRs plus one per promoted model class, and multi-week
 elapsed time**, with the calendar dominated by the subscription and the review
 rounds rather than by code — which is the honest shape of "managed as IaC" for a
 cloud this repo has never deployed to.
@@ -2792,7 +3278,8 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 2 | **Tenant id, deploy app's client id, subscription id**, and the federated credential on `repo:thegoodparty/ops:environment:azure-deploy` | **Blocking** | Step 3's first apply |
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
 | 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
-| 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account | **Blocking** | Step 6 (and step 4 cannot assert the positive path without it) |
+| 5 | **The runtime app registration** with a client secret, and `Cognitive Services OpenAI User` on the account. **Split on 2026-12-10:** the registration, its service principal and the grant are **satisfied by step 4c** (they are stack resources now); what remains in this row is the **client secret**, which the engineer mints on that app and writes by hand (§7.2, §7.3) | **Satisfied for the identity by step 4c**; the secret is **blocking** | Step 4c for the identity, step 6 for the secret. Step 4 still cannot assert the positive path, which needs a credential rather than an identity |
+| 5a | **The deploy SP's two new grants**: the `Role Based Access Control Administrator` condition widened to admit `Cognitive Services OpenAI User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration | **Blocking, human, before step 4c merges** | Step 4c's apply. Commands in §7.1 item 8; without them the apply fails closed on `roleAssignments/write` or on `POST /applications` |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
 | 7 | **Quota** for those deployments on Global Standard. **Satisfied 2026-12-09 for `gpt-6.2-sol`:** Tier 1, 250,000 TPM, allocated 2026-12-07 (§3.2b). Per-model allocation for the other §5.2 classes is **unconfirmed** — §5.4's catalogue sweep has not been run | **Satisfied for step 4's deployment**; unconfirmed for the rest | Nothing for step 4's deployment or step 6's smoke call; phase 3's promotions still need their own per-model check |
 
@@ -2864,9 +3351,26 @@ reading is the proof.
 - *Portal drift generally* — Pulumi does not correct resources created outside
   it. The only defence is that the deploy SP is the only writer and humans hold
   no standing write, which §7.1's RBAC + PIM model provides.
+- *A credential the stack does not see* (added 2026-12-10). The runtime app is
+  a Pulumi resource and its client secret is not, so the one thing an apply could
+  get wrong is wanting to **remove** a secret somebody minted. `runtime.ts` sets
+  `ignoreChanges: ["password"]` for exactly that, and step 4c's acceptance has a
+  `pulumi preview` that plans no changes both before and after a secret exists
+  (§7.3). The residual is a future edit that drops the ignore — `runtime.test.ts`
+  pins it, which is the cheapest available control.
+- *A service principal nobody owns* (added 2026-12-10). The runtime app is
+  created by a pipeline, so the failure this class of object usually has — no
+  human owner, and nobody to fix it when the creator is retired — is real. The
+  deploy SP is declared the owner, which is what
+  `Application.ReadWrite.OwnedBy` requires and is not a person. Transferring
+  ownership is a one-off with an administrator's own credentials, and the
+  permission that would let the pipeline do it (`Application.ReadWrite.All`)
+  is deliberately not held (§7.1).
 
 **The secret-rotation trap** — §7.3. Decision: `--force-new-deployment` in the
-runbook.
+runbook. Unchanged by step 4c, except that `ignoreChanges` is now what keeps an
+apply from reverting the hand-minted secret, and a preview that plans a change to
+the app registration after a mint is a bug rather than a rotation.
 
 **The cost blind spot, which is worse than "the AWS budget cannot see Azure
 spend".** Three separate gaps:
@@ -3007,7 +3511,13 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
    assignment only**: the condition has no `PrincipalId` clause, so the SP can
    grant Foundry Owner at `rg-foundry` to another service principal, itself
    included. That is stated in §5.0 rather than glossed, and the follow-up that
-   closes it is an acceptance item of step 4b. The *Policy assignment* half is
+   closes it is an acceptance item of step 4b. **As of 2026-12-10 the condition
+   admits two role definitions rather than one**, because step 4c's runtime
+   assignment is the pipeline's too — so the residual is now "either of two roles,
+   to any service principal in the tenant" rather than "one role, to any service
+   principal". The `PrincipalId` follow-up is the same fix and now has two ids to
+   pin, which is why it is better done once after step 4c than twice. The *Policy
+   assignment* half is
    **still open and still manual**, for two reasons that did not apply to the
    role assignment: a policy assignment needs `policyAssignments/write`, a
    different action and a different grant; and a policy the pipeline can write is

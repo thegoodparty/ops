@@ -11,10 +11,15 @@ import * as pulumi from "@pulumi/pulumi";
  * trust (`deploy/components/ci-roles/policies.ts`). Renaming either fails at
  * the token exchange rather than somewhere quieter.
  *
- * Steps 3 and 4 of [`docs/foundry-backup-provider.md`](../docs/foundry-backup-provider.md).
+ * Steps 3, 4, 4b and 4c of
+ * [`docs/foundry-backup-provider.md`](../docs/foundry-backup-provider.md).
  * Step 3 was the project, the stack and the credential chain with no Azure
- * resources. Step 4 adds the Foundry account and its first deployment, and
- * nothing else: see `foundry.ts` for what it deliberately does not create.
+ * resources. Step 4 adds the Foundry account and its first deployment; 4b makes
+ * it a Foundry resource and declares the account identity's role assignment;
+ * 4c adds the runtime identity Bifrost authenticates as (§7.1 item 14), which
+ * is the one part of this stack that is a *directory* object rather than an ARM
+ * resource. `foundry.ts` says what it deliberately does not create, and
+ * `runtime.ts` says the same for the app registration.
  *
  * **Why there is no `new azure.Provider(...)` here.** Unlike `deploy-workbench/`
  * and `deploy-infrastructure/`, this project does not cross into another AWS
@@ -24,6 +29,13 @@ import * as pulumi from "@pulumi/pulumi";
  * are scoped to a subscription, and the billing role that could create one is
  * not authority this pipeline should hold (plan section 3.2). So the value
  * arrives as config and the program refuses to run without it.
+ *
+ * The same is true of the **second provider**, `@pulumi/azuread`, which step 4c
+ * adds. It is configured in `deploy.sh` too, from the same app registration,
+ * the same tenant and the same OIDC token this project already has — one
+ * federated credential, not a second one (§7.1). There is no `new
+ * azuread.Provider(...)` for that reason, and `deploy.sh` says how the reuse is
+ * wired.
  *
  * **The resource group is not created here either.** The deploy service
  * principal holds `Cognitive Services Contributor` at `rg-foundry`'s scope,
@@ -45,6 +57,11 @@ import {
   WORKBENCH_EGRESS_OUTPUT,
   WORKBENCH_STACK,
 } from "./foundry";
+import {
+  createRuntimeIdentity,
+  RUNTIME_APP_NAME_CONFIG_KEY,
+  RUNTIME_APP_NAME_DEFAULT,
+} from "./runtime";
 import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
 
 /**
@@ -106,6 +123,26 @@ const foundry = createFoundry({
 });
 
 /**
+ * Bifrost's runtime identity (§7.1 item 14).
+ *
+ * The app registration's display name is stack config with a default, like the
+ * account's, because the name is what an Entra sign-in log shows beside the app
+ * id somebody is chasing at 3am (§7.2). Nothing derives from it, so changing it
+ * is a rename of an object rather than a credential rotation — the client id
+ * Bifrost holds does not move.
+ */
+const runtimeAppName =
+  config.get(RUNTIME_APP_NAME_CONFIG_KEY) ?? RUNTIME_APP_NAME_DEFAULT;
+
+const runtime = createRuntimeIdentity({
+  subscriptionId,
+  // The account, not the resource group: §7.1 item 14 scopes the runtime role
+  // to the account, and `account.id` is already an Output this stack has.
+  accountId: foundry.account.id,
+  appDisplayName: runtimeAppName,
+});
+
+/**
  * The subscription this stack's resources are created in.
  *
  * Exported because it is the value somebody checks when a run resolves the
@@ -141,6 +178,54 @@ export const foundryIdentityPrincipalId = foundry.identityPrincipalId;
  * the role assignment's own ARM name.
  */
 export const foundryIdentityRoleAssignmentName = foundry.identityRoleAssignment.name;
+
+/**
+ * The runtime app registration's client id.
+ *
+ * The first of the three values Bifrost's secret carries (§7.2), and it is not
+ * a secret: it identifies the app in a sign-in log and in an `az` command. It is
+ * exported because it is the value the engineer reads out of
+ * `pulumi stack output` to write that secret by hand — there is no automated
+ * path to the secret in this PR, deliberately (§7.2).
+ */
+export const foundryRuntimeClientId = runtime.application.clientId;
+
+/**
+ * The tenant the app lives in, as the directory provider sees it.
+ *
+ * The second of the three values, and the one worth reading here rather than
+ * from repository config: it is the directory the objects above were actually
+ * written to, so a run that somehow authenticated against the wrong tenant
+ * cannot export a tenant id that disagrees with the resources it created.
+ */
+export const foundryRuntimeTenantId = runtime.tenantId;
+
+/**
+ * The runtime **service principal's** object id.
+ *
+ * The third value, and the one that is easy to get wrong: an app registration
+ * and its service principal are different directory objects with different
+ * object ids, and this is the one Azure RBAC assigns roles to — §7.1's bootstrap
+ * command warns about exactly this confusion for the deploy SP. Exporting it
+ * means the operator narrowing the deploy SP's grant to a `PrincipalId` clause
+ * (§5.0, step 4b) reads the id the stack created instead of a portal blade's
+ * copy.
+ *
+ * Not a secret: an object id is an identifier, and §7.1's own bootstrap command
+ * takes one on the command line.
+ */
+export const foundryRuntimeServicePrincipalObjectId =
+  runtime.servicePrincipal.objectId;
+
+/**
+ * The runtime grant, as its Pulumi resource id.
+ *
+ * Exported for the same reason the account identity's assignment name is: so a
+ * reader can see in `pulumi stack output` that the runtime role is a managed
+ * resource rather than something a runbook did. The scope and role definition
+ * are not outputs; they are named by the resource's own id.
+ */
+export const foundryRuntimeRoleAssignmentName = runtime.openAiUser.name;
 
 /**
  * The deployments that exist, by name.
