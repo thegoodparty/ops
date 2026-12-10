@@ -932,8 +932,19 @@ describe("the call sites that make the validation run", () => {
     );
 
     // And the refusal is the *validation's*, not an incidental failure: with a
-    // good document the same call gets past it and fails later, at the
-    // resource, which is how a Pulumi program without a runtime behaves.
+    // good document the same call gets past the validation and fails later, at
+    // the resource, which is how a Pulumi program without a runtime behaves
+    // (`provider.getPackage is not a function`, from the fake provider).
+    //
+    // The predicate has to tell those two apart, and "did not match the azure
+    // message" does not: the validation's own message for a document it wrongly
+    // refuses is `<path> has N problems`, which also lacks that phrase, so a
+    // `problems.length >= 0` regression would pass both halves of this test and
+    // the `index.ts` assertion beside it. Asserting on the validation's message
+    // shape is what actually pins it — the refusal names the file, the later
+    // failure does not. The SSM byte-limit error names the *parameter*
+    // (`/bifrost/governance-overrides`), not the `.json` file, so it cannot be
+    // mistaken for a validation refusal either.
     assert.throws(
       () =>
         createBifrostGovernanceParameters({
@@ -942,8 +953,11 @@ describe("the call sites that make the validation run", () => {
           documents: { overrides: "{}" },
         }),
       (error: unknown) =>
-        !(error instanceof Error) || !/unmanaged by decision/.test(error.message),
-      "an empty overrides document must not be refused by the validation",
+        error instanceof Error &&
+        !/has \d+ problems?:\n/.test(error.message) &&
+        !error.message.includes("governance-overrides.json") &&
+        !/unmanaged by decision/.test(error.message),
+      "an empty overrides document must get past the validation and fail later, at the resource",
     );
   });
 
