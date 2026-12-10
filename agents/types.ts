@@ -28,10 +28,17 @@ export type World = {
 export type ToolFactory = (world: World) => ToolSet
 
 // What intake and onComplete are given besides their own arguments.
-export type RunContext = {
+//
+// `request` is on the context because `onComplete` acts on the *request*, not on
+// the answer: posting a verdict means knowing which ticket it is about, and that
+// is the intake shape, not the output shape.
+export type RunContext<Request = unknown> = {
   runId: string
   // The instant this run answers as of, the same one the tools see.
   instant: string
+  request: Request
+  // The world this run answers in. A case's is frozen; a live run's is empty.
+  world: World
   log: Logger
 }
 
@@ -64,7 +71,10 @@ export type AgentDefinition<Intake, Input, Output> = {
   // Turns the request into what the agent reads. Ordinary code: it fetches, it
   // collapses, it formats. A failure here fails the run — a partial context
   // produces a confident wrong answer, which is worse than no answer.
-  prepare: (request: Intake, ctx: RunContext) => Promise<IntakeResult<Input>> | IntakeResult<Input>
+  prepare: (
+    request: Intake,
+    ctx: RunContext<Intake>,
+  ) => Promise<IntakeResult<Input>> | IntakeResult<Input>
   // What the agent reads, as a schema. Exported so a caller can see it and an
   // eval can build one.
   input: z.ZodType<Input & Record<string, unknown>>
@@ -77,11 +87,14 @@ export type AgentDefinition<Intake, Input, Output> = {
   maxSteps?: number
   // Acts on the answer. Ordinary code: it posts, it writes, it moves a ticket.
   //
-  // Required, not optional. An agent invoked asynchronously has no response
-  // channel, so a verdict nobody acts on is a run that did nothing — and the
-  // omission should be visible where the agent is defined rather than discovered
-  // when a ticket never gets closed.
-  onComplete: (result: CompletedRun<Output>, ctx: RunContext) => Promise<void> | void
+  // Optional, because not every agent acts on its own answer — a shadow run
+  // reports to a human, and a caller polling a run route reads the result. An
+  // agent invoked asynchronously with no reporter has to set one, and that is a
+  // decision its own file should show.
+  onComplete?: (
+    result: CompletedRun<Output>,
+    ctx: RunContext<Intake>,
+  ) => Promise<void> | void
 }
 
 export type CompletedRun<Output> = {

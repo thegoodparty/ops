@@ -72,7 +72,10 @@ const runOne = async <Intake, Input, Output>(
 ): Promise<Output> => {
   const log = runLogger(agent.id, `${c.id}#${attempt}`)
   const result = await runAgent(agent, c.request, log, {
-    world: { instant: c.world.instant, pages: c.world.pages ?? {} },
+    world: {
+      instant: c.world.instant,
+      pages: c.world.pages ?? {},
+    },
     resolveModel: options.resolveModel ?? resolveModel,
     runId: `${c.id}#${attempt}`,
     // The suite's tools win over the agent's, which is what makes a case hermetic

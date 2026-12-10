@@ -49,12 +49,12 @@ const addUsage = (a: RunUsage, b: RunUsage): RunUsage => ({
   outputTokens: a.outputTokens + b.outputTokens,
 })
 
-const contextFor = (
-  agent: Agent,
+const contextFor = <Request>(
   runId: string,
-  instant: string,
+  request: Request,
+  world: World,
   log: RunContext['log'],
-): RunContext => ({ runId, instant, log })
+): RunContext<Request> => ({ runId, instant: world.instant, request, world, log })
 
 export const runAgent = async <Intake, Input, Output>(
   agent: Agent<Intake, Input, Output>,
@@ -63,8 +63,11 @@ export const runAgent = async <Intake, Input, Output>(
   options: RunOptions,
 ): Promise<RunResult<Output>> => {
   const runId = options.runId ?? crypto.randomUUID()
-  const instant = options.world?.instant ?? new Date().toISOString()
-  const ctx = contextFor(agent as Agent, runId, instant, log)
+  const requestedWorld: World = {
+    instant: options.world?.instant ?? new Date().toISOString(),
+    pages: options.world?.pages ?? {},
+  }
+  const ctx = contextFor(runId, request, requestedWorld, log)
 
   const parsedRequest = agent.intake.safeParse(request)
   if (!parsedRequest.success) {
@@ -107,20 +110,20 @@ export const runAgent = async <Intake, Input, Output>(
   // answer as of, and intake is ordinary code that could name any instant it
   // likes; letting intake win would silently un-pin the case it is graded on.
   const world: World = {
-    instant: options.world?.instant ?? prepared.world?.instant ?? instant,
+    instant: options.world?.instant ?? prepared.world?.instant ?? requestedWorld.instant,
     pages: { ...prepared.world?.pages, ...options.world?.pages },
   }
 
   const answer = await runLoop(agent as Agent<unknown, Input, Output>, parsedInput.data, world, options)
   if (answer.status === 'failed') return answer
 
-  if (!options.skipOnComplete) {
+  if (agent.onComplete && !options.skipOnComplete) {
     // The answer is already earned, so a handler that throws does not make the
     // verdict wrong. It does make the run failed, because nothing was reported.
     try {
       await agent.onComplete(
         { output: answer.output, usage: answer.usage, steps: answer.steps },
-        contextFor(agent as Agent, runId, world.instant, log),
+        contextFor(runId, parsedRequest.data, world, log),
       )
     } catch (error) {
       return {
