@@ -943,6 +943,32 @@ test("a placeholder answer fails the pass instead of becoming a review", async (
   assert.equal(pass.costUsd, 0.56);
 });
 
+// What Bedrock's repair turns returned in production: no findings and no
+// summary, because the turn had lost every subagent result. No findings is an
+// approval, so a repaired answer goes through the same placeholder check as the
+// first one, and an empty one fails the pass.
+test("an empty repaired answer fails the pass instead of approving", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  const empty = { status: "complete", humanApproval: { required: false }, findings: [], summary: "" };
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    repair: true,
+    run: async (config, _, overrides) => {
+      if (config.name === "postmortem-selector") return { agent: config.name, output: '{"ids":[]}', durationMs: 1 };
+      if (overrides.continuation) {
+        return { agent: config.name, output: JSON.stringify(empty), structuredOutput: empty, durationMs: 1 };
+      }
+      return {
+        agent: config.name, output: "not an object at all", durationMs: 1,
+        errorSubtype: "error_agent",
+        messages: [{ role: "user", content: "review this" }],
+      };
+    },
+  });
+
+  assert.equal(pass.status, "failed");
+});
+
 test("a failure carrying no conversation is terminal even when a repair turn is offered", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
   let repairs = 0;

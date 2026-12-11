@@ -1,4 +1,4 @@
-import { NoOutputGeneratedError, Output, generateText, stepCountIs } from "ai";
+import { NoObjectGeneratedError, NoOutputGeneratedError, Output, generateText, stepCountIs } from "ai";
 import type { LanguageModel, ModelMessage } from "ai";
 import { buildTools } from "../../tools";
 import { PROVIDER_OPTIONS, resolveModel } from "./providers";
@@ -33,12 +33,18 @@ import type { TokenUsage } from "../types";
  *
  * The plan records the split and why it is the SDK's own: a `TypeValidationError`
  * under `NoObjectGeneratedError` is "the model answered the wrong shape" and is
- * worth one more call; anything else — a truncated response that did not parse, a
- * network error, an abort — is asking again for the same thing. `run.ts` decides
- * whether to spend the turn; this decides only whether the turn could help.
+ * worth one more call. A `JSONParseError` on a step that finished on `stop` is the
+ * same mistake one level down, a model that answered in prose instead of JSON,
+ * and is worth the same call. Anything else (a response cut off at the token
+ * limit, a network error, an abort) is asking again for the same thing. `run.ts`
+ * decides whether to spend the turn; this decides only whether the turn could
+ * help.
  */
-export const isRepairable = (err: unknown): boolean =>
-  (err as { cause?: { name?: string } }).cause?.name === "AI_TypeValidationError";
+export const isRepairable = (err: unknown): boolean => {
+  const { cause, finishReason } = err as { cause?: { name?: string }; finishReason?: string };
+  if (cause?.name === "AI_TypeValidationError") return true;
+  return NoObjectGeneratedError.isInstance(err) && cause?.name === "AI_JSONParseError" && finishReason === "stop";
+};
 
 /**
  * A tool's output, as the text the parent records beside the call.

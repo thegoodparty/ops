@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MockLanguageModelV3 } from "ai/test";
-import { runChild } from "./run";
+import { NoObjectGeneratedError } from "ai";
+import { JSONParseError } from "@ai-sdk/provider";
+import { isRepairable, runChild } from "./run";
 import type { ChildSpec } from "../protocol";
 
 // The child's loop, in-process, against a mock provider.
@@ -245,4 +247,24 @@ test("every model call asks Anthropic for a prompt cache breakpoint", async () =
     (call.providerOptions as { anthropic?: unknown } | undefined)?.anthropic,
     { cacheControl: { type: "ephemeral" } },
   );
+});
+
+// A reply that is not JSON at all is the same failure as one in the wrong shape
+// when the model finished normally: asking again with the error is what fixes
+// it. Bedrock's empty answers arrive this way, and without a repair turn each one
+// failed the review. A reply cut off at the token limit is not repairable:
+// asking again would hit the same limit.
+test("an unparseable answer that finished normally is repairable, a truncated one is not", () => {
+  const notJson = (finishReason: "stop" | "length") =>
+    new NoObjectGeneratedError({
+      message: "No object generated: could not parse the response.",
+      cause: new JSONParseError({ text: "Here is my review", cause: new SyntaxError("Unexpected token") }),
+      text: "Here is my review",
+      response: { id: "r", timestamp: new Date(0), modelId: "m" },
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } as never,
+      finishReason,
+    });
+  assert.equal(isRepairable(notJson("stop")), true);
+  assert.equal(isRepairable(notJson("length")), false);
+  assert.equal(isRepairable(new Error("Cannot connect to API")), false);
 });

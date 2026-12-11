@@ -160,3 +160,63 @@ test("every call carries Anthropic's cache breakpoint and Bedrock's pinned outpu
     bedrock: { structuredOutputMode: "outputFormat" },
   });
 });
+
+/** A conversation that has already run a subagent: one tool call and its answer. */
+const AFTER_A_SUBAGENT = [
+  { role: "user", content: [{ type: "text", text: "Review this PR." }] },
+  {
+    role: "assistant",
+    content: [{ type: "tool-call", toolCallId: "t1", toolName: "Task", input: { subagent: "deep-reviewer" } }],
+  },
+  {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "t1",
+        toolName: "Task",
+        output: { type: "text", value: "Confirmed: the guard trusts a query-string personId." },
+      },
+    ],
+  },
+  { role: "user", content: [{ type: "text", text: "Now answer." }] },
+];
+
+const bedrockRequest = async (extra: object): Promise<Captured> => {
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  try {
+    return await capture(resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES }), extra);
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
+};
+
+const TASK_TOOL = {
+  type: "function",
+  name: "Task",
+  description: "Run a subagent.",
+  inputSchema: { type: "object", properties: { subagent: { type: "string" } } },
+};
+
+// Bedrock refuses tool content in a request that has no tools, and the SDK
+// handles that by deleting every tool call and tool result from the prompt. The
+// forced last step and the repair turn are both tool-less, so on Bedrock the
+// model answered them without anything its subagents had found, and production
+// repair turns came back as an empty review. The content has to reach the model
+// as text instead.
+test("a Bedrock call with no tools keeps what the subagents found, as text", async () => {
+  for (const extra of [{}, { tools: [TASK_TOOL], toolChoice: { type: "none" } }]) {
+    const req = await bedrockRequest({ prompt: AFTER_A_SUBAGENT, ...extra });
+    assert.match(req.body, /Confirmed: the guard trusts a query-string personId\./);
+    assert.match(req.body, /deep-reviewer/);
+    assert.doesNotMatch(req.body, /"toolUse"|"toolResult"/);
+  }
+});
+
+test("a Bedrock call with tools still sends tool content as tool content", async () => {
+  const req = await bedrockRequest({ prompt: AFTER_A_SUBAGENT, tools: [TASK_TOOL] });
+  assert.match(req.body, /"toolUse"/);
+  assert.match(req.body, /"toolResult"/);
+});
