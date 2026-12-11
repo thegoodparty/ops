@@ -553,6 +553,60 @@ describe("the design is recorded outside the code", () => {
     assert.match(setup, /az ad sp create --id "\$TEST_RECIPIENT_APP_ID"/);
   });
 
+  // Review of a451513: bypassing deploy.sh means bypassing the stack config it
+  // writes, not just the login. `Pulumi.*.yaml` is gitignored, so a local
+  // checkout has none of it, and `createDeployments` defaults to false -- which
+  // plans to delete the live model deployments. The keys, their CI values and
+  // the reviewed-apply shape are pinned here because the failure is silent until
+  // the plan is read.
+  it("writes deploy.sh's stack config before it applies, and never applies unreviewed", () => {
+    const section = RUNBOOKS.slice(
+      RUNBOOKS.indexOf("### 3. Verify the filter with a real trigger"),
+      RUNBOOKS.indexOf("**Status:** written 2026-12-10"),
+    );
+    // Every key deploy.sh sets for the program to read. deploy.sh is the source
+    // of truth; this list is what a reviewer checks it against.
+    for (const key of [
+      "azure-native:subscriptionId",
+      "azure-native:createDeployments true",
+      "azure-native:location",
+      "azure-native:tenantId",
+      "azuread:useOidc",
+      "azuread:useCli",
+      "azuread:clientId",
+      "azuread:tenantId",
+    ]) {
+      assert.ok(section.includes(key), `the setup does not set ${key}`);
+    }
+    // `createDeployments` must be true, not the program's `false` default: false
+    // plans to delete the deployments the stack owns.
+    assert.equal(
+      /createDeployments false/.test(section),
+      false,
+      "createDeployments false plans to delete the live model deployments",
+    );
+    // Login and stack select come before the first *command* that writes config.
+    // Matched at line start so the prose above (which names `pulumi config set`)
+    // is not what is measured.
+    const loginAt = section.indexOf("pulumi stack select organization/azure/main");
+    const firstConfigAt = section.search(/^pulumi config set/m);
+    assert.ok(loginAt > 0, "no stack select");
+    assert.ok(firstConfigAt > 0, "no config set");
+    assert.ok(
+      loginAt < firstConfigAt,
+      "the stack has to be selected before any config is written",
+    );
+    // No unprompted apply anywhere in the section, and no `--diff --yes`
+    // combination that collapses review and apply into one step.
+    assert.equal(
+      /pulumi up[^\n]*--yes[^\n]*--diff|pulumi up --diff --yes/.test(section),
+      false,
+      "a --diff --yes apply cannot be reviewed before it runs",
+    );
+    assert.match(section, /pulumi up --diff\n/);
+    assert.match(section, /pulumi up --yes/);
+  });
+
   // Comment 2 on PR #681: a test principal with no role gets `AuthorizationFailed`
   // at rg-foundry, the alert only matches `Succeeded`, so no mail ever arrives and
   // the procedure then blames the filter. The grant and its removal are both

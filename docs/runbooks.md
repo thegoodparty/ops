@@ -1147,20 +1147,16 @@ az role assignment create \
    than in the committed default — so the change is visible in a diff and undone
    by item 5.
 
-```sh
-pulumi config set azure-native:deployServicePrincipalObjectId "$TEST_SP_OBJECT_ID"
-pulumi up --diff --yes                            # an in-place update of the alert
-```
-
-   Run `pulumi up` **directly, not `./deploy.sh`**: `deploy.sh` sets this same
-   key from `$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID` whenever that variable is
-   non-empty, which puts the real caller back and makes the test look like a
-   filter that never matches. If it is exported in your shell, `unset` it first.
-
-   Because `deploy.sh` is being bypassed, its setup is yours to do. Two things it
-   does are missing from a bare `pulumi up` in that directory — the backend login
-   and the state passphrase — and without them the command fails before it plans
-   anything:
+   **Do the setup before the `pulumi config set`, and in this order.** The
+   original draft of this page had login and stack select *after* the config
+   write, which read top to bottom sets a key with no backend and no stack
+   selected. More importantly, bypassing `deploy.sh` bypasses far more than a
+   login: it also writes every `azure-native:*` and `azuread:*` key the program
+   reads, and `Pulumi.*.yaml` is gitignored, so a local checkout has **none** of
+   them. Get this wrong and the failure is not "the alert did not fire" — it is
+   `config.require("subscriptionId")` throwing, or, once that is pasted in,
+   `createDeployments` defaulting to `false` (`index.ts`) and an apply that plans
+   to **delete the live model deployments**.
 
 ```sh
 export PULUMI_CONFIG_PASSPHRASE="$(aws ssm get-parameter \
@@ -1168,7 +1164,55 @@ export PULUMI_CONFIG_PASSPHRASE="$(aws ssm get-parameter \
   --query Parameter.Value --output text)"
 pulumi login s3://goodparty-iac-state
 pulumi stack select organization/azure/main
+
+# The same keys `deploy-azure/deploy.sh` sets, with CI's values, because the
+# program requires some of them and defaults others in the wrong direction.
+# `DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID` is unset first: step 1 exported the real
+# one, and leaving it set is what would silently undo the next block.
+unset DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID
+export AZURE_SUBSCRIPTION_ID="$(gh variable get AZURE_SUBSCRIPTION_ID)"
+export AZURE_TENANT_ID="$(gh variable get AZURE_TENANT_ID)"
+export AZURE_CLIENT_ID="$(gh variable get AZURE_CLIENT_ID)"
+pulumi config set azure-native:subscriptionId "$AZURE_SUBSCRIPTION_ID"
+# true, matching `AZURE_CREATE_DEPLOYMENTS: "1"` in deploy-azure.yml. The
+# program's default is false, and false deletes the deployments this stack owns.
+pulumi config set azure-native:createDeployments true
+pulumi config set azure-native:location westus3
+pulumi config set azure-native:tenantId "$AZURE_TENANT_ID"
+pulumi config set azuread:useOidc true
+pulumi config set azuread:useCli true
+pulumi config set azuread:clientId "$AZURE_CLIENT_ID"
+pulumi config set azuread:tenantId "$AZURE_TENANT_ID"
+
+# Read it back rather than trusting the block: every key above must be present.
+pulumi config
 ```
+
+   Then point the filter at the writer:
+
+```sh
+pulumi config set azure-native:deployServicePrincipalObjectId "$TEST_SP_OBJECT_ID"
+
+# --diff, and NO --yes. The plan has to show one change -- the alert's caller --
+# and nothing else. An unreviewed --yes here is how the deployments above would
+# be deleted if a key were missed.
+pulumi up --diff
+# read the plan: the activityLogAlert's `caller` moves to the writer's object id,
+# every other resource is `same`. Then, and only then:
+pulumi up --yes
+```
+
+   It changes nothing but the alert, and the plan is the proof of that: every
+   other resource is `same`, so the deployments set above are untouched. Never
+   approve a plan here that proposes to replace or delete them.
+
+   Run `pulumi up` **directly, not `./deploy.sh`**: `deploy.sh` sets this same
+   key from `$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID` whenever that variable is
+   non-empty, which puts the real caller back and makes the test look like a
+   filter that never matches. `unset` it, as the block above does.
+
+   A local `deploy.sh` run would also only preview (`CI` is not `true`), so it is
+   not an apply you could use for this step even with the key handled.
 
    This is an **apply**, so it needs a `gp-admin` session (`/breakglass`,
    [`sheriff.md`](./sheriff.md)): a `gp-readonly` session can preview but cannot
@@ -1242,7 +1286,11 @@ cd deploy-azure
 DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID="$(gh variable get DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID)"
 pulumi config set azure-native:deployServicePrincipalObjectId \
   "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
-pulumi up --diff --yes                            # the alert is filtered on the deploy SP again
+
+# Same reviewed apply as item 3: --diff first, --yes only after the plan shows
+# the alert's caller moving back and nothing else changing.
+pulumi up --diff
+pulumi up --yes
 ```
 
    Then delete the two role assignments, and only then the principals. **A role
