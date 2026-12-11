@@ -303,7 +303,7 @@ export const runAgent = async (
       log(config.name, "step", {
         step: event.stepNumber,
         finishReason: event.finishReason,
-        ...(event.refusal !== undefined ? { refusal: event.refusal } : {}),
+        ...(event.refusal !== undefined ? { refusal: { ...event.refusal, inputTokens: event.inputTokens } } : {}),
         ...(event.text !== "" ? { text: event.text } : {}),
         ...(event.toolCalls.length > 0 ? { tools: event.toolCalls.map(summariseCall) } : {}),
       });

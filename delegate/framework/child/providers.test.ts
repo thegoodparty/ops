@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { bedrockFetchWithStopDetails, BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -335,4 +335,53 @@ test("repairJsonAnswer fixes known slips and leaves everything else as the model
   // A null the schema allows stays.
   const nullable = { type: "object", properties: { note: { type: ["string", "null"] } } };
   assert.equal(repairJsonAnswer('{"note":null}', nullable), '{"note":null}');
+});
+
+const CONVERSE = "https://bedrock-runtime.us-west-2.amazonaws.com/model/arn/converse";
+
+const fakeBedrock = (answer: Record<string, unknown>) => {
+  const sent: Record<string, unknown>[] = [];
+  const inner = (async (_input: unknown, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify(answer), { status: 200 });
+  }) as typeof fetch;
+  return { sent, inner };
+};
+
+const bearer = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { Authorization: "Bearer k" },
+  body: JSON.stringify(body),
+});
+
+test("a refused Converse answer carries Claude's stop details through trace", async () => {
+  const details = { type: "refusal", category: "cyber", explanation: "x" };
+  const { sent, inner } = fakeBedrock({
+    stopReason: "content_filtered",
+    additionalModelResponseFields: { stop_details: details },
+  });
+
+  const response = await bedrockFetchWithStopDetails(inner)(
+    CONVERSE,
+    bearer({ additionalModelResponseFieldPaths: ["/delta/stop_sequence"] }),
+  );
+
+  assert.deepEqual(sent[0]!.additionalModelResponseFieldPaths, ["/delta/stop_sequence", "/stop_details"]);
+  assert.deepEqual(((await response.json()) as { trace: unknown }).trace, { stopDetails: details });
+});
+
+test("an answer that was not refused, and a signed request, go through as they were", async () => {
+  const answered = { stopReason: "end_turn", additionalModelResponseFields: { stop_details: null } };
+  const plain = fakeBedrock(answered);
+  const response = await bedrockFetchWithStopDetails(plain.inner)(CONVERSE, bearer({}));
+  assert.deepEqual(await response.json(), answered);
+
+  const signed = fakeBedrock(answered);
+  const body = JSON.stringify({ messages: [] });
+  await bedrockFetchWithStopDetails(signed.inner)(CONVERSE, {
+    method: "POST",
+    headers: { Authorization: "AWS4-HMAC-SHA256 Credential=x" },
+    body,
+  });
+  assert.deepEqual(signed.sent[0], { messages: [] });
 });
