@@ -62,6 +62,15 @@ import {
   RUNTIME_APP_NAME_CONFIG_KEY,
   RUNTIME_APP_NAME_DEFAULT,
 } from "./runtime";
+import {
+  ACTION_GROUP_LOCATION,
+  createRoleAssignmentActionGroup,
+  createRoleAssignmentAlert,
+  DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID_CONFIG_KEY,
+  requireDeployServicePrincipalObjectId,
+  ROLE_ASSIGNMENT_ALERT_EMAIL_CONFIG_KEY,
+  WORKBENCH_ALERT_EMAIL,
+} from "./alerts";
 import { FOUNDRY_DEPLOYMENTS } from "../utils/foundry-models";
 
 /**
@@ -85,6 +94,20 @@ const resourceGroupName = config.get("resourceGroupName") ?? "rg-foundry";
  */
 const resourceGroupId = pulumi.interpolate`/subscriptions/${subscriptionId}/resourceGroups/${resourceGroupName}`;
 const accountName = config.get("accountName") ?? "goodparty-foundry";
+
+/**
+ * **Resolved before anything is constructed, and that ordering is the point.**
+ * Pulumi applies resources as the program registers them rather than in one
+ * batch after it finishes, so a guard that only ran inside
+ * `createRoleAssignmentAlert` would throw with the Foundry account and its
+ * role assignment already created, leaving a half-applied stack behind. Reading
+ * it here means an unset value fails before the first resource exists — on every
+ * `preview` as well as every `up`, because it is stack config rather than a
+ * resource field.
+ */
+const deployServicePrincipalObjectId = requireDeployServicePrincipalObjectId(
+  config.get(DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID_CONFIG_KEY),
+);
 
 /**
  * The address the Foundry account's network ACL allows.
@@ -140,6 +163,61 @@ const runtime = createRuntimeIdentity({
   // to the account, and `account.id` is already an Output this stack has.
   accountId: foundry.account.id,
   appDisplayName: runtimeAppName,
+});
+
+/**
+ * The compensating control for the deploy SP's unpinned `roleAssignments/write`
+ * (§5.0, §10 item 5a's deferral). `alerts.ts` carries the reasoning; the wiring
+ * here is the receiver's address, which has a default, and the caller's object
+ * id, which is the one value this stack cannot derive.
+ *
+ * **The deploy SP's object id is config, and an unset value stops the apply.**
+ * It is resolved near the top of this file, before the first resource is
+ * registered, because Pulumi applies resources as the program registers them
+ * rather than in one batch: a guard that only ran inside
+ * `createRoleAssignmentAlert` would throw with the Foundry account and its role
+ * assignment already created. The alternative to failing is a rule that matches
+ * every caller — it would apply green, read as the control in review, and never
+ * say which of the two happened. The bootstrap identity is not readable from
+ * this stack (the deploy app registration is a human bootstrap, §7.1), so
+ * config is the only honest source for it, and `deploy.sh` is where the
+ * workflow's repository variable reaches it.
+ *
+ * **The address is config with a default**, like the account name, and the
+ * default is the workbench alias mirrored in `alerts.ts` — `deploy-azure/`
+ * cannot import `deploy-workbench/`'s constant, and the module says why.
+ */
+const alertEmail =
+  config.get(ROLE_ASSIGNMENT_ALERT_EMAIL_CONFIG_KEY) ?? WORKBENCH_ALERT_EMAIL;
+
+const roleAssignmentActionGroup = createRoleAssignmentActionGroup({
+  resourceGroupName,
+  emailAddress: alertEmail,
+  // `global`, not the stack's `location`. The action group is created in a
+  // region Azure accepts for regional processing, and `westus3` is not one of
+  // them — see `ACTION_GROUP_LOCATION` for the list and what a rejection does
+  // mid-apply. The resource group's location is still what the account and the
+  // deployments use, a few lines up.
+  location: ACTION_GROUP_LOCATION,
+  tags: {
+    Project: "foundry-backup",
+    ManagedBy: "pulumi",
+    Purpose: "foundry-role-assignment-alert",
+  },
+});
+
+const roleAssignmentAlert = createRoleAssignmentAlert({
+  resourceGroupName,
+  // The same id the account identity's role assignment is scoped to: the
+  // group, not the subscription, and assembled rather than read.
+  resourceGroupId,
+  actionGroupId: roleAssignmentActionGroup.id,
+  deployServicePrincipalObjectId,
+  tags: {
+    Project: "foundry-backup",
+    ManagedBy: "pulumi",
+    Purpose: "foundry-role-assignment-alert",
+  },
 });
 
 /**
@@ -240,3 +318,17 @@ export const foundryDeployments = foundry.deployments.map(
 
 /** How many were asked for, so a partial apply is visible in the outputs. */
 export const foundryDeploymentCount = FOUNDRY_DEPLOYMENTS.length;
+
+/**
+ * The role-assignment alert and its action group, as Pulumi resource ids.
+ *
+ * Exported so `pulumi stack output` shows both are this stack's — the point of
+ * a declared compensating control rather than a portal rule is that its
+ * existence is visible from a command, not from somebody remembering to look.
+ * The receiver's address is **not** exported as an output: it is in the
+ * resource's state either way, and an output puts it in the preview comment on
+ * every PR.
+ */
+export const roleAssignmentAlertName = roleAssignmentAlert.name;
+
+export const roleAssignmentActionGroupName = roleAssignmentActionGroup.name;

@@ -55,8 +55,13 @@
 > sends the prefixed form, and the deployment itself is unchanged.
 > **Revised the same day, by decision:** the `PrincipalId` re-run of the deploy
 > SP's ABAC condition is deferred rather than done, so §5.0, §7.1 and §10 item 5a
-> now record an accepted residual with an unverified Activity Log alert as its
-> only compensating control, instead of an acceptance item that would close it.
+> now record an accepted residual, with an Activity Log alert as its only
+> compensating control. That alert is **declared**, not a paragraph about one:
+> `deploy-azure/alerts.ts` creates the `ActivityLogAlert` and its action group,
+> the deploy SP's `Monitoring Contributor` at `rg-foundry` is the grant that lets
+> `main` apply it (§7.1's RBAC table), and [`runbooks.md`](./runbooks.md) carries
+> the procedure — OTP verification **before** the first apply, then the
+> real-trigger check that proves the `caller` filter matches an event.
 > Repository facts were
 > read at `main` (`67a85d4`) and upstream facts at the pinned tag,
 > `maximhq/bifrost@transports/v2.4.0`
@@ -909,6 +914,78 @@ happen now. That is the decision of record, and it is written as an accepted
 residual rather than an open item because the difference matters: an open item
 reads as a control that will arrive, and this one will not.
 
+**What compensates for it is a declared resource, not a paragraph.**
+`deploy-azure/alerts.ts` creates an `azure-native:monitor`
+`ActivityLogAlert` at `rg-foundry` whose condition is category
+`Administrative`, operationName `Microsoft.Authorization/roleAssignments/write`,
+status `Succeeded`, and caller = **the deploy service principal's object id** —
+plus the action group whose one email receiver is
+`aws-workbench@goodparty.org`.
+
+**The action group is created in `global`, not in the stack's `westus3` —
+corrected 2026-12-11.** An action group can be processed regionally, but only in
+the regions Microsoft lists for it (East US, West US, East US 2, West US 2,
+South Central US, North Central US, Sweden Central, Germany West Central, India
+Central, India South; ["Global and regional action group
+processing"](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/action-groups),
+read 2026-12-11). `westus3` is not on that list, and an ARM rejection there is
+`LocationNotAvailableForResourceType` **mid-apply** — after the Foundry account
+is registered, and before the alert, which depends on the action group's id. The
+result would be a red `main` on every merge *and* no compensating control, which
+is the one outcome this section exists to prevent. `global` does not depend on
+the list at all: the action group service picks the storage regions, persists in
+at least two, and processes anywhere. Nothing in §4 makes a claim about where
+alert metadata is stored — §4 is about prompt processing.
+
+**It detects; it does not prevent, and it is not equivalent to the pin.** The
+assignment is written before Activity Log has an event to match, so what the
+alert buys is that the write this stack should never make reaches a mailbox
+without anybody watching a dashboard. The pinned condition refuses the write.
+Night and day, and no sentence here or in the runbook may say the alert closes
+the residual: it makes the residual observable, and it makes the one write
+visible in a reviewed diff if somebody deletes the rule. That is why §10 item 5a
+keeps the row as the decision of record rather than deleting it: the re-run is
+still what would *close* the residual, it is deferred rather than done, and
+deleting the row would erase the thing a later reader needs to find.
+
+**And it is the only compensating control, which is the number to hold onto.**
+Nothing else in this deployment watches `roleAssignments/write`: the ABAC
+condition bounds *which* role and *what type of recipient*, the scope bounds
+*where*, and neither of them says anything about a write that stayed inside
+those bounds and should not have happened. Combined with the admin-consented
+Graph permission `Application.ReadWrite.OwnedBy` (§7.1), which can create an
+app registration and its service principal without either appearing in Pulumi
+state, an apply that has gone wrong could mint a principal, grant it Foundry
+Owner, and leave both behind after the originating commit is reverted. Reverting
+a commit reverts a diff; it does not revert a directory object. The alert is
+what turns that into a mail.
+
+**Two things the alert needs from a human before it is worth anything**, both in
+the runbook and neither of them a Pulumi change: the receiver has to be
+**OTP-verified before the first apply** (Microsoft's action group docs: verified
+by one-time passcode within 30 minutes of the group being saved, persisting
+across action groups in the tenant, and "an unverified receiver can't receive
+alert or test notifications"), and the `caller` filter has to be **proven with a
+real write**, not by reading the resource, because a filter on the app
+registration's client id instead of its service principal's object id is created
+successfully, reads as correctly configured, and never matches. Both orderings
+are in [`runbooks.md`](./runbooks.md), "A role assignment was written by the
+deploy service principal".
+
+**A real write means a write that succeeded, so the test principal needs the
+conditioned role for the length of the test — corrected in review, 2026-12-11.**
+The alert matches `status` `Succeeded` and nothing else (§7.1's
+`ROLE_ASSIGNMENT_WRITE_STATUS`), and a principal with no role at `rg-foundry`
+gets `AuthorizationFailed` on `roleAssignments/write`: no `Succeeded` event is
+recorded, no mail arrives, and the silence is indistinguishable from a filter
+that never matched. So the runbook's test grants its throwaway writer
+`Role Based Access Control Administrator` at `rg-foundry` with **the same ABAC
+condition §7.1 gives the deploy SP** — two role definitions, `ServicePrincipal`
+recipients — and removes that grant in its cleanup step along with both
+throwaway principals. The grant is temporary and holds at the resource group,
+which is the same authority §7.1's own bootstrap gives the deploy SP; it is not
+a new standing grant and nothing in this plan's RBAC table changes.
+
 The residual is broader than the role set suggests, and the second half of it is
 what a reader should take away. Held together with the admin-consented
 `Application.ReadWrite.OwnedBy` on the same identity, anything running as the
@@ -934,14 +1011,21 @@ what the condition buys.
 
 **The compensating control is an Activity Log alert on
 `roleAssignments/write` at `rg-foundry`, and it is the only one.** The decision
-relies on that alert existing. **Its existence has not been verified from this
-repository, and no resource here declares it:** at the time of writing nothing in
-`deploy-azure/` creates the alert rule, nothing here asserts it, and no
-`pulumi preview` or portal read of it is recorded. Creating it is a separate
-change from this one. Until somebody confirms it in the portal, or the stack
-gains it and a test pins it, the decision's compensating control is a stated
-intention rather than an observed fact, and this paragraph is the record of that
-gap rather than a claim that it is closed. The mechanism's own limit is worth
+relies on that alert existing. **It is declared in this repository as of
+2026-12-11** — `deploy-azure/alerts.ts` creates the `ActivityLogAlert` and its
+action group, `index.ts` wires them, and `alerts.test.ts` pins the four
+conditions and the caller guard. That is a change from the state this paragraph
+described when the decision was recorded, and it was a separate change on
+purpose: the deferral was decided first and the resource landed after it.
+
+**Declared is not verified, and the gap that remains is smaller and specific.**
+No `pulumi preview` or apply of the stack has been run, so whether
+`main` accepts the template is unobserved; the receiver's one-time passcode has
+not been completed, so mail is not yet proven to arrive; and the `caller` filter
+has not been matched against a real event — which is the only thing that proves
+it is not filtered on the client id by mistake. The first two are prerequisites
+the runbook puts before the first apply and after it, and the third is its
+real-trigger check. The mechanism's own limit is worth
 saying in the same breath: it notices a write *after* it happens and prevents
 nothing, so it converts a silent escalation into a noisy one — which is the
 honest description of the trade.
@@ -958,6 +1042,8 @@ bootstrap — and it is the reason the second role adds no new kind of exposure:
 a `Foundry User` recipient gets the account's whole data plane, which
 `Foundry Owner` already carries.
 
+**As of 2026-12-10 that re-run is deferred (§10 item 5a), so the two-role
+residual is the live state and the alert above is what watches it.**
 **And the runtime grant is `Foundry User`, which is the consequence of this
 section's `kind` decision rather than a separate one — decided 2026-12-10.**
 The account is a Foundry resource so that §5.2's Grok and DeepSeek rows are
@@ -1476,7 +1562,8 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments. Cannot create a role assignment, cannot touch another resource group |
-| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Foundry User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Foundry User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant. **Decided 2026-12-10: the `PrincipalId` re-run that would have pinned them is deferred, not pending, and §5.0 records the accepted residual** — the deploy SP can write a role assignment to a principal it invented, and the `Application.ReadWrite.OwnedBy` row below is what lets it invent one. The compensating control the decision relies on is an Activity Log alert on `roleAssignments/write` at `rg-foundry`, which **nothing in this repository declares or verifies** (§5.0 says so plainly). This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below) |
+| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Foundry User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Foundry User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant. **Decided 2026-12-10: the `PrincipalId` re-run that would have pinned them is deferred, not pending, and §5.0 records the accepted residual** — the deploy SP can write a role assignment to a principal it invented, and the `Application.ReadWrite.OwnedBy` row below is what lets it invent one. The compensating control the decision relies on is an Activity Log alert on `roleAssignments/write` at `rg-foundry`, **declared in `deploy-azure/alerts.ts` as of 2026-12-11** and not yet verified against a real event (§5.0 says which parts are observed and which are not). This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below) |
+| Deploy SP | `Monitoring Contributor` | the Foundry resource group | **Added 2026-12-10, and it exists for one resource pair and nothing else**: the Activity Log alert and the action group in `deploy-azure/alerts.ts`, the compensating control for the deferred `PrincipalId` re-run (§5.0, §10 item 5a). It is **broader than the one action this needs, and that is a stated choice rather than an oversight**: Azure's built-in-role page (read 2026-12-10) lists `*/read` over all control-plane information plus `*` actions over every Azure Monitor family — action groups, activity log alerts, metric and scheduled-query rules, data collection rules, diagnostic settings, workbooks — and there is no narrower built-in that writes an alert and an action group. Two things bound it where it matters: it carries **no `Microsoft.Authorization/*/write`**, so it cannot touch the deploy SP's own grant or either Foundry role assignment, and its actions are an enumerated list rather than `*`, so the Foundry resource family is untouched. **The residual it brings is that it could edit or disable the alert this PR declares** — which is why the alert is a reviewed resource rather than a portal rule, and why `deploy-azure/` (unlike `/deploy/`, `/deploy-org/`, `/deploy-workbench/` and `/deploy-infrastructure/`) is **not** on `.github/CODEOWNERS`'s de-own list: every change to it needs a human on `@thegoodparty/gp-contrib`, and the reviewer bot's approval cannot merge one. Granted in the portal by the engineer, standing, the way §7.1's other Azure grants are; unlike the `Role Based Access Control Administrator` row it needs **no re-run** |
 | Deploy SP | Microsoft Graph application permission `Application.ReadWrite.OwnedBy`, **admin-consented** | tenant (Graph) | The only directory authority the pipeline holds, and the one thing an Azure RBAC role cannot give it: an app registration is a **Graph** object, so creating one needs a Graph permission, not a role assignment. `OwnedBy` is the least-privileged choice — it can create applications and fully manage the ones it owns, and cannot touch any app it does not — where `Application.ReadWrite.All` can manage every app in the tenant. `Application.ReadWrite.OwnedBy` is the *least privileged* permission for both `POST /applications` and `POST /servicePrincipals` on Microsoft's own API pages. **Admin consent is required** (the permission reference lists `AdminConsentRequired: Yes`), so this too is a one-time human act, and it blocks step 4c's merge |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
 | Preview SP | `Reader` | the Foundry resource group | `pulumi preview` needs to read what exists and nothing more. Never `Contributor` |
@@ -3490,9 +3577,40 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
 | 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
 | 5 | **The runtime app registration** with a client secret, and `Foundry User` on the account. **Split on 2026-12-10:** the registration, its service principal and the grant are **satisfied by step 4c** (they are stack resources now); what remains in this row is the **client secret**, which the engineer mints on that app and writes by hand (§7.2, §7.3) | **Satisfied for the identity by step 4c**; the secret is **blocking** | Step 4c for the identity, step 6 for the secret. Step 4 still cannot assert the positive path, which needs a credential rather than an identity |
-| 5a | **The deploy SP's two grants**: the `Role Based Access Control Administrator` condition widened to admit `Foundry User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration. **Satisfied 2026-12-10; the item is kept as the decision of record rather than deleted.** The widening was taken — both role definitions, `ServicePrincipal` recipients — and the permission was consented. What was **not** taken is the `PrincipalId` re-run that would have pinned the recipients, and that is now a **deliberate deferral, decided 2026-12-10, not an outstanding item**: the deploy SP can grant `Foundry Owner` or `Foundry User` at `rg-foundry` to any service principal in the tenant, which with the Graph permission means it can create such a principal, grant it, and leave both behind a reverted commit. **The compensating control is an Activity Log alert on `roleAssignments/write` at `rg-foundry`, which nothing in this repository declares and nobody has verified from it** — the decision relies on that alert and §5.0 records the reliance and the gap | **Satisfied, nothing blocking** | Nothing. Neither the apply nor any later step waits on it; §5.0 carries the accepted residual |
+| 5a | **The deploy SP's two grants**: the `Role Based Access Control Administrator` condition widened to admit `Foundry User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration. **Satisfied 2026-12-10; the item is kept as the decision of record rather than deleted.** The widening was taken — both role definitions, `ServicePrincipal` recipients — and the permission was consented. What was **not** taken is the `PrincipalId` re-run that would have pinned the recipients, and that is now a **deliberate deferral, decided 2026-12-10, not an outstanding item**: the deploy SP can grant `Foundry Owner` or `Foundry User` at `rg-foundry` to any service principal in the tenant, which with the Graph permission means it can create such a principal, grant it, and leave both behind a reverted commit. **The compensating control is an Activity Log alert on `roleAssignments/write` at `rg-foundry`, declared in `deploy-azure/alerts.ts` as of 2026-12-11** — the decision relies on that alert, and §5.0 records which parts of it are observed and which are not | **Satisfied, nothing blocking** | Nothing. Neither the apply nor any later step waits on it; §5.0 carries the accepted residual |
 | 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
 | 7 | **Quota** for those deployments on Global Standard. **Satisfied 2026-12-09 for `gpt-6.2-sol`:** Tier 1, 250,000 TPM, allocated 2026-12-07 (§3.2b). Per-model allocation for the other §5.2 classes is **unconfirmed** — §5.4's catalogue sweep has not been run | **Satisfied for step 4's deployment**; unconfirmed for the rest | Nothing for step 4's deployment or step 6's smoke call; phase 3's promotions still need their own per-model check |
+
+**Item 5a carries a deferral, and it is a decision of record rather than an
+outstanding task — recorded 2026-12-10.** The item above is the two grants the
+stack needs to apply. The **third** thing attached to 5a is the `PrincipalId`
+clause on the `Role Based Access Control Administrator` condition, the re-run
+§5.0 and step 4b describe: it pins the two recipient ids instead of admitting
+any service principal, and it is what would *prevent* the deploy SP granting
+Foundry Owner or `Foundry User` to a principal nobody meant to have it.
+
+- **What was deferred:** the `PrincipalId` re-run — the bootstrap command being
+  re-issued with `PrincipalId` clauses naming
+  `foundryIdentityPrincipalId` and `foundryRuntimeServicePrincipalObjectId`
+  together (§5.0), so the condition stops admitting any service principal in the
+  tenant.
+- **When:** decided on 2026-12-10, deliberately, with the residual understood.
+  It is not waiting on a dependency and it is not blocked by anything.
+- **Why:** the engineer's call. The plan records the choice and does not
+  argue it; the `PrincipalId` clause has a present cost (a bootstrap re-run that
+  has to be done once, with both ids, against a live grant) and the alert below
+  covers the window in which it is absent.
+- **What compensates for it:** `deploy-azure/alerts.ts`, the **only**
+  compensating control — an Activity Log alert at `rg-foundry` on
+  `Microsoft.Authorization/roleAssignments/write` with status `Succeeded` by the
+  deploy SP's object id, mailing `aws-workbench@goodparty.org` through its own
+  action group. **It detects, it does not prevent**, and it is therefore not
+  equivalent to the pin: the pin refuses the write, the alert reports it after
+  the fact. §5.0 states the residual in full and §7.1's table carries the
+  `Monitoring Contributor` grant the alert needs.
+- **What it does not do:** it blocks nothing. Re-running the bootstrap later
+  with the `PrincipalId` clause is still the fix; this row is where the choice
+  is found, not a reason to leave it unmade.
 
 ### Tier 2 — needed before it is usable
 
