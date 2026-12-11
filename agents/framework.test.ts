@@ -178,6 +178,33 @@ describe('the world a run builds', () => {
   })
 })
 
+describe('a suite check', () => {
+  it('states deterministic facts with assert and fuzzy ones with judgeThat', async () => {
+    // Two things a check needs: a fact it can state without a model, and a
+    // statement only a model can judge. The judge already holds the expected and
+    // actual answers, so a check passes only the statement.
+    const judged: string[] = []
+    const check = async (ctx: {
+      output: { verdict: string; reasoning: string }
+      expected: { verdict: string; reasoning: string }
+      judgeThat: (statement: string) => Promise<void>
+    }) => {
+      assert.equal(ctx.output.verdict, ctx.expected.verdict)
+      await ctx.judgeThat('the reasoning names the stale term')
+    }
+
+    await check({
+      output: { verdict: 'unresolved', reasoning: 'the profile still shows 2027' },
+      expected: { verdict: 'unresolved', reasoning: 'term still 2027' },
+      judgeThat: async (statement) => {
+        judged.push(statement)
+      },
+    })
+
+    assert.deepEqual(judged, ['the reasoning names the stale term'])
+  })
+})
+
 describe('onComplete', () => {
   it('is skipped when the agent has none', async () => {
     // Optional because a shadow run reports to a human and a caller polling a run
