@@ -100,6 +100,13 @@ export type ChildStepEvent = {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   finishReason: string;
+  /**
+   * What a refused step looked like to the provider: its own stop reason and
+   * response metadata, as it sent them. Set only when `finishReason` is
+   * `content-filter`, which Bedrock and Anthropic both reach from more than one
+   * stop reason, so the log can say which filter stopped the step.
+   */
+  refusal?: { rawFinishReason?: string; providerMetadata?: string };
   text: string;
   toolCalls: ChildToolCall[];
 };
