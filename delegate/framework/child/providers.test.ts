@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { BEDROCK_MAX_OUTPUT_TOKENS, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, extractJsonObject, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -80,10 +80,15 @@ test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the
   }
   assert.ok(req.url.startsWith("https://bedrock-runtime.us-west-2.amazonaws.com/model/"), req.url);
   assert.ok(req.url.includes(encodeURIComponent(ARN)), req.url);
-  // `modelFamily: "anthropic"` is what makes the SDK treat an ARN-named model as
-  // Claude. Native structured output (`output_config.format`) is only sent for an
-  // Anthropic model, so its presence shows both that and the pinned mode.
-  assert.match(req.body, /"output_config":\{"format":\{"type":"json_schema"/);
+  // Bedrock gets no native structured output: the schema rides in the system
+  // prompt instead (`promptOnlyJson`), because Bedrock's constrained decoding
+  // came back empty or as a placeholder on 9 of 147 eval runs (#673) and 0 of
+  // 153 with the schema in the prompt (#686).
+  assert.doesNotMatch(req.body, /output_config/);
+  const body = JSON.parse(req.body) as { system: { text: string }[] };
+  const system = body.system.map((block) => block.text).join("");
+  assert.ok(system.includes(BEDROCK_JSON_INSTRUCTION), system);
+  assert.ok(system.includes('"properties":{"a":{"type":"string"}}'), system);
 });
 
 test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
@@ -287,4 +292,11 @@ test("a Bedrock call with tools still sends tool content as tool content", async
   const req = await bedrockRequest({ prompt: AFTER_A_SUBAGENT, tools: [TASK_TOOL] });
   assert.match(req.body, /"toolUse"/);
   assert.match(req.body, /"toolResult"/);
+});
+
+test("extractJsonObject keeps a bare object, unwraps a fence and drops prose around it", () => {
+  assert.equal(extractJsonObject('{"a":1}'), '{"a":1}');
+  assert.equal(extractJsonObject('```json\n{"a":{"b":2}}\n```'), '{"a":{"b":2}}');
+  assert.equal(extractJsonObject('Here is the review:\n{"a":1}\nLet me know if you need more.'), '{"a":1}');
+  assert.equal(extractJsonObject("no object here"), "no object here");
 });

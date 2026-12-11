@@ -26,7 +26,9 @@ const FIREWORKS_US_BASE_URL = "https://us.api.fireworks.ai/inference/v1";
  * for these models, and it lets a review keep its tools on every step and still
  * end in an object. `jsonTool` would instead add a forced `json` tool next to the
  * review tools, which lets the model end the loop at step one. Options are keyed
- * by provider name, so the other providers ignore this block.
+ * by provider name, so the other providers ignore this block. The `bedrock:`
+ * model never sends the format at all now (`promptOnlyJson` removes it), so the
+ * pin only matters if that middleware is taken off.
  *
  * Anthropic caches nothing unless a breakpoint is asked for, and the AI SDK
  * sets none by default. Without one, every step of every run pays the full
@@ -204,6 +206,74 @@ const keepToolContentWithoutTools: LanguageModelMiddleware = {
       : params,
 };
 
+/**
+ * The instruction that replaces Bedrock's native structured output.
+ *
+ * With native `output_config.format`, 29 of 341 orchestrator answers on Bedrock
+ * (Dec 8 to 10) had empty or placeholder prose (`"body":""`, `"path":"x"`),
+ * against none of 383 on Anthropic, and every one came back with its keys in
+ * alphabetical order, a sign of the constraint rather than the model. With the
+ * schema in the prompt instead, the #686 eval had none in 153 runs, against 9 of
+ * 147 with the native path. The SDK's own instruction path (#652, reverted by
+ * #664) failed differently: one answer did not parse past its start, so a failed
+ * parse here logs the whole answer (`rawText`) and gets a repair turn.
+ */
+export const BEDROCK_JSON_INSTRUCTION =
+  "When you give your final answer, reply with only one JSON object that matches this JSON schema, with no markdown fences and no other text:";
+
+/**
+ * The JSON object in a final answer: from the first `{` to the last `}`, so
+ * fences or a sentence on either side do not fail the parse. A text with no
+ * object is returned as it was, and fails the parse with the model's words in
+ * the log.
+ */
+export const extractJsonObject = (text: string): string => {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  return start !== -1 && end > start ? text.slice(start, end + 1) : text;
+};
+
+/**
+ * Structured output on Bedrock as an instruction. The schema goes at the end of
+ * the system prompt, the request carries no response format, and a final text
+ * answer is cut down to its object before the SDK parses and validates it
+ * against the same schema. A step that calls tools is passed through untouched.
+ */
+const promptOnlyJson: LanguageModelMiddleware = {
+  specificationVersion: "v3",
+  transformParams: async ({ params }) => {
+    const format = params.responseFormat;
+    if (format?.type !== "json" || format.schema === undefined) return params;
+    const instruction = `${BEDROCK_JSON_INSTRUCTION}\n${JSON.stringify(format.schema)}`;
+    const index = params.prompt.findIndex((message) => message.role === "system");
+    const prompt =
+      index === -1
+        ? [{ role: "system" as const, content: instruction }, ...params.prompt]
+        : params.prompt.map((message, i) =>
+            i === index && message.role === "system"
+              ? { ...message, content: `${message.content}\n\n${instruction}` }
+              : message,
+          );
+    return {
+      ...params,
+      prompt,
+      responseFormat: undefined,
+      providerOptions: { ...params.providerOptions, delegate: { promptOnlyJson: true } },
+    };
+  },
+  wrapGenerate: async ({ doGenerate, params }) => {
+    const result = await doGenerate();
+    if (params.providerOptions?.delegate?.promptOnlyJson !== true) return result;
+    if (result.content.some((part) => part.type === "tool-call")) return result;
+    return {
+      ...result,
+      content: result.content.map((part) =>
+        part.type === "text" ? { ...part, text: extractJsonObject(part.text) } : part,
+      ),
+    };
+  },
+};
+
 const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => LanguageModel> = {
   anthropic: (id) => createAnthropic()(id),
   // The ARN does not name the model, so the SDK cannot tell it is Claude from the
@@ -218,7 +288,7 @@ const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => Language
         profileArnFor(id, env),
         { modelFamily: "anthropic" },
       ),
-      middleware: keepToolContentWithoutTools,
+      middleware: [promptOnlyJson, keepToolContentWithoutTools],
     }),
   fireworks: (id) =>
     createFireworks({ baseURL: FIREWORKS_US_BASE_URL })(`accounts/fireworks/routers/${id}`),

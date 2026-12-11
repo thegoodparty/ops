@@ -363,6 +363,7 @@ export const runAgent = async (
       costUsd: costUsd ?? null,
       usage,
       repairable: child.repairable,
+      ...(child.rawText !== undefined ? { rawText: child.rawText } : {}),
       ...(spend.unpriced.length > 0 ? { unpriced: spend.unpriced } : {}),
     });
     return {

@@ -9,6 +9,7 @@ import {
   withBedrockCachePoint,
 } from "./providers";
 import { schemaValidator } from "./schema-validator";
+import { RAW_TEXT_LIMIT } from "../protocol";
 import type {
   ChildFailure,
   ChildRequest,
@@ -226,6 +227,7 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       errorName: (err as { name?: string }).name ?? "Error",
       repairable: isRepairable(err),
       ...(refused ? { refused: true } : {}),
+      ...(NoObjectGeneratedError.isInstance(err) && err.text !== undefined ? { rawText: err.text.slice(0, RAW_TEXT_LIMIT) } : {}),
       ...(steps > 0 ? { usage } : {}),
       steps,
       toolCalls: log,

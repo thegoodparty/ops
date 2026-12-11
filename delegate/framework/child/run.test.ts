@@ -7,7 +7,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import { NoObjectGeneratedError } from "ai";
 import { JSONParseError } from "@ai-sdk/provider";
 import { isRepairable, runChild } from "./run";
-import type { ChildSpec } from "../protocol";
+import { RAW_TEXT_LIMIT, type ChildSpec } from "../protocol";
 
 // The child's loop, in-process, against a mock provider.
 //
@@ -227,6 +227,20 @@ test("no output on a step that stopped normally keeps the generic failure", asyn
 
   assert.equal(result.ok, false);
   assert.equal((result as { refused?: boolean }).refused, undefined);
+});
+
+test("an answer that does not parse carries its full text for the log", async () => {
+  // #664's parse failure could not be read: the error message stops after a few
+  // hundred characters. The whole answer, capped, rides on the failure instead.
+  const root = checkout();
+  const answer = `{"answer": "${"x".repeat(30_000)}`;
+  const { provider } = scripted([textStep(answer)]);
+
+  const result = await runChild(spec(root, { output: { schema: answerSchema } }), { provider });
+
+  assert.equal(result.ok, false);
+  const rawText = (result as { rawText?: string }).rawText;
+  assert.equal(rawText, answer.slice(0, RAW_TEXT_LIMIT));
 });
 
 test("every model call asks Anthropic for a prompt cache breakpoint", async () => {

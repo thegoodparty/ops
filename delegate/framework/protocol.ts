@@ -141,11 +141,21 @@ export type ChildFailure = {
    * empty answer, so it can be read as a refusal without checking the text.
    */
   refused?: boolean;
+  /**
+   * The model's final text when the SDK could not turn it into an object, cut to
+   * `RAW_TEXT_LIMIT`. Logged so an unparseable answer can be read whole: the
+   * error message alone cuts it at a few hundred characters, which is how #664's
+   * parse failure could not be diagnosed.
+   */
+  rawText?: string;
   usage?: TokenUsage;
   steps: number;
   toolCalls: ChildToolCall[];
   messages: ModelMessage[];
 };
+
+/** How much of an unparseable answer `ChildFailure.rawText` keeps. */
+export const RAW_TEXT_LIMIT = 20_000;
 
 export type ChildResult = ChildSuccess | ChildFailure;
 
