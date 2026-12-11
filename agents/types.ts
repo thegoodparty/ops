@@ -23,6 +23,10 @@ export type World = {
   instant: string
   // HTML captures, keyed by page slug. Empty live; populated by a case.
   pages: Record<string, string>
+  // Repositories checked out at a commit, keyed by `<owner>/<name>`. A tool reads
+  // what is on disk, so this is set by the agent's `prepare`, once, rather than
+  // resolved per read.
+  checkouts?: Record<string, { repo: string; dir: string; sha: string }>
 }
 
 // `Prompt`, not `Input`: a tool reads what the model reads. A checkout is bound to
