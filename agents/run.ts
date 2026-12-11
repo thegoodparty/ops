@@ -78,6 +78,10 @@ export const runAgent = async <Input, Prompt, Output>(
       steps: 0,
     }
   }
+  // Both phases get the parsed request, not the raw one. `prepare` runs after
+  // validation and `onComplete` after the answer, and they must see the same
+  // value: a phase reading the unparsed request would act on a shape the schema
+  // rejected, or on defaults it never applied.
   const ctx = contextFor(runId, parsedInput.data, requestedWorld, log)
 
   // Prepare is where a partial context would become a confident wrong answer, so

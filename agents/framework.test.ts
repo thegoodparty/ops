@@ -128,6 +128,77 @@ describe('the tools a run uses', () => {
 })
 
 describe('onComplete', () => {
+  it('is skipped when the agent has none', async () => {
+    // Optional because a shadow run reports to a human and a caller polling a run
+    // route reads the result, so the run must complete without one rather than
+    // failing on an undefined call.
+    const agent = defineAgent({
+      id: 'no-on-complete',
+      description: 'a test agent',
+      instructions: 'do the thing',
+      model: 'bedrock:anthropic.claude-opus-5-5',
+      input: z.object({ ticketId: z.string() }),
+      prepare: (input: { ticketId: string }) => ({ input: input }),
+      output: z.object({ resolved: z.boolean() }),
+      tools: () => ({}) as never,
+    })
+
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => ({
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+            content: [{ type: 'text', text: '{"resolved":true}' }],
+            warnings: [],
+          }),
+          doStream: async () => {
+            throw new Error('not streamed')
+          },
+        }) as never,
+    })
+
+    assert.equal(result.status, 'complete')
+  })
+
+  it('gives each phase the parsed request, so a schema default applies to both', async () => {
+    // `prepare` runs after validation and `onComplete` after the answer, and they
+    // must see the same value: a phase reading an unvalidated request can act on
+    // defaults the schema never applied.
+    const seen: { phase: string; request: unknown; instant: string }[] = []
+    const agent = fakeAgent('same-request', {
+      onComplete: (_result: unknown, ctx: { input: unknown; instant: string }) => {
+        seen.push({ phase: 'onComplete', request: ctx.input, instant: ctx.instant })
+      },
+    })
+
+    const instant = '2026-12-01T00:00:00.000Z'
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant, pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => ({
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+            content: [{ type: 'text', text: '{"resolved":true}' }],
+            warnings: [],
+          }),
+          doStream: async () => {
+            throw new Error('not streamed')
+          },
+        }) as never,
+    })
+
+    assert.deepEqual(seen, [{ phase: 'onComplete', request: { ticketId: 'x' }, instant }])
+  })
+
   it('does not run when the model cannot answer', async () => {
     let completed = false
     const agent = fakeAgent('no-complete', {
