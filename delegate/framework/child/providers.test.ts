@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { PROVIDER_OPTIONS, resolveModel } from "./providers";
+import { BEDROCK_MAX_OUTPUT_TOKENS, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -159,6 +159,74 @@ test("every call carries Anthropic's cache breakpoint and Bedrock's pinned outpu
     anthropic: { cacheControl: { type: "ephemeral" } },
     bedrock: { structuredOutputMode: "outputFormat" },
   });
+});
+
+test("a Bedrock request built from withBedrockCachePoint ends its last message in a cachePoint block", async () => {
+  // The wire check behind the per-step marking: the provider turns a message's
+  // `providerOptions.bedrock.cachePoint` into a `cachePoint` content block, and
+  // nothing else in the request asks for caching (it does not read
+  // `PROVIDER_OPTIONS.anthropic`). Without the marking the body has none.
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  const prompt = [
+    { role: "system", content: "sys" },
+    { role: "user", content: [{ type: "text", text: "first" }] },
+    { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    { role: "user", content: [{ type: "text", text: "second" }] },
+  ];
+  try {
+    const model = () => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+    const bare = await capture(model(), { prompt, providerOptions: PROVIDER_OPTIONS });
+    assert.doesNotMatch(bare.body, /cachePoint/);
+
+    const marked = await capture(model(), {
+      prompt: withBedrockCachePoint(prompt as never),
+      providerOptions: PROVIDER_OPTIONS,
+    });
+    const body = JSON.parse(marked.body) as { messages: Array<{ role: string; content: unknown[] }> };
+    const points = JSON.stringify(body).match(/"cachePoint"/g) ?? [];
+    assert.equal(points.length, 1, marked.body);
+    const last = body.messages.at(-1);
+    assert.equal(last?.role, "user");
+    assert.deepEqual(last?.content.at(-1), { cachePoint: { type: "default" } });
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
+});
+
+test("withBedrockCachePoint marks only the last message, keeps its other options, and mutates nothing", () => {
+  const input = [
+    { role: "user", content: "a" },
+    { role: "user", content: "b", providerOptions: { anthropic: { x: 1 }, bedrock: { y: 2 } } },
+  ] as never[];
+  const before = JSON.stringify(input);
+  const out = withBedrockCachePoint(input) as Array<{ providerOptions?: Record<string, unknown> }>;
+  assert.equal(JSON.stringify(input), before);
+  assert.equal(out[0], input[0]);
+  assert.deepEqual(out[1].providerOptions, { anthropic: { x: 1 }, bedrock: { y: 2, cachePoint: { type: "default" } } });
+  assert.deepEqual(withBedrockCachePoint([]), []);
+  assert.equal(isBedrockKey("bedrock:claude-opus-5-5"), true);
+  assert.equal(isBedrockKey("claude-opus-5-5"), false);
+});
+
+test("a Bedrock request with BEDROCK_MAX_OUTPUT_TOKENS carries it as inferenceConfig.maxTokens", async () => {
+  // Without it the body has no `maxTokens` and Bedrock applies its own small
+  // default. Pinned on the wire, where a dropped option would show.
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  try {
+    const model = () => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+    const bare = JSON.parse((await capture(model())).body) as { inferenceConfig?: { maxTokens?: number } };
+    assert.equal(bare.inferenceConfig?.maxTokens, undefined);
+    const capped = JSON.parse((await capture(model(), { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS })).body) as {
+      inferenceConfig?: { maxTokens?: number };
+    };
+    assert.equal(capped.inferenceConfig?.maxTokens, 32_000);
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
 });
 
 /** A conversation that has already run a subagent: one tool call and its answer. */
