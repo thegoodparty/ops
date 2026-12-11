@@ -63,6 +63,7 @@ import {
   RUNTIME_APP_NAME_DEFAULT,
 } from "./runtime";
 import {
+  ACTION_GROUP_LOCATION,
   createRoleAssignmentActionGroup,
   createRoleAssignmentAlert,
   DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID_CONFIG_KEY,
@@ -192,7 +193,12 @@ const alertEmail =
 const roleAssignmentActionGroup = createRoleAssignmentActionGroup({
   resourceGroupName,
   emailAddress: alertEmail,
-  location,
+  // `global`, not the stack's `location`. The action group is created in a
+  // region Azure accepts for regional processing, and `westus3` is not one of
+  // them — see `ACTION_GROUP_LOCATION` for the list and what a rejection does
+  // mid-apply. The resource group's location is still what the account and the
+  // deployments use, a few lines up.
+  location: ACTION_GROUP_LOCATION,
   tags: {
     Project: "foundry-backup",
     ManagedBy: "pulumi",

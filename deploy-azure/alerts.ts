@@ -208,13 +208,39 @@ export const ACTIVITY_LOG_ALERT_LOCATION = "Global";
 /**
  * The action group's `location`.
  *
- * Unlike the alert, an action group is a real regional resource and takes the
- * resource group's region — `global` is accepted for it as well (Microsoft's
- * template samples use `location: 'global'` for both), but the narrowest true
- * statement is that an action group is a regional resource and the rest of the
- * stack is in `westus3`. It is passed in from `index.ts` for that reason rather
- * than hardcoded here.
+ * **`global`, not the stack's region, and that is a correction — 2026-12-11.**
+ * An earlier draft passed the stack's `westus3` here on the reasoning that an
+ * action group is a "regional resource". That reasoning is half right and the
+ * conclusion was wrong: Azure accepts only a **fixed list** of regions for a
+ * regionally-processed action group, and `westus3` is not on it. Microsoft's
+ * "Global and regional action group processing" table lists East US, West US,
+ * East US 2, West US 2, South Central US, North Central US, Sweden Central,
+ * Germany West Central, India Central and India South, and says the list is
+ * being extended — so a region that is not on it today could be tomorrow, but
+ * `westus3` is not on it now, and this stack applies on every push to `main`.
+ *
+ * The failure that avoids is worse than a red apply. ARM rejects the resource
+ * with `LocationNotAvailableForResourceType` *mid-apply*, after the resources
+ * earlier in `index.ts` are registered, and the alert is never created because
+ * it depends on this action group's id — so the only compensating control for
+ * the deferred `PrincipalId` pin (plan §5.0) would be missing, and `main` would
+ * be red on every merge until somebody noticed the region was the cause.
+ *
+ * `global` is the option that does not depend on the list: the action group
+ * service decides where to store it, persists it in at least two regions for
+ * resiliency, and processes it in any geographic region. Nothing here has a
+ * data-residency obligation that wants regional processing — §4 is about
+ * prompt processing, not where an alert notification is stored — and Microsoft's
+ * own ARM samples use `location: 'global'` for this resource type.
+ *
+ * **This is not the same argument as the alert's.** An Activity Log alert rule
+ * is `Global` (see `ACTIVITY_LOG_ALERT_LOCATION`) because the rule is a
+ * subscription-wide evaluation over the control-plane log and a regional
+ * location is rejected. An action group is genuinely regional-capable; it is
+ * `global` here because the region this stack deploys to is not one of the
+ * regions Azure offers for that.
  */
+export const ACTION_GROUP_LOCATION = "global";
 
 /**
  * The action group: one email receiver, and nothing that can fail quietly.
@@ -234,7 +260,7 @@ export type ActionGroupArgs = {
   resourceGroupName: pulumi.Input<string>;
   /** The receiver's address. See `WORKBENCH_ALERT_EMAIL` for why it is config. */
   emailAddress: string;
-  /** The region the action group lives in, which is the stack's `location`. */
+  /** The region the action group lives in. See `ACTION_GROUP_LOCATION`. */
   location: string;
   tags?: Record<string, string>;
 };

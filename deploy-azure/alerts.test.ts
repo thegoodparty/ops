@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  ACTION_GROUP_LOCATION,
   ACTIVITY_LOG_ALERT_LOCATION,
   createRoleAssignmentAlert,
   DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID_CONFIG_KEY,
@@ -291,10 +292,30 @@ describe("the alert is scoped to the resource group and reaches the action group
     assert.match(ALERTS_CODE, /location: ACTIVITY_LOG_ALERT_LOCATION/);
   });
 
-  // The action group *is* a regional resource and takes the stack's location.
-  it("puts the action group in the stack's region", () => {
+  // **`global`, not the stack's region — corrected 2026-12-11.** An action group
+  // is regional-capable, but only in the regions Microsoft lists for regional
+  // processing (East US, West US, East US 2, West US 2, South Central US, North
+  // Central US, Sweden Central, Germany West Central, India Central, India
+  // South). `westus3` is not one of them, and a rejected action group takes the
+  // alert with it — mid-apply, after the account is registered — which would
+  // leave the only compensating control for the deferred `PrincipalId` pin
+  // missing on every `main` apply.
+  it("creates the action group in a region Azure accepts for it", () => {
+    // The constant, and its value. `Global` would be accepted too, but the
+    // lowercase form is what the ARM samples and the CLI use.
+    assert.equal(ACTION_GROUP_LOCATION, "global");
+    assert.match(ALERTS_CODE, /export const ACTION_GROUP_LOCATION = "global"/);
+    // The resource uses it...
     assert.match(ALERTS_CODE, /location,\n\s+groupShortName:/);
-    assert.match(INDEX_CODE, /location,\n\s+tags: \{\n\s+Project: "foundry-backup"/);
+    // ...and `index.ts` passes the constant, never the stack's region. This is
+    // the assertion that would have caught the bug: `location,` on its own
+    // matched either, and `westus3` is what the stack-level `location` holds.
+    assert.match(INDEX_CODE, /location: ACTION_GROUP_LOCATION,/);
+    assert.equal(
+      /\n\s+location,\n\s+tags: \{\n\s+Project: "foundry-backup"/.test(INDEX_CODE),
+      false,
+      "the action group takes ACTION_GROUP_LOCATION, not the stack's westus3",
+    );
   });
 
   // One alert and one action group: a second of either is a second mail nobody

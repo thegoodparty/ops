@@ -920,6 +920,21 @@ status `Succeeded`, and caller = **the deploy service principal's object id** �
 plus the action group whose one email receiver is
 `aws-workbench@goodparty.org`.
 
+**The action group is created in `global`, not in the stack's `westus3` —
+corrected 2026-12-11.** An action group can be processed regionally, but only in
+the regions Microsoft lists for it (East US, West US, East US 2, West US 2,
+South Central US, North Central US, Sweden Central, Germany West Central, India
+Central, India South; ["Global and regional action group
+processing"](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/action-groups),
+read 2026-12-11). `westus3` is not on that list, and an ARM rejection there is
+`LocationNotAvailableForResourceType` **mid-apply** — after the Foundry account
+is registered, and before the alert, which depends on the action group's id. The
+result would be a red `main` on every merge *and* no compensating control, which
+is the one outcome this section exists to prevent. `global` does not depend on
+the list at all: the action group service picks the storage regions, persists in
+at least two, and processes anywhere. Nothing in §4 makes a claim about where
+alert metadata is stored — §4 is about prompt processing.
+
 **It detects; it does not prevent, and it is not equivalent to the pin.** The
 assignment is written before Activity Log has an event to match, so what the
 alert buys is that the write this stack should never make reaches a mailbox
