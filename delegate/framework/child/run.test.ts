@@ -202,6 +202,24 @@ test("a last step on content-filter is a refusal, not a generic failure", async 
   assert.equal((result as { errorName: string }).errorName, "AI_NoOutputGeneratedError");
 });
 
+test("a refused step tells the log which stop reason the provider sent", async () => {
+  const root = checkout();
+  const { provider } = scripted([
+    toolStep([{ id: "c1", name: "Read", input: { file_path: "src/a.ts" } }]),
+    filtered(),
+  ]);
+  const seen: { finishReason: string; refusal?: { rawFinishReason?: string } }[] = [];
+
+  await runChild(spec(root, { output: { schema: answerSchema } }), {
+    provider,
+    onStep: (event) => seen.push(event as never),
+  });
+
+  assert.equal(seen[0]!.refusal, undefined);
+  assert.equal(seen[1]!.finishReason, "content-filter");
+  assert.equal(seen[1]!.refusal?.rawFinishReason, "refusal");
+});
+
 test("a refusal after tool steps is still a refusal", async () => {
   const root = checkout();
   const { provider } = scripted([

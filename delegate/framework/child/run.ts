@@ -192,6 +192,16 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
           stepNumber: step.stepNumber,
           ...stepUsage,
           finishReason: step.finishReason,
+          ...(step.finishReason === "content-filter"
+            ? {
+                refusal: {
+                  ...(step.rawFinishReason !== undefined ? { rawFinishReason: step.rawFinishReason } : {}),
+                  ...(step.providerMetadata !== undefined
+                    ? { providerMetadata: JSON.stringify(step.providerMetadata).slice(0, 2000) }
+                    : {}),
+                },
+              }
+            : {}),
           text: (step.text ?? "").slice(0, 400),
           toolCalls: step.toolCalls.map((call) => {
             const output = outputs.get(call.toolCallId);
