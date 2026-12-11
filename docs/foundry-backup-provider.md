@@ -953,6 +953,20 @@ successfully, reads as correctly configured, and never matches. Both orderings
 are in [`runbooks.md`](./runbooks.md), "A role assignment was written by the
 deploy service principal".
 
+**A real write means a write that succeeded, so the test principal needs the
+conditioned role for the length of the test — corrected in review, 2026-12-11.**
+The alert matches `status` `Succeeded` and nothing else (§7.1's
+`ROLE_ASSIGNMENT_WRITE_STATUS`), and a principal with no role at `rg-foundry`
+gets `AuthorizationFailed` on `roleAssignments/write`: no `Succeeded` event is
+recorded, no mail arrives, and the silence is indistinguishable from a filter
+that never matched. So the runbook's test grants its throwaway writer
+`Role Based Access Control Administrator` at `rg-foundry` with **the same ABAC
+condition §7.1 gives the deploy SP** — two role definitions, `ServicePrincipal`
+recipients — and removes that grant in its cleanup step along with both
+throwaway principals. The grant is temporary and holds at the resource group,
+which is the same authority §7.1's own bootstrap gives the deploy SP; it is not
+a new standing grant and nothing in this plan's RBAC table changes.
+
 **Step 4c widens that condition by one role definition, and the residual with
 it — added 2026-12-10.** The runtime identity's `Foundry User` grant is declared
 by the same pipeline, so the deploy SP's condition now admits both role

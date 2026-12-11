@@ -495,9 +495,85 @@ describe("the design is recorded outside the code", () => {
     assert.match(RUNBOOKS, /within 30 minutes|30 minutes/);
     assert.match(RUNBOOKS, /Resend/);
     assert.match(RUNBOOKS, /caller/i);
-    // The cheap test: point the filter at your own id, make a throwaway
-    // assignment, confirm the mail, restore. Reading the JSON proves nothing.
+    // The cheap test: point the filter at a throwaway service principal's id,
+    // make a throwaway assignment as it, confirm the mail, restore. Reading the
+    // JSON proves nothing.
     assert.match(RUNBOOKS, /temporarily/i);
     assert.match(RUNBOOKS, /restore/i);
+  });
+
+  // Comment 1 on PR #681: the test's first command queried `clientId`, which
+  // `az ad sp create-for-rbac` does not print, so the id it built was empty and
+  // every command after it failed. The keys are pinned here because the whole
+  // runbook test is worthless if its setup cannot produce an object id.
+  it("builds the test principal's object id from the keys create-for-rbac prints", () => {
+    const setup = RUNBOOKS.slice(
+      RUNBOOKS.indexOf("### 3. Verify the filter with a real trigger"),
+      RUNBOOKS.indexOf("**Status:** written 2026-12-10"),
+    );
+    assert.ok(setup.length > 0, "the real-trigger section is missing");
+    // `appId` is the key; `clientId` is the one that does not exist. The comment
+    // above the command may name the wrong key, which is why this looks for a
+    // command that *queries* it rather than for the word.
+    assert.match(setup, /--query appId -o tsv/);
+    assert.equal(
+      /clientId[^\n]*-o tsv/.test(setup),
+      false,
+      "create-for-rbac has no clientId key; querying one yields an empty id",
+    );
+    assert.match(setup, /az ad sp show --id "\$TEST_WRITER_APP_ID" --query id -o tsv/);
+  });
+
+  // Comment 2 on PR #681: a test principal with no role gets `AuthorizationFailed`
+  // at rg-foundry, the alert only matches `Succeeded`, so no mail ever arrives and
+  // the procedure then blames the filter. The grant and its removal are both
+  // asserted, because a grant that is never removed is a standing administrator
+  // at rg-foundry left behind by a runbook.
+  it("grants the test principal the conditioned role and removes it again", () => {
+    const section = RUNBOOKS.slice(
+      RUNBOOKS.indexOf("### 3. Verify the filter with a real trigger"),
+      RUNBOOKS.indexOf("**Status:** written 2026-12-10"),
+    );
+    // The grant, with the same condition the deploy SP holds -- both role
+    // definition ids and the ServicePrincipal clause, not a looser condition.
+    assert.match(section, /az role assignment create[\s\S]{0,400}Role Based Access Control Administrator/);
+    assert.match(section, /--condition-version "2\.0"/);
+    assert.match(section, /FOUNDRY_OWNER_ID=c883944f-8b7b-4483-af10-35834be79c4a/);
+    assert.match(section, /FOUNDRY_USER_ID=53ca6127-db72-4b80-b1b0-d745d6d5456d/);
+    assert.match(section, /PrincipalType\] ForAnyOfAnyValues:StringEqualsIgnoreCase \{'ServicePrincipal'\}/);
+    // The removal, so the test leaves no authority behind.
+    assert.match(
+      section,
+      /az role assignment delete --assignee-object-id "\$TEST_SP_OBJECT_ID"[\s\S]{0,120}Role Based Access Control Administrator/,
+    );
+  });
+
+  // Comment 3 on PR #681: a cross-reference that names the wrong step is read
+  // exactly when the alert is unverified, which is when a responder depends on
+  // it. The Activity Log query lives in step 1 item 1, and every "read the step"
+  // sentence has to point there rather than at the incident or the test.
+  it("points its cross-references at the step that has the Activity Log query", () => {
+    // Scoped to this section: the rest of runbooks.md has its own numbered steps.
+    const start = RUNBOOKS.indexOf(
+      "## A role assignment was written by the deploy service principal",
+    );
+    assert.ok(start >= 0, "the alert's runbook section is missing");
+    const section = RUNBOOKS.slice(start);
+    // Step 2 is the live-incident procedure and step 3 is the test; neither is
+    // where the Activity Log query lives, and a reference to either is a responder
+    // sent to the wrong place.
+    assert.equal(/Activity Log query (in|there|at) step [23]/.test(section), false);
+    assert.equal(/step 2's Activity Log/.test(section), false);
+    assert.equal(/step 3's Activity Log/.test(section), false);
+    assert.match(section, /step 1 item 1's Activity Log query/);
+    assert.match(section, /read step 1 item 1 instead/);
+    // And item 1 exists, with the query in it: `activity-log list` is the string
+    // that makes the reference true rather than merely plausible.
+    const stepOne = section.slice(
+      section.indexOf("### 1. Read the event, and decide whether it is the stack's own"),
+      section.indexOf("### 2. If it is not the stack's own"),
+    );
+    assert.match(stepOne, /az monitor activity-log list/);
+    assert.match(stepOne, /roleAssignments\/write/);
   });
 });

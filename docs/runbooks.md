@@ -865,7 +865,9 @@ deploy SP's grant, and that pin is deferred by decision (2026-12-10,
 5a).** This alert is the compensating control for the window in which the pin is
 absent; it detects, and it is not equivalent to the pin. Do not treat "the alert
 fired" as "the residual was handled", and do not treat "no mail" as proof that
-no assignment was written — see step 3.
+no assignment was written: the receiver can be unverified (step 0), the filter
+can be wrong (step 3), and step 1 item 1's Activity Log query finds the event
+either way, without depending on mail at all.
 
 **Why it can fire for something nobody did by hand.** The deploy SP's condition
 is ABAC-bounded to two role definitions (Foundry Owner, `Foundry User`) and to
@@ -912,16 +914,47 @@ Because the first apply is what creates the action group, the ordering is:
 - **After the first `main` apply**, if no test had been possible beforehand,
   open the action group in the portal and complete or **Resend** the verification
   within 30 minutes of the apply. Until it completes, treat this alert as **not
-  installed** and read step 3 instead — the Activity Log query there finds the
+  installed** and read step 1 item 1 instead — its Activity Log query finds the
   same events without depending on mail.
 - **If the address ever changes** (`azure-native:roleAssignmentAlertEmail`), the
   new address is a new receiver and needs its own one-time verification.
 
 ### 1. Read the event, and decide whether it is the stack's own
 
-An Activity Log alert's mail carries the common alert schema (`useCommonAlertSchema`
-is on), so `caller`, `operationName`, `resourceGroup` and the timestamp are in
-the body. Cross-check against the workflow run first:
+The commands below use two values, and they are read from the same repository
+variables `deploy-azure/deploy.sh` reads rather than copied out of a portal — so
+this page and the deployed filter cannot disagree about which object id is being
+discussed:
+
+```sh
+export AZURE_SUBSCRIPTION_ID="$(gh variable get AZURE_SUBSCRIPTION_ID)"
+export DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID="$(gh variable get DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID)"
+```
+
+1. **Find the event in the Activity Log.** An alert's mail carries the common
+   alert schema (`useCommonAlertSchema` is on), so `caller`, `operationName`,
+   `resourceGroup` and the timestamp are in the body — but **the mail is a
+   convenience, not the source of truth.** The same events are in the Activity
+   Log, and this query finds them whether or not a notification arrived, which
+   is what to use while step 0's verification is outstanding:
+
+```sh
+# Role-assignment writes at rg-foundry in the last two hours, by anyone: the
+# alert's event is one row here. The resource-group filter covers the same
+# events the alert's scope does.
+az monitor activity-log list --resource-group rg-foundry \
+  --start-time "$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  --query '[?operationName.value==`Microsoft.Authorization/roleAssignments/write`].{time:eventTimestamp, caller, status:status.value, subStatus:subStatus.value}' \
+  -o table
+```
+
+   One row with the deploy SP's object id as `caller` and `Succeeded` as
+   `status` is the alert's event. A row with `status` `Failed` and `subStatus`
+   `AuthorizationFailed` is a write that was **refused**, which records nothing
+   for the alert to match — that distinction is what step 3's "no mail" branch
+   turns on.
+
+2. **Cross-check against the workflow run**:
 
 ```sh
 # The last few deploy-azure runs on main, with their times.
@@ -929,9 +962,10 @@ gh run list --workflow deploy-azure.yml --branch main --limit 5 \
   --json createdAt,displayTitle,conclusion,url
 ```
 
-A write inside a run's window, from the deploy SP, at `rg-foundry`, is almost
-always one of the two assignments the stack declares. Confirm which by reading
-the assignment list and its principals:
+   A write inside a run's window, from the deploy SP, at `rg-foundry`, is almost
+   always one of the two assignments the stack declares.
+
+3. **Confirm which assignments exist**, and which principal holds each:
 
 ```sh
 az role assignment list --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry" \
@@ -954,7 +988,10 @@ two names against a principal id that is not the one the stack exports.
 The order matters: cut the authority before you investigate, because the
 identity that can do this again is still holding the grant.
 
-1. **Look at what else the run did**, before the log retention window moves:
+1. **Look at what else the run did**, before the log retention window moves —
+   the same listing as step 1 item 1, over the same window and scope, with the
+   operation filter removed so every successful control-plane write the run
+   made is on it:
 
 ```sh
 az monitor activity-log list --resource-group rg-foundry \
@@ -994,71 +1031,256 @@ az monitor activity-log list --resource-group rg-foundry \
 ### 3. Verify the filter with a real trigger, not by reading the resource
 
 Reading the alert's JSON proves the filter is *written*; it proves nothing about
-whether `caller` matches the event Azure records. The cheap test, run once when
-the alert is installed and again whenever the filter is edited:
+whether `caller` matches the event Azure records. The cheap test below is run
+once when the alert is installed and again whenever the filter is edited, and
+three things have to hold for it to mean anything: the write must be **made by a
+principal whose object id the filter names** (items 1 and 3), that principal
+must be **allowed to make the write at all** (item 2), and the assignment it
+writes must satisfy the **ABAC condition** on the deploy SP's own grant, because
+that condition is what refuses anything else (item 3). An earlier version of this
+page had only the first, and a test principal with no role gets
+`AuthorizationFailed` at `rg-foundry` — no `Succeeded` event, no mail, and item 4
+then reads that silence as a bad filter.
 
-1. **Point the alert's caller filter at another object id you control** —
-   temporarily, and in stack config rather than in the committed default, so the
-   change is visible and revertible. **Use a throwaway service principal for
-   this, not your own user id.** The alert's `caller` matches a
-   `ServicePrincipal`, and a write by a signed-in user records a UPN instead of
-   an object id — so a test filtered on your user id proves the rule fires, not
-   that the *service-principal* form of the filter matches. The right test value
-   is a second service principal you can authenticate as:
+Everything here is done by a human holding `Owner` (via the time-boxed PIM
+activation §7.1 describes), except the one write in item 3, which is done **as
+the test principal** and is the event the alert has to match. Every role
+assignment this step creates and every directory object it creates is named for
+the test (`foundry-alert-filter-test`, `foundry-alert-test-recipient`) so item
+5's cleanup can be checked against a list rather than from memory.
+
+1. **Create the two throwaway principals.** One writes the test assignment
+   (the *writer*), one receives it (the *recipient*). Both are deleted in item
+   5:
 
 ```sh
 cd deploy-azure
-# A throwaway principal to write the test assignment as. It needs no role of its
-# own; what is being tested is that the alert matches WHO wrote.
-TEST_SP_OBJECT_ID="$(az ad sp create-for-rbac --name foundry-alert-filter-test \
-  --skip-assignment --query clientId -o tsv | xargs -I{} \
-  az ad sp show --id {} --query id -o tsv)"
-echo "$TEST_SP_OBJECT_ID"
+# create-for-rbac prints appId/displayName/password/tenant -- there is no
+# `clientId` key in its output, and `--query clientId` returns an empty line,
+# which is how this command used to hand `az ad sp show --id None` an argument
+# and leave TEST_SP_OBJECT_ID empty. So the whole JSON is kept and `appId` and
+# `password` are read out of it, because `--query appId` alone would print the
+# id and discard the one-time password the sign-in below needs.
+TEST_WRITER_JSON="$(az ad sp create-for-rbac --name foundry-alert-filter-test \
+  --create-password true -o json)"
+TEST_WRITER_APP_ID="$(printf '%s' "$TEST_WRITER_JSON" | jq -r .appId)"
+TEST_SP_PASSWORD="$(printf '%s' "$TEST_WRITER_JSON" | jq -r .password)"
 
+# The recipient never signs in, so it gets no password at all.
+TEST_RECIPIENT_APP_ID="$(az ad sp create-for-rbac --name foundry-alert-test-recipient \
+  --create-password false --query appId -o tsv)"
+
+TEST_SP_OBJECT_ID="$(az ad sp show --id "$TEST_WRITER_APP_ID" --query id -o tsv)"
+RECIPIENT_OBJECT_ID="$(az ad sp show --id "$TEST_RECIPIENT_APP_ID" --query id -o tsv)"
+
+for id in "$TEST_WRITER_APP_ID" "$TEST_SP_OBJECT_ID" \
+  "$TEST_RECIPIENT_APP_ID" "$RECIPIENT_OBJECT_ID"; do
+  case "$id" in
+    [0-9a-f]*-[0-9a-f]*-[0-9a-f]*-[0-9a-f]*-[0-9a-f]*) ;;
+    *) echo "not a guid: '$id' -- stop" >&2; exit 1 ;;
+  esac
+done
+printf 'writer    appId %s  object %s\nrecipient appId %s  object %s\n' \
+  "$TEST_WRITER_APP_ID" "$TEST_SP_OBJECT_ID" \
+  "$TEST_RECIPIENT_APP_ID" "$RECIPIENT_OBJECT_ID"
+```
+
+   The `for` loop is the check the original one-liner lacked: `create-for-rbac`
+   with the wrong query key produces **empty** output rather than an error, and
+   everything downstream then runs against `""`. A non-guid here means stop
+   before a role assignment is written for a principal that does not exist.
+
+   `--skip-assignment` is deliberately absent. It is deprecated and a no-op:
+   since Azure CLI 2.37 `create-for-rbac` creates **no** role assignment unless
+   `--role` and `--scopes` are given, which is exactly what this step wants.
+   **Do not add them back to "make the write work"** — a subscription-scoped
+   `Contributor` grant is far more authority than this test needs, and item 2
+   grants the narrow thing the write actually requires.
+
+   `TEST_SP_PASSWORD` holds the writer's one-time password, printed once by the
+   command above and unrecoverable afterwards. It stays in this shell for the
+   length of the test and nowhere else; item 5 unsets it.
+
+2. **Grant the writer `Role Based Access Control Administrator` at `rg-foundry`,
+   with the same ABAC condition the deploy SP holds.** This is the grant the
+   first version of this page said was unnecessary, and it is not: Azure RBAC
+   requires `Microsoft.Authorization/roleAssignments/write` on the scope, and the
+   alert only matches `status` `Succeeded` (`ROLE_ASSIGNMENT_WRITE_STATUS` in
+   [`deploy-azure/alerts.ts`](../deploy-azure/alerts.ts)). Without it the write
+   is refused and there is no event to match.
+
+   The condition is copied **verbatim** from
+   [`foundry-backup-provider.md`](./foundry-backup-provider.md) §7.1 — two role
+   definitions and `ServicePrincipal` recipients. Only the assignee changes. A
+   hand-written looser condition (one role, or no `PrincipalType` clause) is a
+   different control, and the test would then exercise a state the alert's own
+   grant does not admit:
+
+```sh
+SUBSCRIPTION="$AZURE_SUBSCRIPTION_ID"
+RG=rg-foundry
+FOUNDRY_OWNER_ID=c883944f-8b7b-4483-af10-35834be79c4a
+FOUNDRY_USER_ID=53ca6127-db72-4b80-b1b0-d745d6d5456d
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $FOUNDRY_USER_ID} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {$FOUNDRY_OWNER_ID, $FOUNDRY_USER_ID} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))"
+
+az role assignment create \
+  --assignee-object-id "$TEST_SP_OBJECT_ID" \
+  --assignee-principal-type ServicePrincipal \
+  --role "Role Based Access Control Administrator" \
+  --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG" \
+  --condition "$CONDITION" \
+  --condition-version "2.0" \
+  --description "foundry-alert-filter-test: temporary, runbook real-trigger test; delete in step 5"
+```
+
+3. **Point the alert's caller filter at the writer, apply, and make the write as
+   the writer.** The filter is changed **temporarily** — in stack config rather
+   than in the committed default — so the change is visible in a diff and undone
+   by item 5.
+
+```sh
 pulumi config set azure-native:deployServicePrincipalObjectId "$TEST_SP_OBJECT_ID"
 pulumi up --diff --yes                            # an in-place update of the alert
 ```
 
-   `az ad sp create-for-rbac` prints a password for the new principal, which
-   the step below needs: the write has to be made *by* that principal for the
-   `caller` filter to be exercised at all. Keep it for the length of the test,
-   and let deleting the principal at step 4 discard it. If you would rather mint
-   no credential, `az ad app create` + `az ad sp create` + `az ad app credential
-   reset` is the same thing spelled out — and a second service principal the
-   tenant already has, which you can run a one-off job as, is cheaper still.
+   Run `pulumi up` **directly, not `./deploy.sh`**: `deploy.sh` sets this same
+   key from `$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID` whenever that variable is
+   non-empty, which puts the real caller back and makes the test look like a
+   filter that never matches. If it is exported in your shell, `unset` it first.
 
-2. **Write one throwaway role assignment as that principal.** It needs no
-   permission of its own: nothing here is testing what the test principal *may*
-   do, only that the alert matches *who* wrote. The grant has to satisfy the ABAC
-   condition, though, because the condition is what refuses anything else — so
-   it is one of the two admitted role definitions (`Foundry Owner` or
-   `Foundry User`), to a `ServicePrincipal`. Grant it to a **second** throwaway
-   principal, one that holds nothing else, and delete the assignment immediately
-   after the mail arrives. **Never** grant either role to a real principal or to
-   a user to test with: that is the very thing the alert exists to catch.
-
-3. **Confirm the mail arrives** at the receiver. A mail means the tenant records
-   `caller` as the object id the filter names, which is the fact the whole
-   control rests on. **No mail means the filter is wrong**, and the most likely
-   wrongness is the other value from the same blade: the app registration's
-   **client id**, which never matches. An alert filtered on a client id is
-   created, reads as correctly configured, and never fires.
-
-4. **Restore the filter** and apply:
+   Because `deploy.sh` is being bypassed, its setup is yours to do. Two things it
+   does are missing from a bare `pulumi up` in that directory — the backend login
+   and the state passphrase — and without them the command fails before it plans
+   anything:
 
 ```sh
-cd deploy-azure
-pulumi config rm azure-native:deployServicePrincipalObjectId   # if it was not set before
-# or: pulumi config set azure-native:deployServicePrincipalObjectId "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
-pulumi up --diff --yes
+export PULUMI_CONFIG_PASSPHRASE="$(aws ssm get-parameter \
+  --name pulumi-state-config-passphrase --with-decryption \
+  --query Parameter.Value --output text)"
+pulumi login s3://goodparty-iac-state
+pulumi stack select organization/azure/main
 ```
 
-   Then delete the throwaway principal and confirm the assignment list is back to
-   the two entries step 1 expects.
+   This is an **apply**, so it needs a `gp-admin` session (`/breakglass`,
+   [`sheriff.md`](./sheriff.md)): a `gp-readonly` session can preview but cannot
+   write state or take the lock. And do the test when no `deploy-azure` run is in
+   flight, because a `main` run sets this key back from the repository variable
+   and applies the real filter — mid-test that is indistinguishable from the
+   filter being wrong.
+
+   Then sign in **as the writer** and make the one write. It must be one of the
+   two admitted role definitions, to a `ServicePrincipal` — `Foundry User` is
+   the narrower of the two:
+
+```sh
+az login --service-principal --username "$TEST_WRITER_APP_ID" \
+  --password "$TEST_SP_PASSWORD" --tenant "$AZURE_TENANT_ID" --allow-no-subscriptions
+
+# --assignee-object-id and --assignee-principal-type, not --assignee: the writer
+# holds no Graph permission, so a directory lookup would fail before the write
+# did. --role is the definition id rather than the name for the same reason the
+# stack uses ids (foundry.ts: "use the role definition ID ... to avoid issues
+# during the rename rollout") and because it needs no name resolution at all.
+az role assignment create \
+  --assignee-object-id "$RECIPIENT_OBJECT_ID" \
+  --assignee-principal-type ServicePrincipal \
+  --role "/subscriptions/$AZURE_SUBSCRIPTION_ID/providers/Microsoft.Authorization/roleDefinitions/$FOUNDRY_USER_ID" \
+  --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry" \
+  --description "foundry-alert-test-recipient: temporary, runbook real-trigger test; delete in step 5"
+```
+
+   `--allow-no-subscriptions` so the sign-in does not depend on the account
+   listing coming back with an entry: the writer holds one grant, at a resource
+   group. Every command below passes `--scope` explicitly for the same reason —
+   never lean on a selected subscription.
+
+4. **Confirm the mail arrives** at the receiver. A mail means the tenant records
+   `caller` as the object id the filter names — the writer's
+   `TEST_SP_OBJECT_ID` — which is the fact the whole control rests on. **No mail
+   means the filter is wrong**, and the most likely wrongness is the other value
+   from the same blade: the app registration's **client id**, which never
+   matches. An alert filtered on a client id is created, reads as correctly
+   configured, and never fires.
+
+   Two other silences look identical from here and are not the filter, so rule
+   them out before changing anything, with step 1 item 1's query:
+
+   - **the receiver is unverified**, so no mail was ever sent (step 0);
+   - **the write did not succeed**: the query shows no `Succeeded` row for
+     `roleAssignments/write`, and `Failed` / `AuthorizationFailed` in it means
+     item 2's grant is what to fix.
+
+5. **Restore the filter, remove the test's grant, and delete both throwaway
+   principals** — in that order, and as yourself, because the cleanup deletes
+   role assignments the writer is not allowed to delete (its condition admits
+   writes of two role definitions to service principals, and its read is scoped
+   to `rg-foundry`).
+
+   **The restore goes first, as the only step in this section that has to:** if
+   you are interrupted after this item's first block, the alert is pointed back
+   at the deploy SP and the only cost is two role assignments and two principals
+   to delete later. Skip it and the alert is left matching a throwaway principal
+   nobody will look at — and step 1 item 1's query is what says so.
+
+```sh
+az login        # back as the human who ran item 2
+
+cd deploy-azure
+# `gh variable get` prints exactly what the workflow passes as
+# `vars.DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID`, so the restored value is the one CI
+# uses rather than a remembered one. The variable has to exist by now: the alert
+# only exists because an apply read it.
+DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID="$(gh variable get DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID)"
+pulumi config set azure-native:deployServicePrincipalObjectId \
+  "$DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID"
+pulumi up --diff --yes                            # the alert is filtered on the deploy SP again
+```
+
+   Then delete the two role assignments, and only then the principals. **A role
+   assignment is an ARM resource, and deleting a principal does not remove it**
+   — that is the residue this alert exists to surface, and it applies to this
+   test's own grants: skip the deletes and both principals disappear from Entra
+   while two grants naming their object ids stay at `rg-foundry` for as long as
+   the scope exists. Deleting them while the principals still exist is also what
+   lets `az role assignment list` resolve the holders, which is how the check at
+   the end of this item distinguishes a miss from a delete that worked.
+
+```sh
+# The throwaway Foundry User assignment the writer made...
+az role assignment delete --assignee-object-id "$RECIPIENT_OBJECT_ID" \
+  --role "/subscriptions/$AZURE_SUBSCRIPTION_ID/providers/Microsoft.Authorization/roleDefinitions/$FOUNDRY_USER_ID" \
+  --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry"
+# ...and the writer's own temporary administrator grant. `--scope` is what makes
+# the command work without a selected subscription.
+az role assignment delete --assignee-object-id "$TEST_SP_OBJECT_ID" \
+  --role "Role Based Access Control Administrator" \
+  --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry"
+
+# Deleting an app registration deletes its service principal with it, which is
+# why there is no second delete here.
+az ad app delete --id "$TEST_WRITER_APP_ID"
+az ad app delete --id "$TEST_RECIPIENT_APP_ID"
+
+unset TEST_WRITER_APP_ID TEST_WRITER_JSON TEST_RECIPIENT_APP_ID TEST_SP_OBJECT_ID
+unset TEST_SP_PASSWORD RECIPIENT_OBJECT_ID CONDITION RG SUBSCRIPTION
+```
+
+   Last, confirm the assignment list is back to the two entries step 1 item 3
+   expects, and that the deploy SP's own grant still carries its condition:
+
+```sh
+az role assignment list --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry" \
+  --query '[].{role:roleDefinitionName, principalId:principalId, type:principalType, condition:condition}' \
+  -o table
+```
+
+   Two rows, one each for the Foundry account identity and Bifrost's runtime
+   service principal, and no third. A row for either throwaway principal here
+   means a delete above did not take.
 
 **Status:** written 2026-12-10 with the alert, and **not yet run**: there is no
 `pulumi` binary and no Azure state access where it was written, so the apply,
 the OTP verification and the real-trigger check above are all still to be done.
 Until step 0 has been completed and step 3 has produced a mail, treat the alert
-as installed-but-unproven and use step 1's Activity Log query rather than
-waiting for a notification.
+as installed-but-unproven and use **step 1 item 1's Activity Log query**, which
+does not depend on mail, rather than waiting for a notification.
