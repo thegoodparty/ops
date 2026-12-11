@@ -265,12 +265,20 @@ const promptOnlyJson: LanguageModelMiddleware = {
     const result = await doGenerate();
     if (params.providerOptions?.delegate?.promptOnlyJson !== true) return result;
     if (result.content.some((part) => part.type === "tool-call")) return result;
-    return {
-      ...result,
-      content: result.content.map((part) =>
-        part.type === "text" ? { ...part, text: extractJsonObject(part.text) } : part,
-      ),
-    };
+    const content = result.content.map((part) =>
+      part.type === "text" ? { ...part, text: extractJsonObject(part.text) } : part,
+    );
+    const original = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    const extracted = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    // What the model actually wrote, kept when extraction changed it, so a failed
+    // parse can be read as the model wrote it rather than as the slice that failed.
+    return original === extracted
+      ? { ...result, content }
+      : {
+          ...result,
+          content,
+          providerMetadata: { ...result.providerMetadata, delegate: { unextractedText: original } },
+        };
   },
 };
 

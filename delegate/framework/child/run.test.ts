@@ -243,6 +243,22 @@ test("an answer that does not parse carries its full text for the log", async ()
   assert.equal(rawText, answer.slice(0, RAW_TEXT_LIMIT));
 });
 
+test("when prompt-only JSON cut prose away, the failure carries what the model wrote", async () => {
+  // The slice alone hides the cause: a summary written after the object is gone
+  // from it. The provider keeps the original on the step's metadata.
+  const root = checkout();
+  const written = '{"answer": 1}\n\nSummary: the change is fine.';
+  const { provider } = scripted([
+    { ...textStep('{"answer": 1}'), providerMetadata: { delegate: { unextractedText: written } } } as never,
+  ]);
+
+  const needsSummary = { ...answerSchema, required: ["summary"], properties: { summary: { type: "string" } } };
+  const result = await runChild(spec(root, { output: { schema: needsSummary } }), { provider });
+
+  assert.equal(result.ok, false);
+  assert.equal((result as { rawText?: string }).rawText, written);
+});
+
 test("every model call asks Anthropic for a prompt cache breakpoint", async () => {
   // Anthropic caches nothing unless a request asks, and the AI SDK asks for
   // nothing by default. Without the breakpoint each tool step re-sends the whole
