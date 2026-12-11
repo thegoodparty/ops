@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { confineTo, normalizeGuardPath } from "./tool-paths";
-import { createReadTools, globToRegExp } from "./tools";
+import { createReadTools, globToRegExp, MAX_LINE_CHARS, MAX_READ_CHARS } from "./tools";
 
 // The read tools the reviewer gets, and the confinement each one runs.
 //
@@ -188,4 +188,19 @@ test("normalizeGuardPath is one implementation, re-exported for the guard", () =
   assert.equal(normalizeGuardPath("@/etc/hostname"), "/etc/hostname");
   assert.equal(normalizeGuardPath("\u00a0/etc/hostname"), "/etc/hostname");
   assert.equal(normalizeGuardPath("@@a"), "@a");
+});
+
+test("Read cuts long lines and stops at its character budget, saying where to resume", async () => {
+  const root = mkdtempSync(join(tmpdir(), "read-cap-"));
+  const long = "x".repeat(MAX_LINE_CHARS + 500);
+  writeFileSync(join(root, "big.md"), Array.from({ length: 200 }, () => long).join("\n"));
+
+  const out = await run(root, "Read", { file_path: "big.md" });
+
+  assert.ok(out.length < MAX_READ_CHARS + 2_000, `read returned ${out.length} characters`);
+  assert.match(out, new RegExp(`\\[line cut: ${MAX_LINE_CHARS + 500} characters\\]`));
+  const resume = /continue with offset (\d+)\.\]$/.exec(out);
+  assert.ok(resume, "the read says where to resume");
+  const next = await run(root, "Read", { file_path: "big.md", offset: Number(resume![1]) });
+  assert.match(next, new RegExp(`^\\s+${resume![1]}\\|`));
 });
