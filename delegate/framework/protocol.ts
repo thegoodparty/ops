@@ -143,7 +143,8 @@ export type ChildFailure = {
   refused?: boolean;
   /**
    * The model's final text when the SDK could not turn it into an object, cut to
-   * `RAW_TEXT_LIMIT`. Logged so an unparseable answer can be read whole: the
+   * `RAW_TEXT_LIMIT`: as the model wrote it, before Bedrock's prompt-only JSON
+   * cut the object out of any prose around it. Logged so an unparseable answer can be read whole: the
    * error message alone cuts it at a few hundred characters, which is how #664's
    * parse failure could not be diagnosed.
    */

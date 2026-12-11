@@ -134,6 +134,7 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
   // from any other empty answer: `NoOutputGeneratedError` is the SDK's name for
   // "the last step produced no output", and only the step knows why.
   let lastFinishReason: string | undefined;
+  let lastUnextractedText: string | undefined;
 
   try {
     const result = await generateText({
@@ -176,6 +177,8 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
         usage.cacheWriteTokens += stepUsage.cacheWriteTokens;
         steps += 1;
         lastFinishReason = step.finishReason;
+        const unextracted = step.providerMetadata?.delegate?.unextractedText;
+        lastUnextractedText = typeof unextracted === "string" ? unextracted : undefined;
         // **Pair each call with what its tool answered.** `step.toolCalls` carries
         // input only, so a `Task` call reached the parent with no `result` and
         // `recordSubagentCall` stored a subagent that never reported — which left
@@ -227,7 +230,9 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       errorName: (err as { name?: string }).name ?? "Error",
       repairable: isRepairable(err),
       ...(refused ? { refused: true } : {}),
-      ...(NoObjectGeneratedError.isInstance(err) && err.text !== undefined ? { rawText: err.text.slice(0, RAW_TEXT_LIMIT) } : {}),
+      ...(NoObjectGeneratedError.isInstance(err) && err.text !== undefined
+        ? { rawText: (lastUnextractedText ?? err.text).slice(0, RAW_TEXT_LIMIT) }
+        : {}),
       ...(steps > 0 ? { usage } : {}),
       steps,
       toolCalls: log,
