@@ -1,7 +1,8 @@
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createFireworks } from "@ai-sdk/fireworks";
-import type { LanguageModel, ModelMessage } from "ai";
+import { wrapLanguageModel } from "ai";
+import type { LanguageModel, LanguageModelMiddleware, ModelMessage } from "ai";
 
 // Which provider a model key names.
 //
@@ -102,6 +103,59 @@ export const bedrockMaxOutputTokens = (key: string): number =>
 /** Whether a model key names Bedrock, the one provider that needs `withBedrockCachePoint` and `bedrockMaxOutputTokens`. */
 export const isBedrockKey = (key: string): boolean => key.startsWith("bedrock:");
 
+/**
+ * EXPERIMENT (do not merge): structured output on Bedrock as prompt-only JSON.
+ *
+ * Bedrock's native `output_config.format` returns every object with its keys in
+ * alphabetical order, and 29 of 341 orchestrator answers on Bedrock (Dec 8 to 10)
+ * had empty or placeholder prose (`"body":""`, `"path":"x"`), against none of
+ * 383 on Anthropic. This drops the native constraint: the schema goes into the
+ * system prompt as an instruction, the request carries no response format, and
+ * the answer is parsed from the text, so the model writes the object in its own
+ * order. One variable against #673's eval.
+ */
+export const BEDROCK_JSON_INSTRUCTION =
+  "When you give your final answer, reply with only one JSON object that matches this JSON schema, with no markdown fences and no other text:";
+
+/** The JSON object in a final answer, if the model wrapped it in fences or prose. */
+export const extractJsonObject = (text: string): string => {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) return trimmed;
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  return start !== -1 && end > start ? trimmed.slice(start, end + 1) : text;
+};
+
+export const promptOnlyJsonMiddleware: LanguageModelMiddleware = {
+  specificationVersion: "v3",
+  transformParams: async ({ params }) => {
+    const format = params.responseFormat;
+    if (format?.type !== "json" || format.schema === undefined) return params;
+    const instruction = `${BEDROCK_JSON_INSTRUCTION}\n${JSON.stringify(format.schema)}`;
+    const index = params.prompt.findIndex((message) => message.role === "system");
+    const prompt =
+      index === -1
+        ? [{ role: "system" as const, content: instruction }, ...params.prompt]
+        : params.prompt.map((message, i) =>
+            i === index && message.role === "system"
+              ? { ...message, content: `${message.content}\n\n${instruction}` }
+              : message,
+          );
+    return { ...params, prompt, responseFormat: undefined, providerOptions: { ...params.providerOptions, delegateJson: { on: true } } };
+  },
+  wrapGenerate: async ({ doGenerate, params }) => {
+    const result = await doGenerate();
+    if (params.providerOptions?.delegateJson === undefined) return result;
+    if (result.content.some((part) => part.type === "tool-call")) return result;
+    return {
+      ...result,
+      content: result.content.map((part) =>
+        part.type === "text" ? { ...part, text: extractJsonObject(part.text) } : part,
+      ),
+    };
+  },
+};
+
 let parsedProfiles: { raw: string; map: Record<string, string> } | undefined;
 
 /** `DELEGATE_BEDROCK_PROFILES` as a name -> application inference profile ARN map, parsed once per distinct value. */
@@ -142,8 +196,12 @@ const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => Language
   // need not put it in `process.env`; when it is absent the provider reads
   // `process.env` itself, which is how the child gets it.
   bedrock: (id, env) =>
-    createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(profileArnFor(id, env), {
-      modelFamily: "anthropic",
+    wrapLanguageModel({
+      model: createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(
+        profileArnFor(id, env),
+        { modelFamily: "anthropic" },
+      ),
+      middleware: promptOnlyJsonMiddleware,
     }),
   fireworks: (id) =>
     createFireworks({ baseURL: FIREWORKS_US_BASE_URL })(`accounts/fireworks/routers/${id}`),

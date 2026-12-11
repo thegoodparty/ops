@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { BEDROCK_MAX_OUTPUT_TOKENS, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, extractJsonObject, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -80,10 +80,13 @@ test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the
   }
   assert.ok(req.url.startsWith("https://bedrock-runtime.us-west-2.amazonaws.com/model/"), req.url);
   assert.ok(req.url.includes(encodeURIComponent(ARN)), req.url);
-  // `modelFamily: "anthropic"` is what makes the SDK treat an ARN-named model as
-  // Claude. Native structured output (`output_config.format`) is only sent for an
-  // Anthropic model, so its presence shows both that and the pinned mode.
-  assert.match(req.body, /"output_config":\{"format":\{"type":"json_schema"/);
+  // EXPERIMENT: no native structured output on Bedrock; the schema rides in the
+  // system prompt instead (`promptOnlyJsonMiddleware`).
+  assert.doesNotMatch(req.body, /output_config/);
+  const body = JSON.parse(req.body) as { system: { text: string }[] };
+  const system = body.system.map((block) => block.text).join("");
+  assert.ok(system.includes(BEDROCK_JSON_INSTRUCTION), system);
+  assert.ok(system.includes('"properties":{"a":{"type":"string"}}'), system);
 });
 
 test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
@@ -227,4 +230,10 @@ test("a Bedrock request with BEDROCK_MAX_OUTPUT_TOKENS carries it as inferenceCo
     if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
     else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
   }
+});
+
+test("extractJsonObject keeps a bare object and unwraps a fenced one", () => {
+  assert.equal(extractJsonObject('{"a":1}'), '{"a":1}');
+  assert.equal(extractJsonObject('```json\n{"a":{"b":2}}\n```'), '{"a":{"b":2}}');
+  assert.equal(extractJsonObject("no object here"), "no object here");
 });
