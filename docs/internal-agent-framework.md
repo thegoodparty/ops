@@ -32,11 +32,11 @@ agents/tools/<source>.ts  # tools, one file per source, shared across agents
 ## A run is three phases, and only the middle one is open-ended
 
 ```
-intake  →  the agentic loop  →  onComplete
+prepare  →  the agentic loop  →  onComplete
 ```
 
 The loop is the model deciding how many turns to take: `generateText` with the
-agent's tools available on every step and a step cap that bounds it. Intake and
+agent's tools available on every step and a step cap that bounds it. `prepare` and
 `onComplete` bracket that loop; neither is a model call, and neither decides
 anything.
 
@@ -49,22 +49,22 @@ writes the record. The third phase is where its guarantees live.
 The same is forced by the invocation model. An agent invoked asynchronously has
 no response channel, so a verdict nobody acts on is a run that did nothing.
 
-So an agent declares three things, and the framework runs them in order:
+So an agent declares one input schema and two phases:
 
-- **`intake`**, the schema of whatever the Lambda is invoked with.
-  Deliberately separate from `input`: a ticket id and a page of assembled prose
-  are the same request and a very different prompt, and the two shapes are
-  allowed to differ.
-- **`prepare`**, ordinary code that turns the request into what the loop reads.
-  A throw fails the run — a partial context produces a confident wrong answer,
-  which is worse than no answer at all. This is where delegate's post-mortem
-  selection belongs, and where a ticket becomes prose.
-- **`onComplete`**, ordinary code that acts on the answer. Required, because the
-  omission should be visible where the agent is defined rather than discovered
-  when a ticket never gets closed.
+- **`input`**, the schema of what a run is asked about, and what the Lambda
+  accepts. One schema, validated once before anything runs.
+- **`prepare`**, ordinary code that turns the input into the prompt the loop
+  reads. A throw fails the run — a partial context produces a confident wrong
+  answer, which is worse than no answer at all. This is where delegate's
+  post-mortem selection belongs, and where a ticket becomes prose.
+- **`onComplete`**, ordinary code that acts on the answer. Optional, because not
+  every agent acts on its own answer: a shadow run reports to a human, and a
+  caller polling a run route reads the result. An agent invoked asynchronously
+  with no reporter has to set one, and that is a decision its own file should
+  show.
 
-An eval runs the whole thing, intake and loop, and skips only `onComplete`:
-grading must not post to a real ticket. Intake runs for real because the most
+An eval runs the whole thing, prepare and loop, and skips only `onComplete`:
+grading must not post to a real ticket. `prepare` runs for real because the most
 common way an agent answers wrongly is by being handed the wrong context.
 
 The framework owns the rest once, so an agent file does not:
@@ -82,10 +82,25 @@ The framework owns the rest once, so an agent file does not:
    to look across a fleet rather than one run.
 4. **A run record**: the turn transcript and the SQL the run issued, written to
    S3. For debugging and for replaying a run's inputs, never as an eval fixture.
-5. **Evals**: one suite format, reusing the expected-result shape that
-   `@goodparty_org/judge` already uses in omni (`run` / `judge` /
-   `cases[].expected`, three attempts, every judgment must match), with the
-   world boundary below as a first-class input.
+5. **Evals**: a suite declares one `check`, cases carry what they expect, three
+   attempts, every attempt must pass.
+
+   ```ts
+   defineAgentEvalSuite(agent, {
+     tools,
+     check: async ({ output, expected, judgeThat }) => {
+       assert.equal(output.verdict, expected.verdict)
+       await judgeThat('the reasoning names the term ending in 2027')
+     },
+   }, cases)
+   ```
+
+   `assert` comes from `node:test`, because a check is a test body. `judgeThat`
+   is the one thing a plain assertion cannot do: it asks a judge whether a
+   statement holds of this attempt's answer, in the context of what the case said
+   was expected. The judge already holds both, so the caller passes only the
+   statement. One model judges every suite, fixed rather than per suite, because
+   it is a measuring instrument and should not drift between measurements.
 
 **Decided here: not Vercel eve.** eve is filesystem-first in the way we want and
 it is the direct inspiration, but it compiles to Vercel Functions and Workflows
@@ -105,17 +120,13 @@ This is the part that carries the whole design.
 
 An eval case pins **one instant**. Every tool answers as of that instant:
 
-```json
-// s3://gp-agent-cases/inspector/11738-missing-incumbent/case.json
+```ts
+// agents/inspector/evals.ts, one case
 {
-  "id": "11738-missing-incumbent",
-  "instant": "2026-11-14T18:00:00Z",
-  "request": { "ticketId": "86a7x3" },
-  "documents": { "86a7x3": { "title": "...", "comments": ["..."] } },
-  "expected": {
-    "verdict": "unresolved",
-    "reasoning": "the office's end date still reads 2027"
-  }
+  id: 'eng-11738-fix-merged-never-reached-the-profile',
+  request: { bugDescription: 'the ticket, comments included, as prose' },
+  world: { instant: '2026-12-06T18:00:00Z' },
+  expected: { verdict: 'unresolved', reasoning: 'the profile still shows 2027' },
 }
 ```
 
@@ -126,9 +137,10 @@ An eval case pins **one instant**. Every tool answers as of that instant:
 | `databricks` | the warehouse, with `TIMESTAMP AS OF '<instant>'` bound into every table reference |
 | `grafana` | Loki inside retention, the S3 archive past it, chosen by the instant |
 
-A ticket is not a source. It is intake's input: a case freezes it under
-`documents`, and live intake fetches it from ClickUp. Everything a ticket can say
-reaches the agent that way, so a tool would be a second path to the same data.
+A ticket is not a source. It arrives in the request, flattened by whoever invokes
+the agent, so a ticket-reading tool would be a second path to the same data. An
+agent then never learns which system its prose came from, which is what keeps it
+runnable from a ticket, a Slack message or a test.
 
 The consequence worth stating: **the tools are the same code in both modes**.
 An eval does not stub tool calls; it binds the tools to a fixed world. The agent
@@ -158,8 +170,8 @@ loud error rather than grading a different world.
 
 ## The first agent
 
-`inspector`: intake is a ticket id, the loop reads the ticket as prose, the
-answer is a verdict.
+`inspector`: the request is the bug as prose, the loop reads it, the answer is a
+verdict.
 
 ```ts
 { verdict: 'resolved' | 'unresolved' | 'inconclusive',
@@ -195,24 +207,28 @@ anything that gates every omni merge depends on it.
       agent yet, so this lands as pure runtime with its own tests. The model
       resolves through the AI SDK's provider registry, tested across two providers
       rather than assumed to work on either.
-- [ ] 2. **`inspector`.** The first agent: decides whether a reported bug is
+- [ ] 2. **The shared repo tools.** One checkout-based tool set — `readFile`,
+      `grep`, `glob`, `log`, `show`, `diff`, `blame` — that `prepare` fills once and
+      every agent reads. Before this, two agents had two implementations of the
+      same six operations and one of them resolved a commit inside each tool.
+- [ ] 3. **`inspector`.** The first agent: decides whether a reported bug is
       actually fixed. A ticket id goes in, a three-state verdict comes out, and its
       tools are one file per source under `agents/tools/`. It is the framework's
       proof that the plumbing disappears behind one file, and it ships with an
       eval suite a person adds cases to by naming a commit.
-- [ ] 3. **Deploy.** One Lambda per agent directory, into the infrastructure
+- [ ] 4. **Deploy.** One Lambda per agent directory, into the infrastructure
       account alongside the swarm and the sheriff. Discovery is by the same rule
       the registry uses, so the deploy and the runtime cannot disagree about what
       an agent is.
-- [ ] 4. **Code mode and the `ai` 7 upgrade.** Every agent gets the code-mode tool
+- [ ] 5. **Code mode and the `ai` 7 upgrade.** Every agent gets the code-mode tool
       at the framework level, so an agent file never mentions it and no agent can
       be added without it. This is the step that forces `ai` 7, and it is separate
       because the upgrade touches delegate's own tool contract.
-- [ ] 5. **`inspector` in shadow.** The verdict posts as a comment and a human
+- [ ] 6. **`inspector` in shadow.** The verdict posts as a comment and a human
       keeps closing tickets, until every case in the suite passes three times
       running. The ClickUp permission flip — only the agent's identity may move a
       ticket to Resolved — is the last action of this step and is reversible.
-- [ ] 6. **Delegate onto the framework.** Delegate's review logic, dispatch,
+- [ ] 7. **Delegate onto the framework.** Delegate's review logic, dispatch,
       gating and record-keeping stay; the loop under them (`delegate/framework/`
       and its child, about 2,200 lines excluding tests) is what goes. Its own
       deadline and adapter are decided with inspector's numbers in hand rather
@@ -220,25 +236,25 @@ anything that gates every omni merge depends on it.
 
 ## What this replaces
 
-Delegate's harness is replaced, not extended, and by step 6 rather than before
-it. Nothing in steps 1 to 5 touches delegate; step 6 is the one that does.
+Delegate's harness is replaced, not extended, and by step 7 rather than before
+it. Nothing in steps 1 to 6 touches delegate; step 7 is the one that does.
 
 ## Deploy adapters
 
 The framework ships one adapter — Lambda, which is what inspector needs — and
 `runAgent` is written so a second one is a wrapper rather than a change. That
-matters for step 3 and is not built now.
+matters for step 7 and is not built now.
 
 Lambda's asynchronous ceiling is 30 minutes. That is the whole of the constraint
 for inspector, and it is generous for a run that reads a handful of documents
 and returns a verdict. Delegate's own deadline (currently 45 minutes) is a
-question for step 3, not this one: it can be lowered to fit under 30, or delegate
+question for step 7, not this one: it can be lowered to fit under 30, or delegate
 can get an ECS adapter, and which one is worth deciding with inspector's numbers
 in hand rather than now.
 
 ## Deliberately not in this plan
 
-**The browser tool.** `inspector` cannot load a page today, and step 2's prompt
+**The browser tool.** `inspector` cannot load a page today, and step 3's prompt
 says so: it traces the value through the code instead. Rendering a page as a
 particular user needs impersonation, and a browser that renders anonymously
 answers a different question than the one the agent asks — it would see a sign-out
