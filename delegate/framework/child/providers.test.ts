@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, extractJsonObject, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -299,4 +299,40 @@ test("extractJsonObject keeps a bare object, unwraps a fence and drops prose aro
   assert.equal(extractJsonObject('```json\n{"a":{"b":2}}\n```'), '{"a":{"b":2}}');
   assert.equal(extractJsonObject('Here is the review:\n{"a":1}\nLet me know if you need more.'), '{"a":1}');
   assert.equal(extractJsonObject("no object here"), "no object here");
+});
+
+// The shape the reviewer's schema takes: a review or a failure, with an
+// optional plan answer that is an object when present.
+const REVIEW_LIKE = {
+  oneOf: [
+    {
+      type: "object",
+      properties: { findings: { type: "array" }, summary: { type: "string" }, planConsistency: { type: "object" } },
+      required: ["findings", "summary"],
+      additionalProperties: false,
+    },
+    { type: "object", properties: { reason: { type: "string" } }, required: ["reason"], additionalProperties: false },
+  ],
+};
+
+test("dropStrayClosers removes the extra closers the model wrote after the findings list", () => {
+  // The two shapes #690's unparseable answers had, cut down.
+  assert.equal(dropStrayClosers('{"findings":[{"a":1}]}],"summary":"s"}'), '{"findings":[{"a":1}],"summary":"s"}');
+  assert.equal(dropStrayClosers('{"findings":[{"a":1}]],"summary":"s"}'), '{"findings":[{"a":1}],"summary":"s"}');
+  // A bracket inside a string is text, not structure.
+  assert.equal(dropStrayClosers('{"summary":"a ]} b"}'), '{"summary":"a ]} b"}');
+});
+
+test("repairJsonAnswer fixes known slips and leaves everything else as the model wrote it", () => {
+  assert.equal(repairJsonAnswer('{"findings":[{"a":1}]],"summary":"s"}', REVIEW_LIKE), '{"findings":[{"a":1}],"summary":"s"}');
+  // "No plan" said as null, where the schema wants an object or nothing.
+  assert.equal(repairJsonAnswer('{"findings":[],"summary":"s","planConsistency":null}', REVIEW_LIKE), '{"findings":[],"summary":"s"}');
+  // A valid answer is returned byte for byte, and one no rule fixes is too, so it
+  // still fails the parse and reaches the repair turn.
+  const valid = '{ "findings": [], "summary": "s" }';
+  assert.equal(repairJsonAnswer(valid, REVIEW_LIKE), valid);
+  assert.equal(repairJsonAnswer('{"findings":[,"summary":"s"}', REVIEW_LIKE), '{"findings":[,"summary":"s"}');
+  // A null the schema allows stays.
+  const nullable = { type: "object", properties: { note: { type: ["string", "null"] } } };
+  assert.equal(repairJsonAnswer('{"note":null}', nullable), '{"note":null}');
 });
