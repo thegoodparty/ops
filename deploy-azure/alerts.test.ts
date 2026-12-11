@@ -681,3 +681,66 @@ describe("the design is recorded outside the code", () => {
     assert.match(stepOne, /roleAssignments\/write/);
   });
 });
+
+describe("the documents' tables survive an edit", () => {
+  // Review of 92dd740: a merge joined §10's row 5a and row 6 onto one line, so
+  // `||` became an empty cell and row 6 -- a Blocking prerequisite -- was
+  // silently dropped when GitHub rendered it. A trailing-pipe check does not
+  // catch that (the merged line ends in a pipe), so this compares each row's
+  // cell count against its own table's header.
+  const TABLES = [
+    "docs/foundry-backup-provider.md",
+    "docs/runbooks.md",
+  ] as const;
+
+  const problems = (text: string): string[] => {
+    const lines = text.split("\n");
+    const found: string[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      // A header row is `|`-delimited and followed by the `|---|` separator.
+      const isHeader =
+        lines[i].startsWith("|") &&
+        i + 1 < lines.length &&
+        /^\|[\s:|-]+\|$/.test(lines[i + 1].trim());
+      if (!isHeader) continue;
+      const headerCells = lines[i].split("|").length - 2;
+      let j = i + 2;
+      while (j < lines.length && lines[j].startsWith("|")) {
+        const cells = lines[j].split("|").length - 2;
+        if (cells !== headerCells) {
+          found.push(
+            `line ${j + 1}: ${cells} cells, header has ${headerCells}: ` +
+              `${lines[j].slice(0, 60)}`,
+          );
+        }
+        j += 1;
+      }
+      i = j;
+    }
+    return found;
+  };
+
+  for (const file of TABLES) {
+    // Two joined rows are the failure; a table that was already ragged is not
+    // this PR's to fix, so the assertion is that the count does not grow.
+    it(`${file} has no row with more cells than its header`, () => {
+      const text = read(file);
+      const actual = problems(text);
+      assert.deepEqual(actual, [], actual.join("\n"));
+      // And the detector is not vacuous: these documents do contain tables.
+      assert.ok(text.includes("|---"), `${file} has no table to check`);
+    });
+  }
+
+  // The specific row this caught, pinned by name: §10's prerequisite table is
+  // where a dropped row silently loses a Blocking item.
+  it("keeps every §10 Tier 1 prerequisite on its own row", () => {
+    const plan = read("docs/foundry-backup-provider.md");
+    const start = plan.indexOf("| # | Item | Blocking? | Blocks |");
+    assert.ok(start > 0, "the Tier 1 table is missing");
+    const table = plan.slice(start, plan.indexOf("\n\n", start));
+    for (const row of ["| 1 |", "| 2 |", "| 3 |", "| 4 |", "| 5 |", "| 5a |", "| 6 |", "| 7 |"]) {
+      assert.match(table, new RegExp(`^\\${row}`, "m"), `${row} is missing from the table`);
+    }
+  });
+});
