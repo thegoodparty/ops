@@ -102,9 +102,22 @@ export const runAgent = async <Input, Prompt, Output>(
   // The caller's world wins over prepare's. An eval pins the instant its tools
   // must answer as of, and prepare is ordinary code that could name any instant it
   // likes; letting prepare win would silently un-pin the case it is graded on.
+  // Every field of the world is merged, not just the two this run happens to
+  // touch. Adding a field to `World` and forgetting it here is silent: the tools
+  // see an empty object and the model reports that the run had nothing to read.
   const world: World = {
+    ...requestedWorld,
+    ...prepared.world,
+    ...options.world,
     instant: options.world?.instant ?? prepared.world?.instant ?? requestedWorld.instant,
     pages: { ...prepared.world?.pages, ...options.world?.pages },
+    // The caller's world wins, then prepare's, then this run's default — the same
+    // order `instant` follows.
+    checkouts: {
+      ...requestedWorld.checkouts,
+      ...prepared.world?.checkouts,
+      ...options.world?.checkouts,
+    },
   }
 
   const answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
