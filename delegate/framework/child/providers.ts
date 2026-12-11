@@ -1,7 +1,9 @@
 import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createFireworks } from "@ai-sdk/fireworks";
-import type { LanguageModel } from "ai";
+import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
+import { wrapLanguageModel } from "ai";
+import type { LanguageModel, LanguageModelMiddleware } from "ai";
 
 // Which provider a model key names.
 //
@@ -71,6 +73,74 @@ const profileArnFor = (id: string, env: NodeJS.ProcessEnv): string => {
   return arn;
 };
 
+type Prompt = LanguageModelV3CallOptions["prompt"];
+type ToolResultOutput = Extract<
+  Extract<Prompt[number], { role: "tool" }>["content"][number],
+  { type: "tool-result" }
+>["output"];
+
+const toolOutputText = (output: ToolResultOutput): string => {
+  switch (output.type) {
+    case "text":
+    case "error-text":
+      return output.value;
+    case "content":
+      return output.value.map((part) => (part.type === "text" ? part.text : `[${part.type}]`)).join("\n");
+    default:
+      return JSON.stringify("value" in output ? output.value : output);
+  }
+};
+
+/**
+ * The prompt with every tool call and tool result written out as text.
+ *
+ * Bedrock refuses tool content in a request with no tools, and
+ * `@ai-sdk/amazon-bedrock` answers that by deleting the content, with only a
+ * warning. Two of our calls have no tools: the forced last step and the repair
+ * turn. Both lost every subagent result that way, and in production the repair
+ * turn answered with an empty review. Text survives, so the model still sees
+ * what it asked and what came back. A tool message becomes a user message,
+ * which is where Bedrock puts tool results anyway.
+ */
+export const toolContentAsText = (prompt: Prompt): Prompt =>
+  prompt.map((message) => {
+    if (message.role === "assistant") {
+      return {
+        ...message,
+        content: message.content.map((part) =>
+          part.type === "tool-call"
+            ? { type: "text" as const, text: `[Called ${part.toolName} with ${JSON.stringify(part.input)}]` }
+            : part.type === "tool-result"
+              ? { type: "text" as const, text: `[${part.toolName} returned]\n${toolOutputText(part.output)}` }
+              : part,
+        ),
+      };
+    }
+    if (message.role === "tool") {
+      return {
+        role: "user" as const,
+        content: message.content.flatMap((part) =>
+          part.type === "tool-result"
+            ? [{ type: "text" as const, text: `[${part.toolName} returned]\n${toolOutputText(part.output)}` }]
+            : [],
+        ),
+      };
+    }
+    return message;
+  });
+
+/**
+ * Applies `toolContentAsText` exactly when the Bedrock provider would strip:
+ * no tools, or tools with `toolChoice: "none"` (the provider drops them then).
+ */
+const keepToolContentWithoutTools: LanguageModelMiddleware = {
+  specificationVersion: "v3",
+  transformParams: async ({ params }) =>
+    (params.tools?.length ?? 0) === 0 || params.toolChoice?.type === "none"
+      ? { ...params, prompt: toolContentAsText(params.prompt) }
+      : params,
+};
+
 const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => LanguageModel> = {
   anthropic: (id) => createAnthropic()(id),
   // The ARN does not name the model, so the SDK cannot tell it is Claude from the
@@ -80,8 +150,12 @@ const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => Language
   // need not put it in `process.env`; when it is absent the provider reads
   // `process.env` itself, which is how the child gets it.
   bedrock: (id, env) =>
-    createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(profileArnFor(id, env), {
-      modelFamily: "anthropic",
+    wrapLanguageModel({
+      model: createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(
+        profileArnFor(id, env),
+        { modelFamily: "anthropic" },
+      ),
+      middleware: keepToolContentWithoutTools,
     }),
   fireworks: (id) =>
     createFireworks({ baseURL: FIREWORKS_US_BASE_URL })(`accounts/fireworks/routers/${id}`),
