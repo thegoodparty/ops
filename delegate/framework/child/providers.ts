@@ -360,6 +360,48 @@ const promptOnlyJson: LanguageModelMiddleware = {
   },
 };
 
+/**
+ * Bedrock's `fetch`, asking for and passing on why Claude refused a step.
+ *
+ * Through Converse a Claude refusal arrives as `stopReason: "content_filtered"`
+ * and nothing else, unless the request names `/stop_details` among its
+ * `additionalModelResponseFieldPaths`; then the refusal's category and
+ * explanation come back with it. `@ai-sdk/amazon-bedrock` asks only for
+ * `/delta/stop_sequence` and keeps none of the other fields, so this adds the
+ * path on the way out and, on a refused answer, copies the details into the
+ * response's `trace`, the one free-form field the SDK passes through to
+ * `providerMetadata`. Any other request and response go through unchanged,
+ * and so does a SigV4-signed request: its signature covers the body, so only a
+ * bearer-token request (the API key the worker holds) is changed.
+ */
+export const bedrockFetchWithStopDetails =
+  (inner: typeof fetch = (input, init) => globalThis.fetch(input, init)): typeof fetch =>
+  async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const bearer = new Headers(init?.headers).get("authorization")?.startsWith("Bearer ") === true;
+    if (!bearer || !/\/converse$/.test(url) || typeof init?.body !== "string") return inner(input, init);
+    const body = JSON.parse(init.body) as { additionalModelResponseFieldPaths?: string[] };
+    const paths = body.additionalModelResponseFieldPaths ?? [];
+    const asked = { ...body, additionalModelResponseFieldPaths: [...new Set([...paths, "/stop_details"])] };
+    const response = await inner(input, { ...init, body: JSON.stringify(asked) });
+    if (!response.ok) return response;
+    const answer = (await response.json()) as {
+      stopReason?: string;
+      trace?: Record<string, unknown>;
+      additionalModelResponseFields?: { stop_details?: unknown };
+    };
+    const details = answer.additionalModelResponseFields?.stop_details;
+    const passed =
+      answer.stopReason === "content_filtered" && details !== undefined
+        ? { ...answer, trace: { ...answer.trace, stopDetails: details } }
+        : answer;
+    return new Response(JSON.stringify(passed), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+
 const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => LanguageModel> = {
   anthropic: (id) => createAnthropic()(id),
   // The ARN does not name the model, so the SDK cannot tell it is Claude from the
@@ -370,7 +412,11 @@ const providers: Record<string, (id: string, env: NodeJS.ProcessEnv) => Language
   // `process.env` itself, which is how the child gets it.
   bedrock: (id, env) =>
     wrapLanguageModel({
-      model: createAmazonBedrock({ region: BEDROCK_REGION, apiKey: env.AWS_BEARER_TOKEN_BEDROCK })(
+      model: createAmazonBedrock({
+        region: BEDROCK_REGION,
+        apiKey: env.AWS_BEARER_TOKEN_BEDROCK,
+        fetch: bedrockFetchWithStopDetails(),
+      })(
         profileArnFor(id, env),
         { modelFamily: "anthropic" },
       ),
