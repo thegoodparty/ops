@@ -1061,14 +1061,23 @@ cd deploy-azure
 # and leave TEST_SP_OBJECT_ID empty. So the whole JSON is kept and `appId` and
 # `password` are read out of it, because `--query appId` alone would print the
 # id and discard the one-time password the sign-in below needs.
-TEST_WRITER_JSON="$(az ad sp create-for-rbac --name foundry-alert-filter-test \
-  --create-password true -o json)"
+#
+# No credential flag on either command: `create-for-rbac` mints a password by
+# default, and `az ad app create` mints none, which is how the recipient is
+# built below. (There is a `--create-password` flag, added in Azure CLI 2.72 --
+# it is simply not needed here, and this page should not depend on the reader's
+# CLI being that recent.)
+TEST_WRITER_JSON="$(az ad sp create-for-rbac --name foundry-alert-filter-test -o json)"
 TEST_WRITER_APP_ID="$(printf '%s' "$TEST_WRITER_JSON" | jq -r .appId)"
 TEST_SP_PASSWORD="$(printf '%s' "$TEST_WRITER_JSON" | jq -r .password)"
 
-# The recipient never signs in, so it gets no password at all.
-TEST_RECIPIENT_APP_ID="$(az ad sp create-for-rbac --name foundry-alert-test-recipient \
-  --create-password false --query appId -o tsv)"
+# The recipient never signs in, so it is an app registration plus a service
+# principal and no credential at all. `create-for-rbac` cannot do that: it mints
+# a password every time, and an unused live secret on a throwaway principal is
+# one more thing this page would have to remember to clean up.
+TEST_RECIPIENT_APP_ID="$(az ad app create --display-name foundry-alert-test-recipient \
+  --query appId -o tsv)"
+az ad sp create --id "$TEST_RECIPIENT_APP_ID" >/dev/null
 
 TEST_SP_OBJECT_ID="$(az ad sp show --id "$TEST_WRITER_APP_ID" --query id -o tsv)"
 RECIPIENT_OBJECT_ID="$(az ad sp show --id "$TEST_RECIPIENT_APP_ID" --query id -o tsv)"

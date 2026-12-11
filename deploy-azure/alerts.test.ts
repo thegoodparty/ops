@@ -524,6 +524,35 @@ describe("the design is recorded outside the code", () => {
     assert.match(setup, /az ad sp show --id "\$TEST_WRITER_APP_ID" --query id -o tsv/);
   });
 
+  // Review of 818fd9b: the setup used `--create-password`, which exists (Azure
+  // CLI 2.72) but ties this page to a CLI version for no benefit, and which
+  // cannot do what the recipient needs anyway -- `create-for-rbac` mints a
+  // password every time. The writer takes the default secret and the recipient
+  // is an app registration plus a service principal, so no credential is minted
+  // for a principal that only has to receive one assignment.
+  it("creates the writer with the default secret and the recipient without one", () => {
+    const setup = RUNBOOKS.slice(
+      RUNBOOKS.indexOf("### 3. Verify the filter with a real trigger"),
+      RUNBOOKS.indexOf("**Status:** written 2026-12-10"),
+    );
+    assert.equal(
+      /^\s*[^#\n]*--create-password/m.test(setup),
+      false,
+      "the page should not depend on a CLI flag added in 2.72",
+    );
+    assert.match(
+      setup,
+      /az ad sp create-for-rbac --name foundry-alert-filter-test -o json/,
+    );
+    // The recipient is built without `create-for-rbac`, which cannot mint
+    // nothing: an app registration plus a service principal, no credential.
+    assert.match(
+      setup,
+      /az ad app create --display-name foundry-alert-test-recipient[\s\S]{0,80}--query appId -o tsv/,
+    );
+    assert.match(setup, /az ad sp create --id "\$TEST_RECIPIENT_APP_ID"/);
+  });
+
   // Comment 2 on PR #681: a test principal with no role gets `AuthorizationFailed`
   // at rg-foundry, the alert only matches `Succeeded`, so no mail ever arrives and
   // the procedure then blames the filter. The grant and its removal are both
