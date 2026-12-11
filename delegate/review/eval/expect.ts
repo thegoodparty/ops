@@ -724,11 +724,7 @@ const main = async () => {
 
   if (flags.gate !== undefined && mode !== "gate") throw new Error("--gate only applies to --mode gate");
   const all = readManifest(manifestPath);
-  // EVAL ONLY, do not merge: replay just the cases that errored on Bedrock.
-  const targeted = mode === "replay" && flags.case === undefined
-    ? "ops-plan-consistent-change,omni-2977-mrp-per-tract-on-request,omni-2747-sms-cutoff-null-kickoff,omni-2594-free-texts-stamp-before-cas,omni-3370-contact-upload-body-cap,omni-3023-mrp-read-on-home-load"
-    : flags.case;
-  const cases = selectCases(all, { case: targeted, split: flags.split });
+  const cases = selectCases(all, { case: flags.case, split: flags.split });
   if (cases.length === 0) {
     throw new Error(`no case matches${flags.case ? ` --case ${flags.case}` : ""}${flags.split ? ` --split ${flags.split}` : ""}`);
   }
