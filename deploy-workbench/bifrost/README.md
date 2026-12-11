@@ -398,7 +398,7 @@ the account's `aws/ssm` key — either a wildcard key resource or a deploy-time
 **Advanced** tier, which holds 8 KiB, since step 1 of
 [`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md) moved
 it there: the standard tier's 4 KiB did not hold the Azure provider block that
-plan adds. The file is **4,598 bytes**, so there are **3,594 bytes** left rather
+plan adds. The file is **4,648 bytes**, so there are **3,544 bytes** left rather
 than the 407 the standard tier gave — and rather than the room one earlier
 version of this paragraph claimed. The 4 KiB room was recovered rather than
 always there: the file sat at 4,085 bytes, 11 under that ceiling, until the

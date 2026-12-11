@@ -93,6 +93,15 @@ export const WORKBENCH_MODELS: BedrockModel[] = [
     note: "moved to the global profile on 2026-11-04, about 10% cheaper than the geo profile; the us. profile was added 2026-10-01 and removed with the rollover",
   },
   {
+    // Not a fleet model: gp-api's SMS review judge runs on Sonnet 4.6 in
+    // production, and its expected-result evals have to run on the same model
+    // to mean anything, so engineers need it through the gateway.
+    id: "anthropic.claude-sonnet-4-6",
+    invokeId: "global.anthropic.claude-sonnet-4-6",
+    crossRegion: true,
+    note: "served so gp-api's SMS review evals can run on the model production uses",
+  },
+  {
     id: "anthropic.claude-opus-5-5",
     invokeId: "global.anthropic.claude-opus-5-5",
     crossRegion: true,

@@ -750,7 +750,7 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * commit; the file has since grown to 3,689, so the real figures are higher and
  * the conclusion is unchanged. Only a single deployment fit, at 4,061 with 35
  * bytes to spare, and §5.4 says a one-model fallback is not a fallback. The
- * file is 4,598 bytes today, so there are **3,594 bytes** of headroom under the
+ * file is 4,648 bytes today, so there are **3,544 bytes** of headroom under the
  * new ceiling rather than the 407 the standard tier left. The tier changes none
  * of the name, the type or the value, and no boot-only leaf moves with it, so
  * the change does not replace the task definition.
@@ -808,7 +808,7 @@ export const BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES = 4096;
  * The Advanced tier's content limit for `/bifrost/config`, in bytes.
  *
  * Named rather than written into a comment because `bifrost/config.json` is
- * 4,598 bytes today, which leaves 3,594 bytes of headroom: the margin is
+ * 4,648 bytes today, which leaves 3,544 bytes of headroom: the margin is
  * measured, so the suite fails when it is crossed rather than a reviewer. An
  * over-limit value is rejected by `PutParameter` rather than truncated, so the
  * apply fails loudly, but only after a merge. 8 KiB is the tier's own fixed

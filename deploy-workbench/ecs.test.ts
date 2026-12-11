@@ -1972,7 +1972,9 @@ describe("bifrost ecs", () => {
     // interval, then on 2026-12-07 after both providers took a `network_config`:
     // 4,121 bytes, 4,071 of headroom under the new ceiling, where the standard
     // tier gave 407 before the Ergo swap. Step 5 of the same plan added the
-    // Azure provider block on 2026-12-10: 4,598 bytes, 3,594 of headroom. The
+    // Azure provider block on 2026-12-10: 4,598 bytes, 3,594 of headroom.
+    // Claude Sonnet 4.6 joined the Bedrock key on 2026-12-11: 4,648 bytes,
+    // 3,544 of headroom. The
     // number is asserted rather than left to a comment, because the failure
     // mode of getting it wrong is a rejected `PutParameter` in an apply that
     // has already merged. The step-5 block is the cheapest form it can take —
@@ -1996,8 +1998,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      3594,
-      "the 3,594-byte headroom in the ecs.ts comment block must be the measured one",
+      3544,
+      "the 3,544-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

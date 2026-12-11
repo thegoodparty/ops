@@ -192,6 +192,10 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * $1.00 / $3.00 against GLM 5.3's $1.68 / $5.28, with Kimi K3.1 still holding
  * the frontier open-weight slot. The class stays at eight either way, which is
  * the size the weekly review aims for.
+ *
+ * Claude Sonnet 4.6 is a ninth entry and sits outside that count: it is not a
+ * fleet model. gp-api's SMS review judge runs on it in production, and its
+ * evals must run on the same model, so engineers reach it through the gateway.
  */
 const SERVED_MODEL_CLASSES: Record<string, string[]> = {
   bedrock: [
@@ -203,6 +207,7 @@ const SERVED_MODEL_CLASSES: Record<string, string[]> = {
     "global.anthropic.claude-haiku-5-5",
     "global.xai.grok-4.7",
     "global.amazon.ergo-1.0",
+    "global.anthropic.claude-sonnet-4-6",
   ],
   fireworks: [
     // Fireworks' documented US-only ids are
