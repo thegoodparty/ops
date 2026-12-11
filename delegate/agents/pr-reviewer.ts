@@ -46,7 +46,7 @@ const REVIEW_WITH_PLAN_JSON_SCHEMA = z.toJSONSchema(ReviewWithPlanOutputSchema, 
  * one-line change to the worker's environment, and the code never moves.
  */
 export const bedrockReviewFor = (repo: string, env: NodeJS.ProcessEnv = process.env): boolean => {
-  const repos = (env.DELEGATE_BEDROCK_REPOS ?? "")
+  const repos = (env.DELEGATE_BEDROCK_REPOS ?? "*")
     .split(",")
     .map((name) => name.trim().toLowerCase())
     .filter((name) => name !== "");
