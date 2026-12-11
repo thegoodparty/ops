@@ -6,7 +6,7 @@ import { runAgent } from "../framework/agent";
 import { mintBedrockToken } from "../framework/bedrock-token";
 import type { AgentConfig, AgentResult, RunOverrides, SubagentCall, ToolCallHandler, TokenUsage } from "../framework/types";
 import { pathGuardHook } from "./guards";
-import { buildRepairPrompt, buildReviewPrompt, prReviewer, reviewerForBundle } from "../agents/pr-reviewer";
+import { bedrockReviewFor, buildRepairPrompt, buildReviewPrompt, onBedrock, prReviewer, reviewerForBundle } from "../agents/pr-reviewer";
 import { POSTMORTEM_SELECTOR, selectPostmortems } from "./postmortems";
 import type { SelectedPostmortem } from "./postmortems";
 import { promptDiff } from "./prompt-diff";
@@ -858,7 +858,9 @@ export const runReview = async (args: {
       headSha,
       trigger,
       agentVersion,
-      model: partial.model ?? prReviewer.model,
+      // The orchestrator's key as the switch routed it, so a record says which
+      // provider wrote the review.
+      model: partial.model ?? (bedrockReviewFor(repo) ? onBedrock(prReviewer) : prReviewer).model,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
       wallTimeMs: finishedAt.getTime() - startedAt.getTime(),

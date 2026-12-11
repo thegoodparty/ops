@@ -180,6 +180,7 @@ export const toolContentAsText = (prompt: Prompt): Prompt =>
     }
     if (message.role === "tool") {
       return {
+        ...message,
         role: "user" as const,
         content: message.content.flatMap((part) =>
           part.type === "tool-result"
