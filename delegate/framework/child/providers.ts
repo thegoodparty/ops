@@ -219,7 +219,7 @@ const keepToolContentWithoutTools: LanguageModelMiddleware = {
  * parse here logs the whole answer (`rawText`) and gets a repair turn.
  */
 export const BEDROCK_JSON_INSTRUCTION =
-  "When you give your final answer, reply with only one JSON object that matches this JSON schema, with no markdown fences and no other text:";
+  "When you give your final answer, reply with only one JSON object that matches this JSON schema, with no markdown fences and no other text. Include every field the schema requires and no field it does not list, and leave an optional field out rather than setting it to null:";
 
 /**
  * The JSON object in a final answer: from the first `{` to the last `}`, so
@@ -239,6 +239,84 @@ export const extractJsonObject = (text: string): string => {
  * answer is cut down to its object before the SDK parses and validates it
  * against the same schema. A step that calls tools is passed through untouched.
  */
+/**
+ * Drops closing brackets that close nothing open, and a `}` that closes the
+ * whole object while the answer goes on with `,`. Both eval runs on #690 that
+ * failed to parse did this: after the findings list the model wrote `}]}],"summary"`
+ * or `}]],"summary"`, one or two closers too many. Anything else is left as it
+ * was, so a real malformation still fails the parse and reaches the repair turn.
+ */
+export const dropStrayClosers = (text: string): string => {
+  const stack: string[] = [];
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") stack.push(ch === "{" ? "}" : "]");
+    else if (ch === "}" || ch === "]") {
+      if (stack[stack.length - 1] !== ch) continue;
+      if (stack.length === 1 && /^[\s\]}]*,/.test(text.slice(i + 1))) continue;
+      stack.pop();
+    }
+    out += ch;
+  }
+  return out;
+};
+
+type JsonSchema = { type?: string | string[]; properties?: Record<string, JsonSchema>; anyOf?: JsonSchema[]; oneOf?: JsonSchema[] };
+
+const allowsNull = (schema: JsonSchema | undefined): boolean =>
+  schema !== undefined &&
+  (schema.type === "null" ||
+    (Array.isArray(schema.type) && schema.type.includes("null")) ||
+    [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].some(allowsNull));
+
+/** Every definition the schema gives a top-level key, across its `anyOf`/`oneOf` branches. */
+const topLevelDefinitions = (schema: JsonSchema, key: string): JsonSchema[] =>
+  [schema, ...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].flatMap((branch) =>
+    branch.properties?.[key] !== undefined ? [branch.properties[key]] : [],
+  );
+
+/**
+ * The answer, made to parse and fit where a known slip stopped it: stray closers
+ * (`dropStrayClosers`) and a top-level field set to `null` where the schema does
+ * not allow null, which is how the model said "no plan" in #690 (`planConsistency:
+ * null` on a review with no plan). Returns the text unchanged when neither applies
+ * or the result still does not parse.
+ */
+export const repairJsonAnswer = (text: string, schema: unknown): string => {
+  let value: unknown;
+  let changed = false;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    try {
+      value = JSON.parse(dropStrayClosers(text));
+      changed = true;
+    } catch {
+      return text;
+    }
+  }
+  if (typeof value === "object" && value !== null && !Array.isArray(value) && typeof schema === "object" && schema !== null) {
+    for (const [key, field] of Object.entries(value)) {
+      if (field !== null) continue;
+      if (topLevelDefinitions(schema as JsonSchema, key).some(allowsNull)) continue;
+      delete (value as Record<string, unknown>)[key];
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(value) : text;
+};
+
 const promptOnlyJson: LanguageModelMiddleware = {
   specificationVersion: "v3",
   transformParams: async ({ params }) => {
@@ -258,7 +336,7 @@ const promptOnlyJson: LanguageModelMiddleware = {
       ...params,
       prompt,
       responseFormat: undefined,
-      providerOptions: { ...params.providerOptions, delegate: { promptOnlyJson: true } },
+      providerOptions: { ...params.providerOptions, delegate: { promptOnlyJson: true, schema: format.schema as never } },
     };
   },
   wrapGenerate: async ({ doGenerate, params }) => {
@@ -266,7 +344,7 @@ const promptOnlyJson: LanguageModelMiddleware = {
     if (params.providerOptions?.delegate?.promptOnlyJson !== true) return result;
     if (result.content.some((part) => part.type === "tool-call")) return result;
     const content = result.content.map((part) =>
-      part.type === "text" ? { ...part, text: extractJsonObject(part.text) } : part,
+      part.type === "text" ? { ...part, text: repairJsonAnswer(extractJsonObject(part.text), params.providerOptions?.delegate?.schema) } : part,
     );
     const original = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
     const extracted = content.map((part) => (part.type === "text" ? part.text : "")).join("");
