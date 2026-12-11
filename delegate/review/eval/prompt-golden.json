@@ -212,10 +212,15 @@
       "chars": 8175,
       "selector": "ca6dadf91003495f"
     },
+    "ops-park-eval-case": {
+      "review": "9cd8c67436a39a3f",
+      "chars": 2902,
+      "selector": "70a5627a97f086d2"
+    },
     "ops-plan-addition-unnamed": {
-      "review": "d423a4a9bcabfddf",
-      "chars": 24092,
-      "selector": "4d932bb058e30650"
+      "review": "73b2913d3d776027",
+      "chars": 24107,
+      "selector": "20e3c748d90f7b18"
     },
     "ops-plan-amends-itself": {
       "review": "2ad7aab18e1aa017",
@@ -236,6 +241,11 @@
       "review": "6e45dd6ff81d2519",
       "chars": 9876,
       "selector": "12d0a76e16c2c913"
+    },
+    "ops-review-reopened-pr": {
+      "review": "ca80a7ee30015bc5",
+      "chars": 3435,
+      "selector": "cd8943ebd6933f66"
     },
     "repeat-cpu-in-request": {
       "review": "8eb88276e88089b4",

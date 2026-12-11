@@ -4,10 +4,12 @@ import {
   buildRepairPrompt,
   buildReviewPrompt,
   prReviewer,
+  reviewerForBundle,
   REVIEW_OUTPUT_JSON_SCHEMA,
   REVIEW_OUTPUT_SCHEMA,
 } from "./pr-reviewer";
 import { prReviewerSubagents } from "./pr-reviewer-subagents";
+import { findSchemaProblem } from "../framework/child/schema-validator";
 import {
   BundleSchema,
   FindingSchema,
@@ -340,7 +342,7 @@ describe("the structured-output ask", () => {
     const requiredOf = (status: string) =>
       (branches.find((b) => b.properties?.status?.const === status)?.required ?? []) as string[];
     // Each branch owes its own fields, which the flat schema could not require.
-    assert.deepEqual(requiredOf("complete").sort(), ["findings", "status", "summary"]);
+    assert.deepEqual(requiredOf("complete").sort(), ["findings", "humanApproval", "status", "summary"]);
     assert.deepEqual(requiredOf("failed").sort(), ["reason", "status"]);
   });
 
@@ -348,7 +350,7 @@ describe("the structured-output ask", () => {
     // The plan's replacement for the old `required: ["status"]` assertion: the
     // schema is worth having if a genuine answer passes and a wrong shape does not.
     assert.ok(
-      ReviewOutputSchema.safeParse({ status: "complete", findings: [], summary: "ok" }).success,
+      ReviewOutputSchema.safeParse({ status: "complete", humanApproval: { required: false }, findings: [], summary: "ok" }).success,
     );
     assert.ok(ReviewOutputSchema.safeParse({ status: "failed", reason: "no diff" }).success);
     assert.equal(ReviewOutputSchema.safeParse({ status: "complete" }).success, false);
@@ -380,8 +382,21 @@ describe("the plan-gated schema fields", () => {
     assert.deepEqual(BundleSchema.parse({ ...baseBundle, plan }).plan, plan);
   });
 
+  it("requires a plan answer from the model only when a plan is supplied", () => {
+    const complete = { status: "complete", humanApproval: { required: false }, findings: [], summary: "Reviewed the change." };
+    const unplanned = reviewerForBundle(baseBundle).output?.schema;
+    const planned = reviewerForBundle({ ...baseBundle, plan }).output?.schema;
+    assert.equal(findSchemaProblem(unplanned, complete), undefined);
+    assert.match(findSchemaProblem(planned, complete) ?? "", /missing "planConsistency"/);
+    assert.equal(findSchemaProblem(planned, {
+      ...complete,
+      planConsistency: { verdict: "consistent", reasoning: "Implements step one." },
+    }), undefined);
+    assert.equal(findSchemaProblem(planned, { status: "failed", reason: "Review did not complete." }), undefined);
+  });
+
   it("accepts a complete output with or without planConsistency", () => {
-    const without = { status: "complete", findings: [], summary: "s" };
+    const without = { status: "complete", humanApproval: { required: false }, findings: [], summary: "s" };
     assert.equal(ReviewOutputSchema.parse(without).status, "complete");
     const withPlan = {
       ...without,
@@ -401,7 +416,7 @@ describe("the plan-gated schema fields", () => {
   });
 
   it("rejects a verdict outside the enum and an empty reasoning", () => {
-    const base = { status: "complete", findings: [], summary: "s" };
+    const base = { status: "complete", humanApproval: { required: false }, findings: [], summary: "s" };
     assert.equal(
       ReviewOutputSchema.safeParse({
         ...base,

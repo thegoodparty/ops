@@ -103,19 +103,33 @@ export const PlanConsistencySchema = z.discriminatedUnion("verdict", [
 ]);
 export type PlanConsistency = z.infer<typeof PlanConsistencySchema>;
 
+export const HumanApprovalSchema = z.discriminatedUnion("required", [
+  z.object({ required: z.literal(false) }),
+  z.object({ required: z.literal(true), reason: z.string().trim().min(1) }),
+]);
+
+const CompleteReviewOutputSchema = z.object({
+  status: z.literal("complete"),
+  humanApproval: HumanApprovalSchema,
+  findings: z.array(FindingSchema),
+  summary: z.string().min(1),
+  planConsistency: PlanConsistencySchema.optional(),
+});
+const FailedReviewOutputSchema = z.object({
+  status: z.literal("failed"),
+  reason: z.string().min(1),
+});
+
 export const ReviewOutputSchema = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("complete"),
-    findings: z.array(FindingSchema),
-    summary: z.string().min(1),
-    planConsistency: PlanConsistencySchema.optional(),
-  }),
-  z.object({
-    status: z.literal("failed"),
-    reason: z.string().min(1),
-  }),
+  CompleteReviewOutputSchema,
+  FailedReviewOutputSchema,
 ]);
 export type ReviewOutput = z.infer<typeof ReviewOutputSchema>;
+
+export const ReviewWithPlanOutputSchema = z.discriminatedUnion("status", [
+  CompleteReviewOutputSchema.extend({ planConsistency: PlanConsistencySchema }),
+  FailedReviewOutputSchema,
+]);
 
 // Records written before the justification requirement carry an `inconsistent`
 // or `unclear` answer with only a verdict and reasoning. They still parse and
@@ -137,6 +151,8 @@ export type StoredPlanConsistency = z.infer<typeof StoredPlanConsistencySchema>;
 export const StoredReviewOutputSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("complete"),
+    // Older records predate the required answer.
+    humanApproval: HumanApprovalSchema.optional(),
     findings: z.array(FindingSchema),
     summary: z.string().min(1),
     planConsistency: StoredPlanConsistencySchema.optional(),

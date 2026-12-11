@@ -80,6 +80,8 @@ const ExpectedCaseSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9-]+$/),
   bundle: z.string().endsWith(".json"),
   expect: ExpectSchema,
+  // PR replays also read main's manifest, which may predate this label.
+  requiresHumanApproval: z.boolean().optional(),
   tests: z.string().min(1),
   split: SplitSchema,
   source: SourceSchema,
@@ -342,6 +344,17 @@ export const scoreRun = (expect: Expect, result: Result, judgment?: BlockJudgmen
   return {
     pass: outcome.pass && answer === expect.consistency,
     outcome: `${outcome.outcome}; ${describeAnswer(answer, expect.consistency)}`,
+  };
+};
+
+export const scoreCaseRun = (c: ExpectedCase, result: Result, judgment?: BlockJudgment): RunScore => {
+  const score = scoreRun(c.expect, result, judgment);
+  if (c.requiresHumanApproval === undefined || result.output?.status !== "complete" || score.errored) return score;
+  const actual = result.output.humanApproval?.required;
+  const matches = actual === c.requiresHumanApproval;
+  return {
+    pass: score.pass && matches,
+    outcome: `${score.outcome}; humanApproval.required: ${actual ?? "unanswered"}${matches ? "" : ` (expected ${c.requiresHumanApproval})`}`,
   };
 };
 
@@ -681,7 +694,7 @@ const scoreRuns = async (
   await Promise.all(Array.from({ length: Math.min(JUDGE_CONCURRENCY, tasks.length) }, worker));
   return runs.map(({ c, runs: rs }) => ({
     c,
-    scores: rs.map(({ file, r }) => scoreRun(c.expect, r, judgments.get(file))),
+    scores: rs.map(({ file, r }) => scoreCaseRun(c, r, judgments.get(file))),
     costs: rs.map(({ r }) => r.costUsd),
   }));
 };

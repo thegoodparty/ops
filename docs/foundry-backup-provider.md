@@ -47,16 +47,21 @@
 > bootstrap costs one GUID substitution and no extra step — §7.1's widening had
 > not been run when the role changed. The two real differences between the
 > roles are recorded in §5.0, §7.1 item 14 and `runtime.ts` rather than glossed.
-> **Revised 2026-12-10, after the runtime app landed:** the `PrincipalId` re-run
-> §5.0 and step 4b make an acceptance item is **deferred by decision**, and the
-> compensating control is a declared Activity Log alert in
-> `deploy-azure/alerts.ts` rather than a sentence about one. It detects
-> `roleAssignments/write` by the deploy service principal at `rg-foundry`; it
-> does not prevent it, and §5.0 says so in the same paragraph that records the
-> deferral. Also in this revision: the deploy SP's `Monitoring Contributor` at
-> `rg-foundry` (§7.1's RBAC table), the deferral as a decision of record in §10
-> item 5a, and a runbook for the alert whose first step is the OTP verification
-> that has to happen **before** the first apply.
+> **Revised 2026-12-10, after the step applied:** the first live call through
+> the gateway showed that a Foundry deployment's wire name is not addressable
+> on its own — `gpt-6.2-sol` does not resolve, and `azure/gpt-6.2-sol` does —
+> because Bedrock serves `global.openai.gpt-6.2-sol` beside it. §5.2 records the
+> collision and the prefix rule, [`runbooks.md`](./runbooks.md)'s smoke test
+> sends the prefixed form, and the deployment itself is unchanged.
+> **Revised the same day, by decision:** the `PrincipalId` re-run of the deploy
+> SP's ABAC condition is deferred rather than done, so §5.0, §7.1 and §10 item 5a
+> now record an accepted residual, with an Activity Log alert as its only
+> compensating control. That alert is **declared**, not a paragraph about one:
+> `deploy-azure/alerts.ts` creates the `ActivityLogAlert` and its action group,
+> the deploy SP's `Monitoring Contributor` at `rg-foundry` is the grant that lets
+> `main` apply it (§7.1's RBAC table), and [`runbooks.md`](./runbooks.md) carries
+> the procedure — OTP verification **before** the first apply, then the
+> real-trigger check that proves the `caller` filter matches an event.
 > Repository facts were
 > read at `main` (`67a85d4`) and upstream facts at the pinned tag,
 > `maximhq/bifrost@transports/v2.4.0`
@@ -893,27 +898,24 @@ the scope:
 - **the assignment itself** is one reviewed resource in a Pulumi diff rather
   than an unbounded capability.
 
-**What the condition does not pin, and when it gets pinned.** It constrains the
-principal *type*, not the principal *id*. The deploy SP could therefore grant
-Foundry Owner at `rg-foundry` to a service principal other than the Foundry
-account's — including another app registration, or the deploy SP's own. A
-`PrincipalId` clause naming `foundryIdentityPrincipalId` would close that, and
-it cannot be used for the initial bootstrap: the identity does not exist until
-the first apply creates the account, so a condition naming its object id could
-never be created.
+**What the condition does not pin, and the decision not to pin it — taken
+2026-12-10.** It constrains the principal *type*, not the principal *id*. The
+deploy SP can therefore grant `Foundry Owner` or `Foundry User` at `rg-foundry`
+to **any service principal in the tenant**, not just the two this stack creates
+— including another app registration, or the deploy SP's own. A `PrincipalId`
+clause would close that, and it cannot be used for the initial bootstrap: the
+account identity does not exist until the first apply creates the account, so a
+condition naming its object id could never be created at all.
 
-**So the closing re-run is an acceptance item of step 4b, not an optional
-follow-up.** As soon as `pulumi stack output foundryIdentityPrincipalId` prints
-a value, the bootstrap is re-run with a `PrincipalId` clause naming it, and the
-grant stops being `(Foundry Owner, any service principal)` and becomes
-`(Foundry Owner, that one principal)`. Until that re-run the residual is live
-and this section, §7.1's table and step 4b all say so.
+**The re-run that would have closed it afterwards is deliberately deferred, not
+pending.** The widening was taken — both role definitions, `ServicePrincipal`
+recipients, as §7.1 records — and the `PrincipalId` pinning is **not** going to
+happen now. That is the decision of record, and it is written as an accepted
+residual rather than an open item because the difference matters: an open item
+reads as a control that will arrive, and this one will not.
 
-**That re-run is deferred by decision, and an Activity Log alert is the
-compensating control — decided 2026-12-10.** The engineer has chosen to leave
-the `PrincipalId` clause off for now; §10 item 5a records the deferral, the date
-and what compensates for it. What compensates is a **declared resource**, not a
-paragraph: `deploy-azure/alerts.ts` creates an `azure-native:monitor`
+**What compensates for it is a declared resource, not a paragraph.**
+`deploy-azure/alerts.ts` creates an `azure-native:monitor`
 `ActivityLogAlert` at `rg-foundry` whose condition is category
 `Administrative`, operationName `Microsoft.Authorization/roleAssignments/write`,
 status `Succeeded`, and caller = **the deploy service principal's object id** —
@@ -942,7 +944,9 @@ without anybody watching a dashboard. The pinned condition refuses the write.
 Night and day, and no sentence here or in the runbook may say the alert closes
 the residual: it makes the residual observable, and it makes the one write
 visible in a reviewed diff if somebody deletes the rule. That is why §10 item 5a
-keeps the re-run as the thing that closes this rather than replacing it.
+keeps the row as the decision of record rather than deleting it: the re-run is
+still what would *close* the residual, it is deferred rather than done, and
+deleting the row would erase the thing a later reader needs to find.
 
 **And it is the only compensating control, which is the number to hold onto.**
 Nothing else in this deployment watches `roleAssignments/write`: the ABAC
@@ -982,20 +986,64 @@ throwaway principals. The grant is temporary and holds at the resource group,
 which is the same authority §7.1's own bootstrap gives the deploy SP; it is not
 a new standing grant and nothing in this plan's RBAC table changes.
 
-**Step 4c widens that condition by one role definition, and the residual with
-it — added 2026-12-10.** The runtime identity's `Foundry User` grant is declared
-by the same pipeline, so the deploy SP's condition now admits both role
-definitions. The residual is therefore *two* roles at this one resource group,
-to any service principal in the tenant; it is not a new kind of residual, and it
-does not reach outside `rg-foundry`. **Do the `PrincipalId` re-run once, after
-step 4c, with both ids** —
-`foundryIdentityPrincipalId` and `foundryRuntimeServicePrincipalObjectId`, both
-stack outputs — rather than doing it twice and re-creating the assignment a
-second time. A bootstrap that pins one id and leaves the other unpinned is
-narrower in appearance and not in effect. **As of 2026-12-10 that re-run is
-deferred (§10 item 5a), so the two-role residual is the live state and the
-alert above is what watches it.**
+The residual is broader than the role set suggests, and the second half of it is
+what a reader should take away. Held together with the admin-consented
+`Application.ReadWrite.OwnedBy` on the same identity, anything running as the
+deploy SP can:
 
+1. **create an app registration and its service principal** — neither is a
+   Pulumi resource, so nothing in this stack's state records them and nothing
+   here reaps them;
+2. **grant that principal `Foundry Owner`** at `rg-foundry`, because the role is
+   pinned and the recipient type is pinned but the recipient is not;
+3. **leave both in place when the commit that created them is reverted.** A
+   `git revert` that removes a `deploy-azure/` change removes the declared
+   resources; it cannot remove a directory object or a role assignment the
+   pipeline made outside state, and the condition does not stop the assignment
+   from being re-made by hand or by a later run.
+
+So the exposure is not "one role, mis-assigned". It is **a path to a durable
+principal with owner-level data-plane access on the account**, reachable by
+whoever holds the deploy identity, and the Azure resources involved outlive the
+repository change that produced them. It does not reach outside `rg-foundry`;
+the role set and the scope do hold. That bound is real, and it is the whole of
+what the condition buys.
+
+**The compensating control is an Activity Log alert on
+`roleAssignments/write` at `rg-foundry`, and it is the only one.** The decision
+relies on that alert existing. **It is declared in this repository as of
+2026-12-11** — `deploy-azure/alerts.ts` creates the `ActivityLogAlert` and its
+action group, `index.ts` wires them, and `alerts.test.ts` pins the four
+conditions and the caller guard. That is a change from the state this paragraph
+described when the decision was recorded, and it was a separate change on
+purpose: the deferral was decided first and the resource landed after it.
+
+**Declared is not verified, and the gap that remains is smaller and specific.**
+No `pulumi preview` or apply of the stack has been run, so whether
+`main` accepts the template is unobserved; the receiver's one-time passcode has
+not been completed, so mail is not yet proven to arrive; and the `caller` filter
+has not been matched against a real event — which is the only thing that proves
+it is not filtered on the client id by mistake. The first two are prerequisites
+the runbook puts before the first apply and after it, and the third is its
+real-trigger check. The mechanism's own limit is worth
+saying in the same breath: it notices a write *after* it happens and prevents
+nothing, so it converts a silent escalation into a noisy one — which is the
+honest description of the trade.
+
+**Step 4c widened the condition by one role definition, and the residual with
+it — added 2026-12-10.** The runtime identity's `Foundry User` grant is declared
+by the same pipeline, so the deploy SP's condition admits both role definitions,
+`c883944f-8b7b-4483-af10-35834be79c4a` (Foundry Owner) and
+`53ca6127-db72-4b80-b1b0-d745d6d5456d` (Foundry User). The residual described
+above is therefore two roles rather than one, at this one resource group, to any
+service principal in the tenant. The set's size is unchanged by the choice,
+which is why swapping the second GUID was a substitution rather than a new
+bootstrap — and it is the reason the second role adds no new kind of exposure:
+a `Foundry User` recipient gets the account's whole data plane, which
+`Foundry Owner` already carries.
+
+**As of 2026-12-10 that re-run is deferred (§10 item 5a), so the two-role
+residual is the live state and the alert above is what watches it.**
 **And the runtime grant is `Foundry User`, which is the consequence of this
 section's `kind` decision rather than a separate one — decided 2026-12-10.**
 The account is a Foundry resource so that §5.2's Grok and DeepSeek rows are
@@ -1032,8 +1080,9 @@ it is this one.
 
 What is *not* true is that the grant lets the SP assign an arbitrary role to an
 arbitrary principal at `rg-foundry`: the role is pinned, and the recipient type
-is pinned. What is true is that the recipient *id* is not, for the bootstrap
-window, and no sentence here reads as though it were.
+is pinned. What is true is that the recipient *id* is not, and the decision is
+that it stays that way — the paragraph above is the residual that leaves, stated
+as accepted rather than as a control still to come.
 
 What remains is that the pipeline may delete this one assignment and recreate
 it, which is what keeping a declared resource means. Narrowing it further would
@@ -1108,6 +1157,59 @@ unverified one is the fleet's default model. So the honest one-line summary is
 that **an Azure fallback built to this decision can substitute the OpenAI, xAI
 and (probably) Moonshot classes, and cannot substitute any Claude class or,
 until it is confirmed, the fleet's own default.**
+
+**A deployment's wire name is not globally unique on this gateway, and the
+prefix is the caller's job — established 2026-12-10, on the first deployment.**
+[`utils/foundry-models.ts`](../utils/foundry-models.ts)'s `deployment` field is
+the id `config.json` routes to, and the one deployment that exists,
+`gpt-6.2-sol`, sits beside a Bedrock class with a similar name: `config.json`
+lists `gpt-6.2-sol` under `azure` and `global.openai.gpt-6.2-sol` under
+`bedrock`. Those are different strings, so a request naming the bare deployment
+is not a name the router can settle on a provider from, and the gateway refuses
+it **after** governance has allowed it:
+
+```
+400 {"is_bifrost_error":false,"error":{"message":"could not auto resolve a
+provider for the request, please specify a provider explicitly"},
+"extra_fields":{"routing_info":{},"original_model_requested":"gpt-6.2-sol",
+"resolved_model_used":"gpt-6.2-sol","request_type":"chat_completion"}}
+```
+
+The same key and body with `"model": "azure/gpt-6.2-sol"` succeeded against the
+live gateway. A `provider/` prefix is Bifrost's documented disambiguation —
+`/v1`'s `model` is `provider/model` — and it is what
+[`runbooks.md`](./runbooks.md)'s Foundry smoke test now sends. **The prefixed
+form is not a second deployment and the deployment does not change for it**:
+the name stays the wire id that `foundryDeploymentNames()` gives the gateway
+key, and prefixing happens on the caller's side of the wire.
+
+What is **observed** is the pair above: unprefixed fails, prefixed succeeds, on
+the live gateway, with the key's allowlist unchanged. What is **not** observed
+is the catalogue state behind the refusal. A pinned-image boot on 2026-12-10 did
+resolve the same bare name to `azure` once the key permitted that provider — it
+reached the adapter and failed on the sentinel credential — so the bare name is
+not categorically unresolvable; it depends on what the live model catalogue
+lists at the time. That is precisely why the prefix is the rule and not a
+workaround for one bad catalogue entry: it removes the question.
+
+**This is a routing failure, and a `provider_blocked` is a governance one, which
+makes them opposites that read alike.** `provider_blocked` means the virtual key
+is not permitted to reach `azure` at all: the request never reaches routing and
+the fix is the key's `provider_configs`. The auto-resolve error means the key
+*is* permitted, governance allowed the request, and the router then found no
+single provider for the name — nothing was called either time, which is why the
+two are easy to conflate at 3am, but only one of them is about the credential.
+[`runbooks.md`](./runbooks.md)'s failure table draws the same distinction, and
+it draws it because this happened.
+
+**The question is not specific to Sol.** Every row above whose Azure deployment
+name equals or resembles a served Bedrock class lands in the same place:
+`grok-4.7` is served as `global.xai.grok-4.7`, so a promotion of it should
+expect its clients to name `azure/grok-4.7` rather than the bare deployment, and
+its smoke test should be written with the prefix rather than discovered without
+it. The check that settles a row is `config.json`: where a Foundry deployment
+name and a Bedrock class both appear, the bare name is not addressable and the
+prefix is required.
 
 ### 5.3 "Equivalent" means nearby capability, not the same weights
 
@@ -1460,7 +1562,7 @@ the Policy assignments deliberately *outside* its authority.
 | Identity | Role | Scope | Why this one |
 |---|---|---|---|
 | Deploy SP | `Cognitive Services Contributor` | the Foundry resource group | Creates and updates the account and its deployments. Cannot create a role assignment, cannot touch another resource group |
-| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Foundry User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Foundry User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant; that is the residual §5.0 states. This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below). **The bootstrap is then re-run with a `PrincipalId` clause** once both runtime and account ids exist, which step 4c makes the point to do it — §5.0 and step 4b make that an acceptance item, not an option, and §5.0 says to pin `foundryIdentityPrincipalId` and `foundryRuntimeServicePrincipalObjectId` in that one re-run rather than re-creating the assignment twice |
+| Deploy SP | `Role Based Access Control Administrator`, **ABAC-conditioned to (Foundry Owner and Foundry User, service-principal recipients)** | the Foundry resource group | The one grant that lets the pipeline write *both* role assignments this stack declares: the account identity's `Foundry Owner` (§5.0) and the runtime SP's `Foundry User` (§7.1 item 14, step 4c). Two clauses bound it: only assignments of those two role definitions at `rg-foundry` — not `Owner`, not a policy assignment, not another role — **and only to a `ServicePrincipal` recipient**. It is not pinned to the recipients' own object ids, so the SP could still grant either role to *another* service principal in the tenant. **Decided 2026-12-10: the `PrincipalId` re-run that would have pinned them is deferred, not pending, and §5.0 records the accepted residual** — the deploy SP can write a role assignment to a principal it invented, and the `Application.ReadWrite.OwnedBy` row below is what lets it invent one. The compensating control the decision relies on is an Activity Log alert on `roleAssignments/write` at `rg-foundry`, **declared in `deploy-azure/alerts.ts` as of 2026-12-11** and not yet verified against a real event (§5.0 says which parts are observed and which are not). This is a **one-time human bootstrap**, not a CI permission (`az role assignment create` below) |
 | Deploy SP | `Monitoring Contributor` | the Foundry resource group | **Added 2026-12-10, and it exists for one resource pair and nothing else**: the Activity Log alert and the action group in `deploy-azure/alerts.ts`, the compensating control for the deferred `PrincipalId` re-run (§5.0, §10 item 5a). It is **broader than the one action this needs, and that is a stated choice rather than an oversight**: Azure's built-in-role page (read 2026-12-10) lists `*/read` over all control-plane information plus `*` actions over every Azure Monitor family — action groups, activity log alerts, metric and scheduled-query rules, data collection rules, diagnostic settings, workbooks — and there is no narrower built-in that writes an alert and an action group. Two things bound it where it matters: it carries **no `Microsoft.Authorization/*/write`**, so it cannot touch the deploy SP's own grant or either Foundry role assignment, and its actions are an enumerated list rather than `*`, so the Foundry resource family is untouched. **The residual it brings is that it could edit or disable the alert this PR declares** — which is why the alert is a reviewed resource rather than a portal rule, and why `deploy-azure/` (unlike `/deploy/`, `/deploy-org/`, `/deploy-workbench/` and `/deploy-infrastructure/`) is **not** on `.github/CODEOWNERS`'s de-own list: every change to it needs a human on `@thegoodparty/gp-contrib`, and the reviewer bot's approval cannot merge one. Granted in the portal by the engineer, standing, the way §7.1's other Azure grants are; unlike the `Role Based Access Control Administrator` row it needs **no re-run** |
 | Deploy SP | Microsoft Graph application permission `Application.ReadWrite.OwnedBy`, **admin-consented** | tenant (Graph) | The only directory authority the pipeline holds, and the one thing an Azure RBAC role cannot give it: an app registration is a **Graph** object, so creating one needs a Graph permission, not a role assignment. `OwnedBy` is the least-privileged choice — it can create applications and fully manage the ones it owns, and cannot touch any app it does not — where `Application.ReadWrite.All` can manage every app in the tenant. `Application.ReadWrite.OwnedBy` is the *least privileged* permission for both `POST /applications` and `POST /servicePrincipals` on Microsoft's own API pages. **Admin consent is required** (the permission reference lists `AdminConsentRequired: Yes`), so this too is a one-time human act, and it blocks step 4c's merge |
 | Deploy SP | ~~`Resource Policy Contributor`~~ | — | **Rejected by step 4.** It can assign policy and therefore also *undo* it, which is the residual below; and once the assignments are the human bootstrap identity's, the deploy SP has no reason to hold it |
@@ -1514,10 +1616,13 @@ FOUNDRY_USER_ID=53ca6127-db72-4b80-b1b0-d745d6d5456d
 #     Foundry Owner to any principal in the tenant — including an app
 #     registration outside this project. Microsoft's "constrain roles and
 #     principal types" template is the source for it;
-#   - it is deliberately NOT pinned to foundryIdentityPrincipalId: the identity
-#     does not exist until the first apply creates the account, and a
-#     PrincipalId clause naming an id that does not exist yet would make the
-#     bootstrap unrunnable. See §5.0 for the residual that leaves.
+#   - it is deliberately NOT pinned to foundryIdentityPrincipalId, and it will
+#     not be: the identity does not exist until the first apply creates the
+#     account, so a PrincipalId clause naming an id that does not exist yet
+#     would make the bootstrap unrunnable — and the later re-run that would have
+#     added the clause is deferred by decision (2026-12-10), not pending. See
+#     §5.0 for the accepted residual, which includes principals the deploy SP
+#     can create itself through the Graph permission in the row above.
 #
 # **This is a replacement, not an edit.** A role assignment's condition is a
 # property of the assignment, and `az role assignment create` generates a fresh
@@ -2306,6 +2411,19 @@ credential is not Pulumi's to see, a session that adds a second one during a
 rotation does not make an apply want to remove it, and §7.3's rotation reads the
 way it now does.
 
+**That reasoning is tested in the unit sense and unobserved in the command
+sense, as of 2026-12-10.** `runtime.test.ts` pins the absence of a `password`
+block and the presence of the ignore, so the program cannot quietly change shape.
+What has not happened is the observation that settles it: a `pulumi preview` on
+`organization/azure/main` run **after** the real secret was minted, reporting no
+changes. That check belongs to step 4c's acceptance and step 6's, and neither
+has been run, because this repository has no `pulumi` binary — previews for the
+stack arrive at the next `deploy-azure` apply or with step 8's PR previews,
+whichever is first. Until one of those reports it, the claim that an apply will
+not plan to remove the hand-minted credential rests on the mechanism and its
+test, and §7.3 and §11 say the same rather than speaking as though the check had
+passed.
+
 **That hand-write is the current state of the world, not the destination.** A
 safe way to get a minted secret from Entra to `bifrost/gateway` without it
 touching state or a terminal is being built elsewhere, and **it is not in this
@@ -2465,6 +2583,32 @@ operation Pulumi neither sees nor reverts. **Anything that touches credentials o
 this app must stay outside the stack**: a `password` block, a
 `azuread.ApplicationPassword`, or a `rotateWhenChanged` wiring are all the same
 mistake, and `runtime.test.ts` pins their absence.
+
+**The rotation above has never been run end to end, and the check that proves
+`ignoreChanges` works has not been run either — as of 2026-12-10.** Both
+statements are about the same gap and it is worth being exact about what is
+missing, because a plan that overstates this is a plan whose next reader trusts
+a procedure nobody has exercised:
+
+- **No rotation has been carried through this section's three acts** against the
+  live gateway. The ordering is believed correct from the repository — the
+  credential is built when the task starts (`NewAzureProvider` constructs the
+  clients at boot and `getOrCreateAuth` is what reaches
+  `azidentity.NewClientSecretCredential`), `fill-secrets.sh --force` is the only
+  path that rewrites an existing key, and `--force-new-deployment` is what rolls
+  the task — and the failure it guards is understood. Understanding a failure
+  mode is not the same as having survived one, and `runbooks.md` says the same
+  where an operator will meet it.
+- **`pulumi preview` on `organization/azure/main` has not been observed to
+  report no changes after a secret was minted.** That observation is the whole
+  proof of `ignoreChanges`: the mechanism and the unit test that pins the absence
+  of a `password` block are tested, the command's verdict on a real state file
+  is not. It arrives at the next `deploy-azure` apply, or when previews are wired
+  for this stack in step 8 — whichever is first. Until then the claim in this
+  paragraph and in §11 is **unproven in practice**, which is why both say it.
+
+The undecided half is unchanged by that: a credential exists and works (§7.2), a
+rotation is not rehearsed, and the first real rotation is the rehearsal.
 
 The trap itself is unchanged and so is the lever: the credential is read at task
 start, so **writing the secret without `--force-new-deployment` is the silent
@@ -2907,19 +3051,19 @@ workflows" — and the consumer lands once it is applied.
      resource. Running `deploy.yml` cannot substitute: that policy is an AWS IAM
      document and AWS IAM grants no Azure permission (§5.0).
 
-   **The one control this step does not close, and it is an acceptance item
-   rather than a note.** The bootstrap condition pins the role definition and the
-   recipient *type*, not the recipient *id*, so the deploy SP can still grant
-   Foundry Owner at `rg-foundry` to another service principal, including itself
-   (§5.0). **Closing it is part of this step, not a maybe-later:** after the
-   apply, once `pulumi stack output foundryIdentityPrincipalId` prints a value,
-   re-run the bootstrap with a `PrincipalId` clause naming that id — Microsoft's
-   "constrain roles and specific principals" template — so the grant is
-   `(Foundry Owner, that one principal)` and no longer `(Foundry Owner, any
-   service principal)`. Until that re-run, the SP holds a wider grant than this
-   step's intent, and the second acceptance bullet below says so. An Activity
-   Log alert on `roleAssignments/write` by this principal is the fallback if the
-   re-run is deferred, and it is a weaker control.
+   **The one control this step does not close, and it is now an accepted
+   residual rather than an acceptance item.** The bootstrap condition pins the
+   role definition and the recipient *type*, not the recipient *id*, so the
+   deploy SP can grant Foundry Owner at `rg-foundry` to another service
+   principal, including itself (§5.0). The re-run that would have pinned the
+   ids with a `PrincipalId` clause — Microsoft's "constrain roles and specific
+   principals" template — **is deferred by decision on 2026-12-10, not pending**,
+   and §5.0 records what that leaves: a deploy SP that can mint a principal
+   through its Graph permission, grant it Foundry Owner or `Foundry User`, and
+   leave both behind. The compensating control the decision relies on is an
+   Activity Log alert on `roleAssignments/write` at `rg-foundry`, which nothing
+   in this repository declares and nobody has verified from it; §5.0 says so in
+   as many words rather than implying the alert is in place.
 
    **What this step did not do:** no deployments. The account was then on a
    subscription with zero quota, as of 2026-12-04, so `createDeployments` was
@@ -3300,6 +3444,10 @@ trace and uncapped spend.
    with the real credential in place), and `az ad app credential list --id
    "$CLIENT_ID" --query '[].keyId' -o tsv` names the credential that is in use, so
    the next rotation has something to delete by id rather than by guess (§7.3).
+   **That preview check is unverified as of 2026-12-10**: no `pulumi preview` on
+   this stack has been run since the secret was minted, and §7.2's note says what
+   that leaves unproven. The step's status is the ClickUp record above, not this
+   paragraph.
 
    **Rollback:** blank the secret to the sentinel, `--force-new-deployment`, and
    the gateway is back to step 5's state. A git revert does none of that, which
@@ -3429,8 +3577,7 @@ without it; tier 2 is what makes it usable; tier 3 is genuinely optional.
 | 3 | **Resource providers registered** on the subscription (`Microsoft.CognitiveServices` at minimum) | **Blocking** | Step 4 |
 | 4 | ~~**Policy assignments in place** before the first account~~ — **deferred 2026-12-04** (§7.1 item 4, §3.2a). When they are wanted: allowed locations (Deny, US list) and the permitted deployment SKU, at `rg-foundry` scope, not the subscription | **Not blocking** | Nothing today; the residual is stated in §7.1 item 4 |
 | 5 | **The runtime app registration** with a client secret, and `Foundry User` on the account. **Split on 2026-12-10:** the registration, its service principal and the grant are **satisfied by step 4c** (they are stack resources now); what remains in this row is the **client secret**, which the engineer mints on that app and writes by hand (§7.2, §7.3) | **Satisfied for the identity by step 4c**; the secret is **blocking** | Step 4c for the identity, step 6 for the secret. Step 4 still cannot assert the positive path, which needs a credential rather than an identity |
-| 5a | **The deploy SP's two new grants**: the `Role Based Access Control Administrator` condition widened to admit `Foundry User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration | **Blocking, human, before step 4c merges** (the grants themselves). **The `PrincipalId` re-run is deferred — see the note under this table** | Step 4c's apply. Commands in §7.1 item 8; without them the apply fails closed on `roleAssignments/write` or on `POST /applications` |
-| 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
+| 5a | **The deploy SP's two grants**: the `Role Based Access Control Administrator` condition widened to admit `Foundry User`, and Microsoft Graph `Application.ReadWrite.OwnedBy` admin-consented on the deploy app registration. **Satisfied 2026-12-10; the item is kept as the decision of record rather than deleted.** The widening was taken — both role definitions, `ServicePrincipal` recipients — and the permission was consented. What was **not** taken is the `PrincipalId` re-run that would have pinned the recipients, and that is now a **deliberate deferral, decided 2026-12-10, not an outstanding item**: the deploy SP can grant `Foundry Owner` or `Foundry User` at `rg-foundry` to any service principal in the tenant, which with the Graph permission means it can create such a principal, grant it, and leave both behind a reverted commit. **The compensating control is an Activity Log alert on `roleAssignments/write` at `rg-foundry`, declared in `deploy-azure/alerts.ts` as of 2026-12-11** — the decision relies on that alert, and §5.0 records which parts of it are observed and which are not | **Satisfied, nothing blocking** | Nothing. Neither the apply nor any later step waits on it; §5.0 carries the accepted residual || 6 | **The deployment names** confirmed against the portal, because they are wire ids in `config.json` | **Blocking** | Step 5 |
 | 7 | **Quota** for those deployments on Global Standard. **Satisfied 2026-12-09 for `gpt-6.2-sol`:** Tier 1, 250,000 TPM, allocated 2026-12-07 (§3.2b). Per-model allocation for the other §5.2 classes is **unconfirmed** — §5.4's catalogue sweep has not been run | **Satisfied for step 4's deployment**; unconfirmed for the rest | Nothing for step 4's deployment or step 6's smoke call; phase 3's promotions still need their own per-model check |
 
 **Item 5a carries a deferral, and it is a decision of record rather than an
@@ -3493,6 +3640,18 @@ test. Everything above proves the *negative* — that nobody can reach it — an
 almost nothing proves the positive until phase 4's smoke call. Accepted, with the
 mitigation that phase 4 does not close until the smoke call has been run by the
 person who will run it under pressure.
+
+**Since 2026-12-10 the positive half has one real data point, and only one.** The
+engineer's hand-minted call to `gpt-6.2-sol` through the live gateway succeeded,
+addressed as `azure/gpt-6.2-sol`, and `usage-export` recorded a non-zero `cost`
+for it. That is enough to show the credential chain, the network path, the
+`azure` permit and the OpenAI surface of the `Foundry User` grant all work; it is
+not enough to say the fallback has been exercised, because nothing has been
+failed over *to* it. Two claims that look settled and are not: **no rotation has
+been run end to end**, and **the `ignoreChanges` check — a `pulumi preview`
+reporting no changes after the secret was minted — has not been observed**. §7.2
+and §7.3 record both, and the runbook says the same where an operator meets
+them.
 
 **Every claim in §2 about the enforcement path is read from the pinned tag, not
 run.** The two that would hurt if they are wrong are the per-attempt re-check
@@ -3561,7 +3720,11 @@ reading is the proof.
 **The secret-rotation trap** — §7.3. Decision: `--force-new-deployment` in the
 runbook. Unchanged by step 4c, except that `ignoreChanges` is now what keeps an
 apply from reverting the hand-minted secret, and a preview that plans a change to
-the app registration after a mint is a bug rather than a rotation.
+the app registration after a mint is a bug rather than a rotation. **That last
+claim is unverified in practice as of 2026-12-10**: no `pulumi preview` on
+`organization/azure/main` has been observed after a secret was minted, and no
+rotation has been run end to end. §7.3 states the gap and the runbook repeats it
+where an operator will meet it; the mechanism is tested, the observation is not.
 
 **The cost blind spot, which is worse than "the AWS budget cannot see Azure
 spend".** Three separate gaps:
@@ -3701,16 +3864,16 @@ step; 4 and 5 are recorded so a choice is not made by accident later.
    service-principal recipient (§5.0, §7.1). **It is not pinned to that
    assignment only**: the condition has no `PrincipalId` clause, so the SP can
    grant Foundry Owner at `rg-foundry` to another service principal, itself
-   included. That is stated in §5.0 rather than glossed, and the follow-up that
-   closes it is an acceptance item of step 4b. **As of 2026-12-10 the condition
+   included. That is stated in §5.0 rather than glossed, and **the follow-up that
+   would close it was deliberately dropped on 2026-12-10** — the accepted
+   residual is §5.0's now, with an Activity Log alert on `roleAssignments/write`
+   as the control the decision relies on. **As of 2026-12-10 the condition
    admits two role definitions rather than one**, because step 4c's runtime
    assignment is the pipeline's too — so the residual is now "either of two roles,
    to any service principal in the tenant" rather than "one role, to any service
    principal". The two are Foundry Owner and `Foundry User` — the runtime grant
    §5.0 argues for — and the set's size is unchanged by that choice, which is why
-   swapping the second GUID is a substitution rather than a new bootstrap. The
-   `PrincipalId` follow-up is the same fix and now has two ids to
-   pin, which is why it is better done once after step 4c than twice. The *Policy
+   swapping the second GUID is a substitution rather than a new bootstrap. The *Policy
    assignment* half is
    **still open and still manual**, for two reasons that did not apply to the
    role assignment: a policy assignment needs `policyAssignments/write`, a

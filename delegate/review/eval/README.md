@@ -50,7 +50,7 @@ Comment `delegate eval` on any ops PR, with nothing after it. The workflow:
 
 **Cost and time:** each replay is a full `claude-opus-5-5` agent run at roughly $1.50. Main's side is cached, so it costs that only after a change to main's agents, framework or review code. The two sides replay one after the other rather than at the same time, so an eval's wall time is the PR's side plus whatever main still has to replay, which is usually only the cache pull. Main still runs after a PR replay that failed, so the runs that did finish are read against a trusted baseline; it is skipped only when `prepare` failed or the run was cancelled.
 
-**Cases:** each entry in `expected/manifest.json` names an `id`, a `bundle` file holding the PR's input, what is `expected` of the review, and what the case `tests`.
+**Cases:** each entry in `expected/manifest.json` names an `id`, a `bundle` file holding the PR's input, what is `expected` of the review, and what the case `tests`. `requiresHumanApproval` is the expected value of `output.humanApproval.required`. The scorer checks it separately from the verdict on completed reviews; a missing answer is not `false`.
 
 **Repo settings the workflow needs:**
 

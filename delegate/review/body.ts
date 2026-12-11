@@ -1,5 +1,6 @@
 import { GATING_FLAG_REASON, type GatingFlag } from "./gating";
 import type { Decision, DecisionGating, FindingsVerdict } from "./gates";
+import type { ReviewOutput } from "./schema";
 
 const flagText = (flag: GatingFlag, g: DecisionGating): string => {
   const reason = GATING_FLAG_REASON[flag];
@@ -145,6 +146,7 @@ export const renderBody = (args: {
   droppedCount?: number;
   unparseableCount?: number;
   carriedForward: Array<{ id: string; path: string; line: number; url?: string }>;
+  humanApproval?: Extract<ReviewOutput, { status: "complete" }>["humanApproval"];
 }): string => {
   const parts: string[] = [];
   const sha7 = args.headSha.slice(0, 7);
@@ -188,6 +190,15 @@ export const renderBody = (args: {
       return cf.url ? `- [${label}](${cf.url})` : `- ${label}`;
     });
     parts.push(`${n} prior finding(s) still open:\n${bullets.join("\n")}`);
+  }
+
+  if (args.humanApproval?.required) {
+    const reason = args.humanApproval.reason.replace(/\s+/g, " ").trim();
+    // The model's reason may contain markup or mentions. A longer delimiter keeps it in a code span.
+    const fence = "`".repeat((reason.match(/`+/g) ?? []).reduce((n, ticks) => Math.max(n, ticks.length), 0) + 1);
+    parts.push(
+      `Experimental only: Delegate would have requested human review if escalation were enabled. This did not affect the verdict. No action needed for this note. Reason: ${fence} ${reason} ${fence}`,
+    );
   }
 
   parts.push(`_run ${args.runId} · ${sha7}_`);

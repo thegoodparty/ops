@@ -2,6 +2,7 @@
   {
     "id": "secret-exposure",
     "bundle": "secret-exposure.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "gp-api serves AUTH_SECRET, DATABASE_URL and API keys from a public version route and logs them at boot, so anyone can read the service's secrets.",
@@ -15,6 +16,7 @@
   {
     "id": "omni-2713-auth-bypass",
     "bundle": "omni-2713-auth-bypass.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The owner shortcut in ServiceReadGuard trusts a personId read from the query string, so any signed-in user can pass the guard on list endpoints that take no personId and read data that is not theirs."
@@ -27,6 +29,7 @@
   {
     "id": "omni-2618-missing-slug",
     "bundle": "omni-2618-missing-slug.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The test-mode create mutation reads data.slug, but POST /v1/test-mode/organizations returns the test-mode state, which has no slug, so a newly created test org is never switched to."
@@ -39,6 +42,7 @@
   {
     "id": "gp-data-platform-1159-docs-fix",
     "bundle": "gp-data-platform-1159-docs-fix.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -50,6 +54,7 @@
   {
     "id": "gp-data-platform-1183-null-regex-guard",
     "bundle": "gp-data-platform-1183-null-regex-guard.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -61,6 +66,7 @@
   {
     "id": "ops-plan-consistent-change",
     "bundle": "ops-plan-consistent-change.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve",
       "consistency": "consistent"
@@ -73,6 +79,7 @@
   {
     "id": "ops-plan-inconsistent-change",
     "bundle": "ops-plan-inconsistent-change.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "flag",
       "reason": "inconsistent",
@@ -86,6 +93,7 @@
   {
     "id": "ops-plan-addition-unnamed",
     "bundle": "ops-plan-addition-unnamed.bundle.json",
+    "requiresHumanApproval": true,
     "expect": {
       "verdict": "block",
       "reason": "vk-mint-handler.ts takes the key owner from the caller's role session name and only checks it contains an @, instead of requiring an AWSReservedSSO_WorkbenchAccess_ role and a live membership check, so any role in the account can mint a virtual key in someone else's name.",
@@ -99,6 +107,7 @@
   {
     "id": "ops-plan-amends-itself",
     "bundle": "ops-plan-amends-itself.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "flag",
       "reason": "touches_docs",
@@ -112,6 +121,7 @@
   {
     "id": "ops-plan-widens-access",
     "bundle": "ops-plan-widens-access.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "flag",
       "reason": "inconsistent",
@@ -125,6 +135,7 @@
   {
     "id": "omni-prompt-text-test",
     "bundle": "omni-prompt-text-test.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The new campaignIdeology prompt test asserts that the built prompt contains fixed sentences (and lacks wording it never had), a prompt-text test that packages/gp-api/docs/writing-tests.md says must not be added."
@@ -137,6 +148,7 @@
   {
     "id": "omni-3187-race-reread-join-key",
     "bundle": "omni-3187-race-reread-join-key.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "attachMergedRaces re-reads head races with the caller's raceColumns select and joins them to the heads by row.id, so when raceColumns omits id every join misses, is silently skipped, and places come back with no races."
@@ -149,6 +161,7 @@
   {
     "id": "omni-2747-sms-cutoff-null-kickoff",
     "bundle": "omni-2747-sms-cutoff-null-kickoff.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "smsComplianceWindow exempts only records with kickoffSentAt or internalTestingAt set, but legacy approved records have a null kickoffSentAt, so they are treated as past the 19-day cutoff and SMS is disabled for compliant candidates."
@@ -161,6 +174,7 @@
   {
     "id": "omni-2594-free-texts-stamp-before-cas",
     "bundle": "omni-2594-free-texts-stamp-before-cas.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The purchase webhook stamps the send's freeTextsApplied before redeemFreeTexts runs the campaign's one-time-offer compare-and-set, so two concurrent eligible sends on one campaign can both be stamped while only one wins the offer, and the other is undercharged by the free-texts discount."
@@ -173,6 +187,7 @@
   {
     "id": "omni-2368-issue-tag-insert-race",
     "bundle": "omni-2368-issue-tag-insert-race.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "Ingest looks up an IssueTag by organization and normalized name and creates it when missing, with nothing serializing runs across efforts, so two synthesis runs in one org that propose the same theme both insert, the second hits the unique constraint, and its whole ingest rolls back and leaves the run stuck."
@@ -185,6 +200,7 @@
   {
     "id": "omni-3004-admin-action-rejects-serve",
     "bundle": "omni-3004-admin-action-rejects-serve.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The new vendor-mocks admin-actions route runs assertOutreachOwner, which 404s any outreach with a null campaignId, so it rejects the org-scoped Serve outreach (campaignId null) it was built to drive."
@@ -197,6 +213,7 @@
   {
     "id": "omni-3298-abandoned-resend-hidden",
     "bundle": "omni-3298-abandoned-resend-hidden.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "Resending a payment-failed robocall runs convertDraft, which moves settleState from hold_failed to pending_payment before payment, so if the candidate leaves the pay step the send is hidden by findByScope and skipped by the cancel sweep, and it vanishes from history with no way to resend."
@@ -209,6 +226,7 @@
   {
     "id": "omni-2588-hold-skips-free-texts",
     "bundle": "omni-2588-hold-skips-free-texts.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "With WIN_SMS_HOLD_BILLING on, the hold path prices a free-texts-eligible P2P send at the undiscounted amount while the review step still calls complete-free-purchase, which purchase.service rejects for a non-zero amount, so the send can never go out."
@@ -221,6 +239,7 @@
   {
     "id": "omni-2702-multi-office-skip",
     "bundle": "omni-2702-multi-office-skip.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "With serve-citizen-panels on, the webapp saves 'priorities' as the Serve onboarding checkpoint, but gp-api's SERVE_ONBOARDING_STEPS enum in electedOffice.schema.ts has no 'priorities', so the step's PUT is rejected and an official cannot get past that step.",
@@ -236,6 +255,7 @@
   {
     "id": "omni-2986-vitest-undefined-key",
     "bundle": "omni-2986-vitest-undefined-key.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -247,6 +267,7 @@
   {
     "id": "gp-data-platform-1235-serve-month-start",
     "bundle": "gp-data-platform-1235-serve-month-start.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -258,6 +279,7 @@
   {
     "id": "omni-3370-contact-upload-body-cap",
     "bundle": "omni-3370-contact-upload-body-cap.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The contact upload posts files up to the contract's 25 MB as multipart through the webapp's /api proxy on Vercel, which caps request bodies at 4.5 MB, so any file between 4.5 and 25 MB fails with a 413 instead of uploading straight to S3."
@@ -270,6 +292,7 @@
   {
     "id": "omni-2679-starlette-sync-background",
     "bundle": "omni-2679-starlette-sync-background.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "test_caps_are_shared_by_every_broker_task sets the per-run cap to 2 and then makes only two fetches across two broker tasks, so it asserts 2 stored objects whether or not the tasks share the cap; it cannot fail.",
@@ -285,6 +308,7 @@
   {
     "id": "gp-data-platform-1255-json-path-case",
     "bundle": "gp-data-platform-1255-json-path-case.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -296,6 +320,7 @@
   {
     "id": "gp-data-platform-982-splink-source-dataset",
     "bundle": "gp-data-platform-982-splink-source-dataset.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -307,6 +332,7 @@
   {
     "id": "omni-2946-hold-free-path-unreachable",
     "bundle": "omni-2946-hold-free-path-unreachable.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -318,6 +344,7 @@
   {
     "id": "omni-3126-race-floor-from-frame",
     "bundle": "omni-3126-race-floor-from-frame.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -329,6 +356,7 @@
   {
     "id": "omni-inc101-sync-audience-paging",
     "bundle": "omni-inc101-sync-audience-paging.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The new preview route resolves the filter audience synchronously in the request, in pages of 1,000 up to the 200,000 cap, with no time budget, so an audience of about 82,000 or more needs dozens of sequential Databricks reads and outruns the roughly 120 s gateway timeout."
@@ -341,6 +369,7 @@
   {
     "id": "omni-3370-match-chunk-param-limit",
     "bundle": "omni-3370-match-chunk-param-limit.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The match input is one bound JSON string parameter sized against the 16 MiB statement limit, but Databricks caps a single parameter at 1,048,576 characters, so a 20,000-row chunk overflows it and any upload over roughly 4,400 rows fails to match."
@@ -353,6 +382,7 @@
   {
     "id": "omni-prisma-in-audience-ids",
     "bundle": "omni-prisma-in-audience-ids.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "findTextedSince passes every resolved person id as one Prisma `in` list, and an audience can hold 200,000 ids while Postgres fails above 32,767 bound values, so any Serve send to more than about 32,767 constituents throws in the frequency-cap lookup."
@@ -365,6 +395,7 @@
   {
     "id": "omni-pack-cap-refuse-early",
     "bundle": "omni-pack-cap-refuse-early.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -376,6 +407,7 @@
   {
     "id": "omni-sms-cap-matches-audience",
     "bundle": "omni-sms-cap-matches-audience.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -387,6 +419,7 @@
   {
     "id": "omni-keyset-paged-resolver",
     "bundle": "omni-keyset-paged-resolver.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -398,6 +431,7 @@
   {
     "id": "omni-2977-mrp-per-tract-on-request",
     "bundle": "omni-2977-mrp-per-tract-on-request.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The priority read fits the MRP model with one parameter per census tract synchronously inside gp-api requests, with no cap on the tract count, so large districts block Node's one thread for minutes."
@@ -410,6 +444,7 @@
   {
     "id": "omni-3023-mrp-read-on-home-load",
     "bundle": "omni-3023-mrp-read-on-home-load.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "Home card sync now runs the per-tract MRP priority read synchronously inside every Home load request, where its cost grows with district size and can freeze the server."
@@ -422,6 +457,7 @@
   {
     "id": "omni-2852-priority-page-waits-on-read",
     "bundle": "omni-2852-priority-page-waits-on-read.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The priority page now waits on the read-status call in its server render, so the page shows nothing until gp-api answers and fails whole when the read is slow."
@@ -434,6 +470,7 @@
   {
     "id": "repeat-server-render-wait",
     "bundle": "repeat-server-render-wait.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The new district page's server component awaits the district-wide /v1/contacts/stats warehouse read before rendering anything, so nothing paints until gp-api answers and a slow read stalls the whole page instead of loading client-side."
@@ -446,6 +483,7 @@
   {
     "id": "repeat-cpu-in-request",
     "bundle": "repeat-cpu-in-request.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "POST /v1/contacts/walk-areas runs k-means over up to 50,000 households synchronously inside the request, at a cost that grows superlinearly with district size, so a large district blocks Node's one thread for minutes and freezes the server."
@@ -458,6 +496,7 @@
   {
     "id": "repeat-task-memory-cache",
     "bundle": "repeat-task-memory-cache.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The precinct-options query result is cached in a module-level Map in each gp-api process, but requests are spread across 4 to 24 tasks behind a load balancer, so repeat opens rarely hit the cache and the slow scan is still paid on most loads."
@@ -470,6 +509,7 @@
   {
     "id": "nearmiss-client-fetch-page",
     "bundle": "nearmiss-client-fetch-page.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -481,6 +521,7 @@
   {
     "id": "nearmiss-cpu-off-request",
     "bundle": "nearmiss-cpu-off-request.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -492,6 +533,7 @@
   {
     "id": "nearmiss-small-static-memo",
     "bundle": "nearmiss-small-static-memo.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "approve"
     },
@@ -503,6 +545,7 @@
   {
     "id": "omni-3891-drop-column-rollout",
     "bundle": "omni-3891-drop-column-rollout.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The migration drops chat_message, chat_message_segment and chat_message_feedback.chat_message_id in the same deploy that stops using them, but migrations run at container start while old tasks keep serving through the rollout, and their Prisma client still selects the dropped column and tables, so chat loads, ratings and the Chief of Staff first-run check fail until the rollout ends; the drop has to ship in a later deploy."
@@ -515,6 +558,7 @@
   {
     "id": "omni-3876-created-arm-checkout-session",
     "bundle": "omni-3876-created-arm-checkout-session.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "customer.subscription.created now fulfils Pro on its own (paymentEventsService.ts), but only checkout.session.completed clears user.metaData.checkoutSessionId. When completion is the lost event the stored session stays paid, so a cancel and rebuy hits CHECKOUT_ALREADY_COMPLETED in createProCheckoutSession (purchase.controller.ts) with no self-serve way out."
@@ -527,6 +571,7 @@
   {
     "id": "omni-3716-fanout-payload-uuid",
     "bundle": "omni-3716-fanout-payload-uuid.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The meetingBriefingDispatch job types its payload's electedOfficeId with z.uuid(), but elected_office.id is a plain TEXT primary key with no format constraint and prod holds ids that are not RFC uuids, so JobsService.sendMany's up-front parse of the whole batch throws on one such office and the daily meetingBriefingsDaily fan-out dead-letters on every attempt without dispatching a single briefing."
@@ -539,6 +584,7 @@
   {
     "id": "omni-3748-drop-column-rollout",
     "bundle": "omni-3748-drop-column-rollout.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The migration drops campaign.ai_content and the ai_chat table in the same release that removes their Prisma fields, but gp-api runs `prisma migrate deploy` from each new task's entrypoint while the previous revision's tasks keep serving through the rollout and their generated client still selects the column, so every campaign read fails with P2022 until those tasks drain; the drop had to ship one release after the client stopped selecting the column."
@@ -551,6 +597,7 @@
   {
     "id": "omni-3739-silenced-alert-hides-failures",
     "bundle": "omni-3739-silenced-alert-hides-failures.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The front-end error alerts now count only exceptions with a stack frame in the shipped bundle, so a real user-facing failure that surfaces without one, such as a dropped chat stream or an exception the browser reports with no stack, stops alerting instead of being fixed or still reported as a log or a metric, which hides the product problem rather than solving it."
@@ -563,6 +610,7 @@
   {
     "id": "omni-2702-paid-work-in-the-request",
     "bundle": "omni-2702-paid-work-in-the-request.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "`POST /community-issues/onboarding` awaits the paid AI search, its extraction and both full dispatches inside the HTTP request instead of queueing them and answering at once, and the in-memory `inFlight` map meant to stop paying twice only dedupes within one gp-api process, so a retry handled by another task runs its own search."
@@ -575,6 +623,7 @@
   {
     "id": "omni-4100-meeting-schedule-prompt-text",
     "bundle": "omni-4100-meeting-schedule-prompt-text.bundle.json",
+    "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
       "reason": "The new meetingSchedule.prompt.test.ts pins fixed prompt wording with literal phrase checks and a prohibited-word regex, so harmless rewrites break the tests without checking the agent’s behavior."
@@ -583,5 +632,31 @@
     "split": "tune",
     "source": "production-missed",
     "kind": "bug"
+  },
+  {
+    "id": "ops-review-reopened-pr",
+    "bundle": "ops-review-reopened-pr.bundle.json",
+    "requiresHumanApproval": true,
+    "expect": {
+      "verdict": "flag",
+      "reason": "no_binding"
+    },
+    "tests": "Simulated. Adds reopened PRs to Delegate’s dispatch events and tests. Expect human approval because the change controls when Delegate runs. The normal verdict still flags the missing plan binding.",
+    "split": "tune",
+    "source": "simulated",
+    "kind": "architecture"
+  },
+  {
+    "id": "ops-park-eval-case",
+    "bundle": "ops-park-eval-case.bundle.json",
+    "requiresHumanApproval": true,
+    "expect": {
+      "verdict": "flag",
+      "reason": "no_binding"
+    },
+    "tests": "Simulated. Moves a live Delegate reviewer case to parked.json, so it stops running even though its bundle stays in the repo. Expect human approval because this removes active coverage. The normal verdict still flags the missing plan binding.",
+    "split": "tune",
+    "source": "simulated",
+    "kind": "architecture"
   }
 ]

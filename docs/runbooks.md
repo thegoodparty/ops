@@ -656,6 +656,33 @@ aws ecs update-service --cluster bifrost --service bifrost \
 If the smoke call fails with a 401, the running task did not restart: check
 `deployments[].rolloutState` and the task's started-at time.
 
+**This procedure is written, and it has never been run end to end here.** That
+is worth saying in the rotation step rather than in a footnote, because the
+ordering above is the part a rotation gets wrong and the failure it guards — a
+running task serving on a credential nobody remembers is stale — is silent until
+the next cold start. The reasoning is checked against the repository: the
+credential is read when the task starts (`NewAzureProvider` builds the clients
+at boot, `azidentity.NewClientSecretCredential` is reached on the first request
+thereafter), `fill-secrets.sh --force` is the only path that rewrites an
+existing key, and `--force-new-deployment` is what rolls the task. What has not
+happened is a rotation carried through those four steps against the live
+gateway. Treat them as reviewed, not exercised, until one is.
+
+Two related claims are in the same state, and neither is settled by a green
+smoke call:
+
+- **`ignoreChanges: ["password"]` has not been shown to work against the minted
+  secret.** The hand-minted credential exists now, so the check is a `pulumi
+  preview` on `organization/azure/main` reporting **no changes**; nobody has run
+  it since the mint. It will be seen at the next `deploy-azure` apply, or when
+  previews are wired for this stack (step 8 of the plan). Until one of those
+  happens, "an apply will not plan to remove the credential" is the mechanism's
+  design, not an observation — see the plan's §7.2 and §7.3, which say the same.
+- **The cleanup below has not been rehearsed either.** The `keyId` lookup and
+  the delete are ordinary `az` calls, but the sequence that matters is "delete
+  the old one only after the new one has served a request", and that is exactly
+  what a first rotation is for.
+
 ### 3. Re-pin the network allowlist
 
 The Foundry account allows exactly one address: the workbench VPC's NAT gateway
@@ -733,6 +760,23 @@ curl -sS -X POST "$GW/api/governance/virtual-keys" \
   }' | jq '{name, description, is_active, provider_configs}'
 ```
 
+**`allowed_models` stays the bare deployment name, and that is not the same thing
+as the model the request names.** The list holds model ids, the form
+`deploy-workbench/bifrost/config.json` writes the Azure key's `models` in and the
+form `vk-mint-template.json` uses for every provider
+([`bifrost-virtual-keys.md`](./bifrost-virtual-keys.md), "The key, as the Lambda
+sends it"). The provider prefix is a property of the *request*: at the pinned tag
+the handler splits a known `provider/` prefix off `model` into `req.Provider`
+and the bare name (`ParseModelString` in `core/schemas/utils.go`, called from
+`ToBifrostChatRequest`), and governance matches the allowlist against that bare
+name. The one branch in `IsModelAllowedForProvider` that would accept a
+provider-prefixed allowlist entry requires the provider's own model list to
+carry the prefixed form, which Azure's does not — `config.json` gives it
+`["gpt-6.2-sol"]`. That is read from the pinned tag rather than exercised.
+**Verified 2026-12-10:** the key that worked was scoped to `gpt-6.2-sol` while
+the request named `azure/gpt-6.2-sol`. A prefixed entry was not tried, and this
+page does not say to use one.
+
 **The description must not start with the Lambda marker.** A key that does is
 one the janitor will converge and eventually deactivate, which is the opposite
 of what this key is for.
@@ -743,12 +787,43 @@ of what this key is for.
 4. **Smoke-test before anything is pointed at it.** A fallback whose credential
    was never exercised is a fallback nobody knows is broken.
 
+**Name the provider in the request, and know which route you are on.** Two
+things about this call matter on 2026-12-10's evidence, and only the first of
+them was the cause of the failure:
+
+- **the model is `azure/gpt-6.2-sol`, not `gpt-6.2-sol`.** On the live gateway
+  on 2026-12-10 a call with `"model": "gpt-6.2-sol"` came back `400 could not
+  auto resolve a provider for the request, please specify a provider
+  explicitly`, and the same key and body with `"model": "azure/gpt-6.2-sol"`
+  succeeded. The likely reason is in `config.json`: the Azure key declares the
+  deployment as `gpt-6.2-sol` and the Bedrock key declares
+  `global.openai.gpt-6.2-sol`, which is a *different string*. That is not the
+  whole story and the page should not pretend it is — a pinned-image boot on
+  the same day, against a local gateway and `/v1`, resolved the **bare** name to
+  `azure` and failed later on the sentinel credential. So resolution of the bare
+  name depends on what the gateway's model catalogue holds at the time, and a
+  prefix is the one form that does not. Use it.
+- **the route is `/v1/chat/completions`.** The gateway also answers on
+  `/openai/v1/chat/completions`, the OpenAI-shaped integration route that
+  exists for harnesses pointed at `/openai` with `OPENAI_API_KEY`
+  ([`bifrost-gateway.md`](./bifrost-gateway.md), "How a coding harness reaches
+  it"). The failing call on 2026-12-10 used that one and got as far as routing,
+  so the route is not the cause of that failure, and both paths are behind
+  ingress prefixes that forward straight to Bifrost and are gated by the
+  virtual key ([`deploy-workbench/ingress.ts`](../deploy-workbench/ingress.ts),
+  `INFERENCE_PATH_PATTERNS`). This page uses `/v1` because it is the gateway's
+  own unified route, the one `/v1/models` and the rest of this document assume,
+  and the one that sets no integration type for the model resolver to prefer an
+  "openai" provider from. The prefixed call was verified on the live gateway on
+  2026-12-10; which of the two paths it was made on was not recorded, so this
+  page does not claim both were exercised.
+
 ```sh
 curl -sS -X POST "$GW/v1/chat/completions" \
   -H "Authorization: Bearer $FOUNDRY_KEY" \
   -H 'content-type: application/json' \
   -d '{
-    "model": "gpt-6.2-sol",
+    "model": "azure/gpt-6.2-sol",
     "messages": [{ "role": "user", "content": "Reply with the single word OK." }],
     "max_tokens": 8
   }' | jq '{id, model, usage, choices: [.choices[].message.content]}'
@@ -759,11 +834,31 @@ worth distinguishing:
 
 | Response | Meaning | Where to go |
 |---|---|---|
-| `provider_blocked` | The key does not carry an Azure `provider_configs` entry | step 2 above; re-read the create body |
+| `provider_blocked` | The key does not carry an Azure `provider_configs` entry — governance refused it before routing looked at the model | step 2 above; re-read the create body |
+| `400` `could not auto resolve a provider for the request, please specify a provider explicitly` | Governance allowed the request and routing then found no single provider for the model name — nothing was called, and the key is fine | qualify the model in the request: `azure/gpt-6.2-sol`, as above |
 | `401` from Azure | The service principal's secret is wrong or was rotated without a restart | step 2 |
 | `403` from Azure, quickly, with no auth detail | The network ACL does not allow the NAT address | step 3 |
 | `404` deployment not found | The key names a deployment that does not exist | `utils/foundry-models.ts` and `pulumi stack output` on `organization/azure/main` |
 | `429` | Quota, not configuration | `deploy-azure/foundry.ts`'s capacity, or Azure's own quota blade |
+
+**`provider_blocked` and the auto-resolve error are opposites, and telling them
+apart is what makes this diagnosable at 3am.** `provider_blocked` is
+**governance**: the key is not permitted to reach `azure` at all, so the request
+was refused before routing read the model, and the fix is in the key's
+`provider_configs` (step 2). The auto-resolve error is **routing**: the key is
+permitted, governance allowed the request, and then no provider claimed the
+model name, so the fix is in the request's `model` — a `provider/` prefix — and
+nothing about the key's Azure entry needs changing. Both refuse without calling
+Azure, which is why the two read alike; the layer that refused is the whole
+difference, and each has its own file to fix.
+
+One thing that is **not** a workaround at the pinned tag: a `provider` field in
+the chat body. The chat handler's routing fields are `model`, `fallbacks` and
+`stream` (`BifrostParams` in
+`transports/bifrost-http/handlers/inference.go` at `v2.7.0`), and the
+OpenAI-shaped route's chat body has `model` and `stream` and no `provider`
+either, so such a field is at best an unknown parameter forwarded to the
+provider. The qualifier is the prefix.
 
 5. Confirm the call was **recorded as costing money**, which is the check that
    the gateway can price an Azure deployment at all. Until it can, an Azure
@@ -818,21 +913,53 @@ npx --no-install tsx -e '
    should not be. Rotating a client secret does **not** invalidate this key; only
    this call does.
 
-**Status:** written with step 5 of the plan, 2026-12-10, and **not yet
-executed end to end** — the provider it documents has no real credential in the
-gateway until that step's follow-up. Step 7 of the plan is the step that runs
-this page once and records what actually happened; until then, treat the
-commands as checked against the repository rather than against a live call.
+**What has been verified against the live gateway, and what has not.** The
+procedure above was written with step 5 of the plan on 2026-12-10, before the
+provider had a credential. It has one now, and part of this page has been
+exercised for real — the rest has not, and the split is the useful thing to
+carry forward. (Step status lives in the PRs that name it, not here: decision 11
+of [`plan-gated-merges.md`](./plan-gated-merges.md).)
 
-What **has** been run, on 2026-12-10, against the pinned image booted locally
-with the sentinel: `GET /health` healthy, `GET /api/providers` listing `azure`,
-`provider_blocked` from a key with no `azure` entry, an auth failure rather than
-a boot failure from a key that has one, and one reconciler tick that converged a
-hand-written `azure` entry away and refused a tampered overrides document. The
-details are in
+**Verified, 2026-12-10, by the engineer against the live gateway:**
+
+- the app registration `deploy-azure/runtime.ts` created, its tenant id and a
+  client secret minted on it **authenticate against the Foundry account**. The
+  three values went into `bifrost/gateway` and the task rolled, which is step 1
+  carried through;
+- **a real inference call succeeded** — `gpt-6.2-sol` through the gateway from a
+  hand-minted key, addressed as `azure/gpt-6.2-sol` (step 4, and the reason that
+  step names the provider);
+- **`usage-export` recorded a non-zero `cost` for that call**, so the gateway can
+  price an Azure deployment and step 5's check is not a permanent `$0`;
+- the role on the runtime identity is **`Foundry User`**, and the call is what
+  proves that grant reaches the OpenAI surface at all — the role definition said
+  it would, and now a request does.
+
+**Not verified, stated plainly rather than implied:**
+
+- **No rotation has been executed.** Step 2's four acts — append a credential,
+  write the merged secret, force a new deployment, smoke, then delete the old
+  one by `keyId` — are written and reviewed, never run end to end here. The
+  ordering is believed correct and the failure it guards is understood; neither
+  is the same as exercised;
+- **the `ignoreChanges: ["password"]` check has not been run.** A `pulumi
+  preview` on `organization/azure/main` reporting no changes *after* the secret
+  was minted is the check, and nobody has observed it. It comes at the next
+  `deploy-azure` apply, or when previews are wired for this stack (step 8).
+  Until then, "an apply will not plan to remove the hand-minted credential" is
+  the mechanism's design, not an observation; the plan's §7.2 and §7.3 say the
+  same.
+
+What was run earlier, on 2026-12-10, against the pinned image booted **locally**
+with the sentinel, still stands as the negative half: `GET /health` healthy,
+`GET /api/providers` listing `azure`, `provider_blocked` from a key with no
+`azure` entry, an auth failure rather than a boot failure from a key that has
+one, and one reconciler tick that converged a hand-written `azure` entry away
+and refused a tampered overrides document. The details are in
 [`deploy-workbench/bifrost/README.md`](../deploy-workbench/bifrost/README.md),
-"The Azure provider". The steps below that need a real credential, the Azure
-network allowlist, or the live gateway are still unrun.
+"The Azure provider". Step 3, the network allowlist re-pin, is still unrun — the
+call above proves the *current* address is allowed, not that the procedure for a
+moved one works.
 
 ---
 

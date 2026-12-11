@@ -27,18 +27,18 @@ const consistent = { verdict: "consistent" as const, reasoning: "step 4 of the p
 
 describe("decide", () => {
   it("approves when there are no findings", () => {
-    const d = decide({ status: "complete", findings: [], summary: "clean" });
+    const d = decide({ status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" });
     assert.deepEqual(d, { verdict: "approve", action: "approve", gates: [] });
   });
 
   it("comments when any finding exists", () => {
-    const d = decide({ status: "complete", findings: [finding], summary: "one bug" });
+    const d = decide({ status: "complete", humanApproval: { required: false }, findings: [finding], summary: "one bug" });
     assert.deepEqual(d, { verdict: "comment", action: "comment", gates: [] });
   });
 
   it("does not approve when findings were dropped as unparseable", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "one finding was dropped" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "one finding was dropped" },
       { unparseableCount: 1 },
     );
     assert.deepEqual(d, {
@@ -52,16 +52,16 @@ describe("decide", () => {
     // `DELEGATE_GATING_MODE=off`, the default, and every repo that has not
     // adopted gating. No `gating` key is added, so the body and the record are
     // what they were before the gate existed.
-    const d = decide({ status: "complete", findings: [], summary: "clean" }, { gating: undefined });
+    const d = decide({ status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" }, { gating: undefined });
     assert.deepEqual(d, { verdict: "approve", action: "approve", gates: [] });
     assert.equal("gating" in d, false);
   });
 });
 
 describe("decide with the gate on", () => {
-  it("approves under enforce when clean, unowned and consistent", () => {
+  it("approves under enforce when clean, unowned and consistent, even with human approval flagged", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: true, reason: "Changes employee access" }, findings: [], summary: "clean", planConsistency: consistent },
       { gating: clearGating },
     );
     assert.deepEqual(d, {
@@ -96,6 +96,7 @@ describe("decide with the gate on", () => {
     const d = decide(
       {
         status: "complete",
+        humanApproval: { required: false },
         findings: [],
         summary: "clean",
         planConsistency: {
@@ -123,14 +124,14 @@ describe("decide with the gate on", () => {
     // record answers "did the bot find anything wrong" without the comment
     // being parsed as English, and without `wouldApprove` standing in for it.
     const clean = decide(
-      { status: "complete", findings: [], summary: "clean" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" },
       { gating: { ...clearGating, binding: {}, plan: undefined, flags: ["no_binding"] } },
     );
     assert.equal(clean.verdict, "comment");
     assert.deepEqual(clean.findingsVerdict, { verdict: "none", count: 0 });
 
     const found = decide(
-      { status: "complete", findings: [finding], summary: "one bug" },
+      { status: "complete", humanApproval: { required: false }, findings: [finding], summary: "one bug" },
       { gating: { ...clearGating, binding: {}, plan: undefined, flags: ["no_binding"] } },
     );
     assert.deepEqual(found.findingsVerdict, { verdict: "findings", count: 1 });
@@ -138,7 +139,7 @@ describe("decide with the gate on", () => {
     // A finding the schema dropped is not a clean result even though it never
     // reaches `output.findings`, so it counts here too.
     const dropped = decide(
-      { status: "complete", findings: [], summary: "lossy" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "lossy" },
       { gating: clearGating, unparseableCount: 1 },
     );
     assert.deepEqual(dropped.findingsVerdict, { verdict: "findings", count: 1 });
@@ -147,13 +148,13 @@ describe("decide with the gate on", () => {
   it("does not record a findings verdict when the gate did not run", () => {
     // `off` stays byte-identical to the decision it was before the gate, and
     // there the verdict and `findings` already answer the same question.
-    const d = decide({ status: "complete", findings: [finding], summary: "one bug" });
+    const d = decide({ status: "complete", humanApproval: { required: false }, findings: [finding], summary: "one bug" });
     assert.equal("findingsVerdict" in d, false);
   });
 
   it("never approves under shadow, even when everything is in order", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean", planConsistency: consistent },
       { gating: { ...clearGating, mode: "shadow" } },
     );
     assert.equal(d.verdict, "comment");
@@ -165,7 +166,7 @@ describe("decide with the gate on", () => {
 
   it("flags case 1: no Plan: binding", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" },
       { gating: { ...clearGating, binding: {}, plan: undefined, flags: ["no_binding"] } },
     );
     assert.equal(d.verdict, "comment");
@@ -174,7 +175,7 @@ describe("decide with the gate on", () => {
 
   it("flags case 2: an ambiguous binding", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" },
       { gating: { ...clearGating, plan: undefined, flags: ["ambiguous_binding"] } },
     );
     assert.deepEqual(d.gates, ["ambiguous_binding"]);
@@ -182,7 +183,7 @@ describe("decide with the gate on", () => {
 
   it("flags case 3: the plan is not on main", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" },
       { gating: { ...clearGating, plan: undefined, flags: ["plan_not_on_main"] } },
     );
     assert.deepEqual(d.gates, ["plan_not_on_main"]);
@@ -190,7 +191,7 @@ describe("decide with the gate on", () => {
 
   it("flags case 4: the PR touches docs/", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean", planConsistency: consistent },
       { gating: { ...clearGating, flags: ["touches_docs"] } },
     );
     assert.deepEqual(d.gates, ["touches_docs"]);
@@ -198,7 +199,7 @@ describe("decide with the gate on", () => {
 
   it("flags a changed path CODEOWNERS owns", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean", planConsistency: consistent },
       {
         gating: {
           ...clearGating,
@@ -216,6 +217,7 @@ describe("decide with the gate on", () => {
     const d = decide(
       {
         status: "complete",
+        humanApproval: { required: false },
         findings: [],
         summary: "clean",
         planConsistency: {
@@ -234,6 +236,7 @@ describe("decide with the gate on", () => {
     const d = decide(
       {
         status: "complete",
+        humanApproval: { required: false },
         findings: [],
         summary: "clean",
         planConsistency: {
@@ -249,7 +252,7 @@ describe("decide with the gate on", () => {
 
   it("flags case 5: the model gave no answer at all", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" },
       { gating: clearGating },
     );
     assert.deepEqual(d.gates, ["no_consistency_answer"]);
@@ -257,7 +260,7 @@ describe("decide with the gate on", () => {
 
   it("does not score case 5 when no plan reached the model", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "clean" },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "clean" },
       { gating: { ...clearGating, plan: undefined, flags: ["no_binding"] } },
     );
     assert.deepEqual(d.gates, ["no_binding"]);
@@ -265,7 +268,7 @@ describe("decide with the gate on", () => {
 
   it("keeps a finding a blocker whatever the gate says", () => {
     const d = decide(
-      { status: "complete", findings: [finding], summary: "one bug", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: false }, findings: [finding], summary: "one bug", planConsistency: consistent },
       { gating: clearGating },
     );
     assert.equal(d.verdict, "comment");
@@ -275,7 +278,7 @@ describe("decide with the gate on", () => {
 
   it("keeps unparseable findings a blocker alongside the gating flags", () => {
     const d = decide(
-      { status: "complete", findings: [], summary: "lossy", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: false }, findings: [], summary: "lossy", planConsistency: consistent },
       { gating: { ...clearGating, flags: ["touches_docs"] }, unparseableCount: 1 },
     );
     assert.deepEqual(d.gates, ["unparseable_findings", "touches_docs"]);
@@ -286,7 +289,7 @@ describe("decide with the gate on", () => {
     // `record.findings`, so without a gate reason a status rendered from the
     // record would report an approval the verdict did not make.
     const d = decide(
-      { status: "complete", findings: [finding], summary: "one bug", planConsistency: consistent },
+      { status: "complete", humanApproval: { required: false }, findings: [finding], summary: "one bug", planConsistency: consistent },
       { gating: clearGating, unplaceableCount: 1 },
     );
     assert.equal(d.verdict, "comment");
@@ -297,9 +300,10 @@ describe("decide with the gate on", () => {
   it("does not add the unplaceable reason to an ungated run", () => {
     // `off` is a no-op, and an ungated `gates` array has never carried this.
     const d = decide(
-      { status: "complete", findings: [finding], summary: "one bug" },
+      { status: "complete", humanApproval: { required: false }, findings: [finding], summary: "one bug" },
       { unplaceableCount: 1 },
     );
     assert.deepEqual(d, { verdict: "comment", action: "comment", gates: [] });
   });
+
 });
