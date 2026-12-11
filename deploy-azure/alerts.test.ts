@@ -732,6 +732,36 @@ describe("the documents' tables survive an edit", () => {
     });
   }
 
+  // Review of b2c6063, concluding side note: the runbook's assignment check
+  // said "two entries ... and nothing else", but the deploy SP's own
+  // Role Based Access Control Administrator grant is at rg-foundry scope too
+  // (deploy-azure/foundry.ts writes the other two there), so the listing shows
+  // three. A responder told "any third principal is the incident" would have
+  // investigated the pipeline's own bootstrap grant.
+  it("expects the deploy SP's own grant in the assignment list", () => {
+    const RUNBOOKS = read("docs/runbooks.md");
+    const section = RUNBOOKS.slice(
+      RUNBOOKS.indexOf("### 1. Read the event"),
+      RUNBOOKS.indexOf("### 2. If it is not the stack's own"),
+    );
+    // The grant is named as expected...
+    assert.match(
+      section,
+      /\*\*`Role Based Access Control Administrator` for the deploy service\s+principal/,
+    );
+    // ...and the old absolute is gone, in this section and in the cleanup check.
+    assert.equal(
+      /Expected, and nothing else/.test(RUNBOOKS),
+      false,
+      "the deploy SP's own grant is also at this scope",
+    );
+    assert.equal(
+      /back to the two entries/.test(RUNBOOKS),
+      false,
+      "the cleanup check has to expect three rows, not two",
+    );
+  });
+
   // The specific row this caught, pinned by name: §10's prerequisite table is
   // where a dropped row silently loses a Blocking item.
   it("keeps every §10 Tier 1 prerequisite on its own row", () => {

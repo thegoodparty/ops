@@ -1100,15 +1100,27 @@ az role assignment list --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceG
   -o table
 ```
 
-Expected, and nothing else:
+Expected, at this scope:
 
 - `Foundry Owner` for the Foundry account's system-assigned identity —
   `pulumi stack output foundryIdentityPrincipalId` (from `cd deploy-azure`).
 - `Foundry User` for Bifrost's runtime service principal —
   `pulumi stack output foundryRuntimeServicePrincipalObjectId`.
+- **`Role Based Access Control Administrator` for the deploy service principal
+  itself** — `gh variable get DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID`. This one is
+  expected and is **not** the event: it is the pipeline's own bootstrap grant,
+  made once by a human (§7.1's table), and it is at this scope because that is
+  what the grant has to be to write the other two. A fourth row, or either of
+  the first two against a principal id the stack does not export, is what this
+  runbook is for.
 
-**Any third principal is the event this runbook is about.** So is either of those
-two names against a principal id that is not the one the stack exports.
+**The deploy SP's own grant reads as "any third principal" if you do not expect
+it, and the first version of this page said "nothing else" and so sent a
+responder at it.** Its `roleDefinitionName` is `Role Based Access Control
+Administrator`, its `principalId` is the `DEPLOY_SERVICE_PRINCIPAL_OBJECT_ID`
+you exported at the top of step 1, and its `condition` column is populated — the
+ABAC clause. Compare the `principalId` against that variable rather than
+counting rows.
 
 ### 2. If it is not the stack's own, treat it as a live incident
 
@@ -1449,8 +1461,10 @@ unset TEST_WRITER_APP_ID TEST_WRITER_JSON TEST_RECIPIENT_APP_ID TEST_SP_OBJECT_I
 unset TEST_SP_PASSWORD RECIPIENT_OBJECT_ID CONDITION RG SUBSCRIPTION
 ```
 
-   Last, confirm the assignment list is back to the two entries step 1 item 3
-   expects, and that the deploy SP's own grant still carries its condition:
+   Last, confirm the assignment list is back to what step 1 item 3 expects: the
+   account identity's `Foundry Owner`, the runtime service principal's `Foundry
+   User`, and the deploy SP's own conditioned `Role Based Access Control
+   Administrator` grant — and nothing from this test.
 
 ```sh
 az role assignment list --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/rg-foundry" \
@@ -1458,9 +1472,13 @@ az role assignment list --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceG
   -o table
 ```
 
-   Two rows, one each for the Foundry account identity and Bifrost's runtime
-   service principal, and no third. A row for either throwaway principal here
-   means a delete above did not take.
+   Three rows, one of them the deploy SP's own bootstrap grant, and no fourth
+   unless the stack declares one. A row for either throwaway principal here
+   means a delete above did not take — compare `principalId` against
+   `$TEST_SP_OBJECT_ID` and `$RECIPIENT_OBJECT_ID`, which are still in this shell
+   only if you have not run the `unset` above; if you have, they are gone and the
+   test's two display names (`foundry-alert-filter-test`,
+   `foundry-alert-test-recipient`) are the way to find them in Entra.
 
 **Status:** written 2026-12-10 with the alert, and **not yet run**: there is no
 `pulumi` binary and no Azure state access where it was written, so the apply,
