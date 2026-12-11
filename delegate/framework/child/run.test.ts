@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { MockLanguageModelV3 } from "ai/test";
 import { NoObjectGeneratedError } from "ai";
 import { JSONParseError } from "@ai-sdk/provider";
-import { isRepairable, runChild } from "./run";
+import { isRepairable, requestShape, runChild } from "./run";
 import { RAW_TEXT_LIMIT, type ChildSpec } from "../protocol";
 
 // The child's loop, in-process, against a mock provider.
@@ -375,4 +375,16 @@ test("an unparseable answer that finished normally is repairable, a truncated on
   assert.equal(isRepairable(notJson("stop")), true);
   assert.equal(isRepairable(notJson("length")), false);
   assert.equal(isRepairable(new Error("Cannot connect to API")), false);
+});
+
+test("requestShape names each block's kind and size and none of its text", () => {
+  const shape = requestShape({
+    system: [{ text: "be brief" }],
+    messages: [
+      { role: "user", content: [{ text: "secret code" }] },
+      { role: "assistant", content: [{ reasoningContent: { reasoningText: { text: "hm", signature: "s" } } }, { toolUse: {} }] },
+    ],
+  });
+  assert.match(shape, /^system:\d+ user\[text:\d+\] assistant\[reasoningContent:\d+,toolUse:\d+\]$/);
+  assert.doesNotMatch(shape, /secret/);
 });
