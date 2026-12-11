@@ -109,6 +109,29 @@ export type ChildDeps = {
  * fixed, which is the awkward class of problem this step removes rather than
  * ports.
  */
+/**
+ * What a refused request was made of, without what it said: for each message,
+ * its role and each block's kind and size in characters. A refusal's category
+ * says why the provider stopped; this says what it was looking at, which is
+ * what a prompt or a history change has to act on. Content is left out so the
+ * log carries no code or reasoning from the reviewed repo.
+ */
+export const requestShape = (body: unknown): string => {
+  const parsed = typeof body === "string" ? (JSON.parse(body) as unknown) : body;
+  const messages = (parsed as { messages?: { role?: string; content?: unknown }[] } | undefined)?.messages ?? [];
+  const system = JSON.stringify((parsed as { system?: unknown } | undefined)?.system ?? "").length;
+  const blocks = messages.map((message) => {
+    const content = Array.isArray(message.content) ? message.content : [message.content];
+    const parts = content.map((block) =>
+      block !== null && typeof block === "object"
+        ? `${Object.keys(block).join("+")}:${JSON.stringify(block).length}`
+        : `text:${String(block).length}`,
+    );
+    return `${message.role ?? "?"}[${parts.join(",")}]`;
+  });
+  return `system:${system} ${blocks.join(" ")}`.slice(0, 2000);
+};
+
 export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<ChildResult> => {
   const log: ChildToolCall[] = [];
   let nextRequestId = 1;
@@ -199,6 +222,7 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
                   ...(step.providerMetadata !== undefined
                     ? { providerMetadata: JSON.stringify(step.providerMetadata).slice(0, 2000) }
                     : {}),
+                  ...(step.request?.body !== undefined ? { request: requestShape(step.request.body) } : {}),
                 },
               }
             : {}),

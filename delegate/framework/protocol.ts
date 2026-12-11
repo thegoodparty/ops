@@ -106,7 +106,7 @@ export type ChildStepEvent = {
    * `content-filter`, which Bedrock and Anthropic both reach from more than one
    * stop reason, so the log can say which filter stopped the step.
    */
-  refusal?: { rawFinishReason?: string; providerMetadata?: string };
+  refusal?: { rawFinishReason?: string; providerMetadata?: string; request?: string };
   text: string;
   toolCalls: ChildToolCall[];
 };
