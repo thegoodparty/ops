@@ -18,6 +18,20 @@ import { confineTo } from "./tool-paths";
 
 const MAX_READ_LINES = 2_000;
 
+/**
+ * Read's other two limits, the ones the harness Read had and this one lacked:
+ * a line longer than `MAX_LINE_CHARS` is cut, and a read stops at the first
+ * line that would take it past `MAX_READ_CHARS`, saying where to resume.
+ *
+ * Without them a single Read of a review's `diff.patch` returned whatever its
+ * first 2,000 lines held. On omni#3023 that was 770 KB, almost all of it one
+ * generated doc of 6,000-character lines: about 140k tokens in one tool result,
+ * paid again on every later step of every deep-reviewer that read it, and the
+ * request Bedrock refused as `reasoning_extraction` every time it was sent.
+ */
+export const MAX_LINE_CHARS = 2_000;
+export const MAX_READ_CHARS = 100_000;
+
 /** File contents as the model sees them: numbered lines, like a pager. */
 const withLineNumbers = (text: string, offset: number): string =>
   text
@@ -52,7 +66,7 @@ export const createReadTools = (options: ReadToolOptions): ToolSet => {
 
   const read = tool({
     description:
-      "Read a file from the repository under review. Returns numbered lines. Use offset and limit to read a large file in parts.",
+      "Read a file from the repository under review. Returns numbered lines, at most 2000 lines or 100000 characters per call, with lines over 2000 characters cut. Use offset and limit to read a large file in parts.",
     inputSchema: z.object({
       file_path: z.string().describe("Path to the file, absolute or relative to the repository root."),
       offset: z.number().int().min(1).optional().describe("First line to return, 1-indexed."),
@@ -69,8 +83,24 @@ export const createReadTools = (options: ReadToolOptions): ToolSet => {
       }
       const lines = text.split("\n");
       const start = (offset ?? 1) - 1;
-      const end = limit === undefined ? start + MAX_READ_LINES : start + limit;
-      return withLineNumbers(lines.slice(start, Math.min(end, lines.length)).join("\n"), start + 1);
+      const end = Math.min(limit === undefined ? start + MAX_READ_LINES : start + limit, lines.length);
+      const shown: string[] = [];
+      let chars = 0;
+      for (let i = start; i < end; i++) {
+        const whole = lines[i]!;
+        const line =
+          whole.length > MAX_LINE_CHARS
+            ? `${whole.slice(0, MAX_LINE_CHARS)} [line cut: ${whole.length} characters]`
+            : whole;
+        if (shown.length > 0 && chars + line.length + 1 > MAX_READ_CHARS) break;
+        shown.push(line);
+        chars += line.length + 1;
+      }
+      const numbered = withLineNumbers(shown.join("\n"), start + 1);
+      const next = start + shown.length;
+      return next < end
+        ? `${numbered}\n[Stopped at ${MAX_READ_CHARS} characters. ${lines.length} lines in all; continue with offset ${next + 1}.]`
+        : numbered;
     },
   });
 

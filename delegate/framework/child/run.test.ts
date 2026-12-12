@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { MockLanguageModelV3 } from "ai/test";
 import { NoObjectGeneratedError } from "ai";
 import { JSONParseError } from "@ai-sdk/provider";
-import { isRepairable, runChild } from "./run";
-import type { ChildSpec } from "../protocol";
+import { isRepairable, requestShape, runChild } from "./run";
+import { RAW_TEXT_LIMIT, type ChildSpec } from "../protocol";
 
 // The child's loop, in-process, against a mock provider.
 //
@@ -202,6 +202,24 @@ test("a last step on content-filter is a refusal, not a generic failure", async 
   assert.equal((result as { errorName: string }).errorName, "AI_NoOutputGeneratedError");
 });
 
+test("a refused step tells the log which stop reason the provider sent", async () => {
+  const root = checkout();
+  const { provider } = scripted([
+    toolStep([{ id: "c1", name: "Read", input: { file_path: "src/a.ts" } }]),
+    filtered(),
+  ]);
+  const seen: { finishReason: string; refusal?: { rawFinishReason?: string } }[] = [];
+
+  await runChild(spec(root, { output: { schema: answerSchema } }), {
+    provider,
+    onStep: (event) => seen.push(event as never),
+  });
+
+  assert.equal(seen[0]!.refusal, undefined);
+  assert.equal(seen[1]!.finishReason, "content-filter");
+  assert.equal(seen[1]!.refusal?.rawFinishReason, "refusal");
+});
+
 test("a refusal after tool steps is still a refusal", async () => {
   const root = checkout();
   const { provider } = scripted([
@@ -229,6 +247,36 @@ test("no output on a step that stopped normally keeps the generic failure", asyn
   assert.equal((result as { refused?: boolean }).refused, undefined);
 });
 
+test("an answer that does not parse carries its full text for the log", async () => {
+  // #664's parse failure could not be read: the error message stops after a few
+  // hundred characters. The whole answer, capped, rides on the failure instead.
+  const root = checkout();
+  const answer = `{"answer": "${"x".repeat(30_000)}`;
+  const { provider } = scripted([textStep(answer)]);
+
+  const result = await runChild(spec(root, { output: { schema: answerSchema } }), { provider });
+
+  assert.equal(result.ok, false);
+  const rawText = (result as { rawText?: string }).rawText;
+  assert.equal(rawText, answer.slice(0, RAW_TEXT_LIMIT));
+});
+
+test("when prompt-only JSON cut prose away, the failure carries what the model wrote", async () => {
+  // The slice alone hides the cause: a summary written after the object is gone
+  // from it. The provider keeps the original on the step's metadata.
+  const root = checkout();
+  const written = '{"answer": 1}\n\nSummary: the change is fine.';
+  const { provider } = scripted([
+    { ...textStep('{"answer": 1}'), providerMetadata: { delegate: { unextractedText: written } } } as never,
+  ]);
+
+  const needsSummary = { ...answerSchema, required: ["summary"], properties: { summary: { type: "string" } } };
+  const result = await runChild(spec(root, { output: { schema: needsSummary } }), { provider });
+
+  assert.equal(result.ok, false);
+  assert.equal((result as { rawText?: string }).rawText, written);
+});
+
 test("every model call asks Anthropic for a prompt cache breakpoint", async () => {
   // Anthropic caches nothing unless a request asks, and the AI SDK asks for
   // nothing by default. Without the breakpoint each tool step re-sends the whole
@@ -249,6 +297,66 @@ test("every model call asks Anthropic for a prompt cache breakpoint", async () =
   );
 });
 
+test("a bedrock: model gets a cache point on each step's last message, and only there", async () => {
+  // `@ai-sdk/amazon-bedrock` ignores Anthropic's `cacheControl` and has no
+  // request-level cache option, so a `bedrock:` run caches only if each step's
+  // prompt carries a message-level `cachePoint`. One per call, on the last
+  // message, so it moves forward with the conversation like Anthropic's
+  // breakpoint and never piles up past Bedrock's limit of four.
+  const root = checkout();
+  const { provider } = scripted([
+    toolStep([{ id: "c1", name: "Read", input: { file_path: "src/a.ts" } }]),
+    textStep("done"),
+  ]);
+  let model: ReturnType<typeof provider> | undefined;
+  const result = await runChild(spec(root, { model: "bedrock:claude-opus-5-5" }), {
+    provider: () => (model = provider()),
+  });
+
+  assert.equal(result.ok, true);
+  const calls = (model?.doGenerateCalls ?? []) as Array<{
+    prompt: Array<{ role: string; providerOptions?: { bedrock?: { cachePoint?: unknown } } }>;
+  }>;
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    const marked = call.prompt.filter((m) => m.providerOptions?.bedrock?.cachePoint !== undefined);
+    assert.equal(marked.length, 1, "exactly one cache point per call");
+    assert.deepEqual(call.prompt.at(-1)?.providerOptions?.bedrock?.cachePoint, { type: "default" });
+  }
+  // The second call's last message is the tool result, so the point moved.
+  assert.equal(calls[1].prompt.at(-1)?.role, "tool");
+  // The history the run returns is the SDK's, unmarked: the point is per call.
+  assert.ok(result.ok && result.messages.every((m) => (m as { providerOptions?: { bedrock?: unknown } }).providerOptions?.bedrock === undefined));
+});
+
+test("a non-Bedrock model gets no Bedrock cache point", async () => {
+  const root = checkout();
+  const model = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root), { provider: () => model });
+  const call = model.doGenerateCalls[0] as { prompt: Array<{ providerOptions?: { bedrock?: unknown } }> };
+  assert.ok(call.prompt.every((m) => m.providerOptions?.bedrock === undefined));
+});
+
+test("a bedrock: model sends an explicit output cap, Opus its whole 128k, and Anthropic gets none from us", async () => {
+  // Opus 5.5 always thinks, and thinking counts against the cap. At 32k the
+  // orchestrator's final answer ran out on `length` mid-JSON in production
+  // (5 runs, Dec 8 to 10), which it never did at Anthropic's 128k.
+  // `@ai-sdk/amazon-bedrock` sends no `maxTokens` unless asked, and Bedrock's
+  // default cut review steps off mid tool call (`finishReason: "length"`), which
+  // ended most failed runs in the first Stage B eval with no review at all.
+  const root = checkout();
+  const bedrock = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root, { model: "bedrock:claude-opus-5-5" }), { provider: () => bedrock });
+  assert.equal((bedrock.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, 128_000);
+  const sonnet = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root, { model: "bedrock:claude-sonnet-5-5" }), { provider: () => sonnet });
+  assert.equal((sonnet.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, 32_000);
+
+  const anthropic = new MockLanguageModelV3({ doGenerate: async () => textStep("done") as never });
+  await runChild(spec(root), { provider: () => anthropic });
+  assert.equal((anthropic.doGenerateCalls[0] as { maxOutputTokens?: number }).maxOutputTokens, undefined);
+});
+
 // A reply that is not JSON at all is the same failure as one in the wrong shape
 // when the model finished normally: asking again with the error is what fixes
 // it. Bedrock's empty answers arrive this way, and without a repair turn each one
@@ -267,4 +375,16 @@ test("an unparseable answer that finished normally is repairable, a truncated on
   assert.equal(isRepairable(notJson("stop")), true);
   assert.equal(isRepairable(notJson("length")), false);
   assert.equal(isRepairable(new Error("Cannot connect to API")), false);
+});
+
+test("requestShape names each block's kind and size and none of its text", () => {
+  const shape = requestShape({
+    system: [{ text: "be brief" }],
+    messages: [
+      { role: "user", content: [{ text: "secret code" }] },
+      { role: "assistant", content: [{ reasoningContent: { reasoningText: { text: "hm", signature: "s" } } }, { toolUse: {} }] },
+    ],
+  });
+  assert.match(shape, /^system:\d+ user\[text:\d+\] assistant\[reasoningContent:\d+,toolUse:\d+\]$/);
+  assert.doesNotMatch(shape, /secret/);
 });

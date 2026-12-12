@@ -303,6 +303,7 @@ export const runAgent = async (
       log(config.name, "step", {
         step: event.stepNumber,
         finishReason: event.finishReason,
+        ...(event.refusal !== undefined ? { refusal: { ...event.refusal, inputTokens: event.inputTokens } } : {}),
         ...(event.text !== "" ? { text: event.text } : {}),
         ...(event.toolCalls.length > 0 ? { tools: event.toolCalls.map(summariseCall) } : {}),
       });
@@ -363,6 +364,7 @@ export const runAgent = async (
       costUsd: costUsd ?? null,
       usage,
       repairable: child.repairable,
+      ...(child.rawText !== undefined ? { rawText: child.rawText } : {}),
       ...(spend.unpriced.length > 0 ? { unpriced: spend.unpriced } : {}),
     });
     return {

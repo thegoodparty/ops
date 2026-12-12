@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { PROVIDER_OPTIONS, resolveModel } from "./providers";
+import { bedrockFetchWithStopDetails, BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, fixQuoteSlips, liftTaggedSummary, requiredFieldsReminder, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -80,10 +80,17 @@ test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the
   }
   assert.ok(req.url.startsWith("https://bedrock-runtime.us-west-2.amazonaws.com/model/"), req.url);
   assert.ok(req.url.includes(encodeURIComponent(ARN)), req.url);
-  // `modelFamily: "anthropic"` is what makes the SDK treat an ARN-named model as
-  // Claude. Native structured output (`output_config.format`) is only sent for an
-  // Anthropic model, so its presence shows both that and the pinned mode.
-  assert.match(req.body, /"output_config":\{"format":\{"type":"json_schema"/);
+  // Bedrock gets no native structured output: the schema rides in the system
+  // prompt instead (`promptOnlyJson`), because Bedrock's constrained decoding
+  // came back empty or as a placeholder on 9 of 147 eval runs (#673) and 0 of
+  // 153 with the schema in the prompt (#686).
+  assert.doesNotMatch(req.body, /output_config/);
+  const body = JSON.parse(req.body) as { system: { text: string }[] };
+  const system = body.system.map((block) => block.text).join("");
+  assert.ok(system.includes(BEDROCK_JSON_INSTRUCTION), system);
+  assert.ok(system.includes('"properties":{"a":{"type":"string"}}'), system);
+  // This schema requires nothing, so no required-fields reminder follows it.
+  assert.doesNotMatch(system, /Write the fields in this order/);
 });
 
 test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
@@ -161,6 +168,74 @@ test("every call carries Anthropic's cache breakpoint and Bedrock's pinned outpu
   });
 });
 
+test("a Bedrock request built from withBedrockCachePoint ends its last message in a cachePoint block", async () => {
+  // The wire check behind the per-step marking: the provider turns a message's
+  // `providerOptions.bedrock.cachePoint` into a `cachePoint` content block, and
+  // nothing else in the request asks for caching (it does not read
+  // `PROVIDER_OPTIONS.anthropic`). Without the marking the body has none.
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  const prompt = [
+    { role: "system", content: "sys" },
+    { role: "user", content: [{ type: "text", text: "first" }] },
+    { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    { role: "user", content: [{ type: "text", text: "second" }] },
+  ];
+  try {
+    const model = () => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+    const bare = await capture(model(), { prompt, providerOptions: PROVIDER_OPTIONS });
+    assert.doesNotMatch(bare.body, /cachePoint/);
+
+    const marked = await capture(model(), {
+      prompt: withBedrockCachePoint(prompt as never),
+      providerOptions: PROVIDER_OPTIONS,
+    });
+    const body = JSON.parse(marked.body) as { messages: Array<{ role: string; content: unknown[] }> };
+    const points = JSON.stringify(body).match(/"cachePoint"/g) ?? [];
+    assert.equal(points.length, 1, marked.body);
+    const last = body.messages.at(-1);
+    assert.equal(last?.role, "user");
+    assert.deepEqual(last?.content.at(-1), { cachePoint: { type: "default" } });
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
+});
+
+test("withBedrockCachePoint marks only the last message, keeps its other options, and mutates nothing", () => {
+  const input = [
+    { role: "user", content: "a" },
+    { role: "user", content: "b", providerOptions: { anthropic: { x: 1 }, bedrock: { y: 2 } } },
+  ] as never[];
+  const before = JSON.stringify(input);
+  const out = withBedrockCachePoint(input) as Array<{ providerOptions?: Record<string, unknown> }>;
+  assert.equal(JSON.stringify(input), before);
+  assert.equal(out[0], input[0]);
+  assert.deepEqual(out[1].providerOptions, { anthropic: { x: 1 }, bedrock: { y: 2, cachePoint: { type: "default" } } });
+  assert.deepEqual(withBedrockCachePoint([]), []);
+  assert.equal(isBedrockKey("bedrock:claude-opus-5-5"), true);
+  assert.equal(isBedrockKey("claude-opus-5-5"), false);
+});
+
+test("a Bedrock request with BEDROCK_MAX_OUTPUT_TOKENS carries it as inferenceConfig.maxTokens", async () => {
+  // Without it the body has no `maxTokens` and Bedrock applies its own small
+  // default. Pinned on the wire, where a dropped option would show.
+  const saved = process.env.AWS_BEARER_TOKEN_BEDROCK;
+  process.env.AWS_BEARER_TOKEN_BEDROCK = "tok";
+  try {
+    const model = () => resolveModel("bedrock:claude-opus-5-5", { DELEGATE_BEDROCK_PROFILES: PROFILES });
+    const bare = JSON.parse((await capture(model())).body) as { inferenceConfig?: { maxTokens?: number } };
+    assert.equal(bare.inferenceConfig?.maxTokens, undefined);
+    const capped = JSON.parse((await capture(model(), { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS })).body) as {
+      inferenceConfig?: { maxTokens?: number };
+    };
+    assert.equal(capped.inferenceConfig?.maxTokens, 32_000);
+  } finally {
+    if (saved === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    else process.env.AWS_BEARER_TOKEN_BEDROCK = saved;
+  }
+});
+
 /** A conversation that has already run a subagent: one tool call and its answer. */
 const AFTER_A_SUBAGENT = [
   { role: "user", content: [{ type: "text", text: "Review this PR." }] },
@@ -219,4 +294,132 @@ test("a Bedrock call with tools still sends tool content as tool content", async
   const req = await bedrockRequest({ prompt: AFTER_A_SUBAGENT, tools: [TASK_TOOL] });
   assert.match(req.body, /"toolUse"/);
   assert.match(req.body, /"toolResult"/);
+});
+
+test("extractJsonObject keeps a bare object, unwraps a fence and drops prose around it", () => {
+  assert.equal(extractJsonObject('{"a":1}'), '{"a":1}');
+  assert.equal(extractJsonObject('```json\n{"a":{"b":2}}\n```'), '{"a":{"b":2}}');
+  assert.equal(extractJsonObject('Here is the review:\n{"a":1}\nLet me know if you need more.'), '{"a":1}');
+  assert.equal(extractJsonObject("no object here"), "no object here");
+});
+
+// The shape the reviewer's schema takes: a review or a failure, with an
+// optional plan answer that is an object when present.
+const REVIEW_LIKE = {
+  oneOf: [
+    {
+      type: "object",
+      properties: { findings: { type: "array" }, summary: { type: "string" }, planConsistency: { type: "object" } },
+      required: ["findings", "summary"],
+      additionalProperties: false,
+    },
+    { type: "object", properties: { reason: { type: "string" } }, required: ["reason"], additionalProperties: false },
+  ],
+};
+
+test("dropStrayClosers removes the extra closers the model wrote after the findings list", () => {
+  // The two shapes #690's unparseable answers had, cut down.
+  assert.equal(dropStrayClosers('{"findings":[{"a":1}]}],"summary":"s"}'), '{"findings":[{"a":1}],"summary":"s"}');
+  assert.equal(dropStrayClosers('{"findings":[{"a":1}]],"summary":"s"}'), '{"findings":[{"a":1}],"summary":"s"}');
+  // A bracket inside a string is text, not structure.
+  assert.equal(dropStrayClosers('{"summary":"a ]} b"}'), '{"summary":"a ]} b"}');
+});
+
+test("repairJsonAnswer fixes known slips and leaves everything else as the model wrote it", () => {
+  assert.equal(repairJsonAnswer('{"findings":[{"a":1}]],"summary":"s"}', REVIEW_LIKE), '{"findings":[{"a":1}],"summary":"s"}');
+  // "No plan" said as null, where the schema wants an object or nothing.
+  assert.equal(repairJsonAnswer('{"findings":[],"summary":"s","planConsistency":null}', REVIEW_LIKE), '{"findings":[],"summary":"s"}');
+  // A valid answer is returned byte for byte, and one no rule fixes is too, so it
+  // still fails the parse and reaches the repair turn.
+  const valid = '{ "findings": [], "summary": "s" }';
+  assert.equal(repairJsonAnswer(valid, REVIEW_LIKE), valid);
+  assert.equal(repairJsonAnswer('{"findings":[,"summary":"s"}', REVIEW_LIKE), '{"findings":[,"summary":"s"}');
+  // A null the schema allows stays.
+  const nullable = { type: "object", properties: { note: { type: ["string", "null"] } } };
+  assert.equal(repairJsonAnswer('{"note":null}', nullable), '{"note":null}');
+});
+
+test("fixQuoteSlips deletes a stray quote after a closer and escapes quotes the model left bare", () => {
+  // Both from the full #690 eval, cut down.
+  assert.equal(fixQuoteSlips('{"findings":[{"a":1}]","summary":"s"}'), '{"findings":[{"a":1}],"summary":"s"}');
+  const bare = '{"summary":"The PR\'s "wait until deployed" note does not hold."}';
+  assert.deepEqual(JSON.parse(fixQuoteSlips(bare)), { summary: 'The PR\'s "wait until deployed" note does not hold.' });
+  // Valid text comes back as it was, and so does text these two fixes do not make parse.
+  assert.equal(fixQuoteSlips('{"a":"b"}'), '{"a":"b"}');
+  assert.equal(fixQuoteSlips('{"a":[,"b"]}'), '{"a":[,"b"]}');
+  assert.equal(fixQuoteSlips('{"a" "b"}'), '{"a" "b"}');
+});
+
+test("requiredFieldsReminder lists each shape's required fields with lists last, and nothing for a schema with none", () => {
+  const review = {
+    oneOf: [
+      { type: "object", properties: { status: { type: "string" }, findings: { type: "array" }, summary: { type: "string" } }, required: ["status", "findings", "summary"] },
+      { type: "object", properties: {}, required: ["status", "reason"] },
+    ],
+  };
+  assert.equal(
+    requiredFieldsReminder(review),
+    "\nWrite the fields in this order, with any list last, and check that the object has every one before you close it: {status, summary, findings} or {status, reason}.",
+  );
+  assert.equal(requiredFieldsReminder({ type: "object", properties: { a: { type: "string" } } }), "");
+  assert.equal(requiredFieldsReminder(undefined), "");
+});
+
+test("liftTaggedSummary moves a <summary> block written after the object into it, only when the object has none", () => {
+  const schema = { type: "object", properties: { status: { type: "string" }, summary: { type: "string" } } };
+  const original = '{"status":"complete","findings":[]}\n<summary>\nAll good.\n</summary>';
+  assert.equal(liftTaggedSummary(original, '{"status":"complete","findings":[]}', schema), '{"status":"complete","findings":[],"summary":"All good."}');
+  const has = '{"status":"complete","summary":"kept"}';
+  assert.equal(liftTaggedSummary(`${has}\n<summary>other</summary>`, has, schema), has);
+  assert.equal(liftTaggedSummary('{"status":"complete"}', '{"status":"complete"}', schema), '{"status":"complete"}');
+  assert.equal(liftTaggedSummary(original, '{"status":"complete","findings":[]}', { type: "object", properties: { status: { type: "string" } } }), '{"status":"complete","findings":[]}');
+});
+
+const CONVERSE = "https://bedrock-runtime.us-west-2.amazonaws.com/model/arn/converse";
+
+const fakeBedrock = (answer: Record<string, unknown>) => {
+  const sent: Record<string, unknown>[] = [];
+  const inner = (async (_input: unknown, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify(answer), { status: 200 });
+  }) as typeof fetch;
+  return { sent, inner };
+};
+
+const bearer = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { Authorization: "Bearer k" },
+  body: JSON.stringify(body),
+});
+
+test("a refused Converse answer carries Claude's stop details through trace", async () => {
+  const details = { type: "refusal", category: "cyber", explanation: "x" };
+  const { sent, inner } = fakeBedrock({
+    stopReason: "content_filtered",
+    additionalModelResponseFields: { stop_details: details },
+  });
+
+  const response = await bedrockFetchWithStopDetails(inner)(
+    CONVERSE,
+    bearer({ additionalModelResponseFieldPaths: ["/delta/stop_sequence"] }),
+  );
+
+  assert.deepEqual(sent[0]!.additionalModelResponseFieldPaths, ["/delta/stop_sequence", "/stop_details"]);
+  assert.deepEqual(((await response.json()) as { trace: unknown }).trace, { stopDetails: details });
+});
+
+test("an answer that was not refused, and a signed request, go through as they were", async () => {
+  const answered = { stopReason: "end_turn", additionalModelResponseFields: { stop_details: null } };
+  const plain = fakeBedrock(answered);
+  const response = await bedrockFetchWithStopDetails(plain.inner)(CONVERSE, bearer({}));
+  assert.deepEqual(await response.json(), answered);
+
+  const signed = fakeBedrock(answered);
+  const body = JSON.stringify({ messages: [] });
+  await bedrockFetchWithStopDetails(signed.inner)(CONVERSE, {
+    method: "POST",
+    headers: { Authorization: "AWS4-HMAC-SHA256 Credential=x" },
+    body,
+  });
+  assert.deepEqual(signed.sent[0], { messages: [] });
 });

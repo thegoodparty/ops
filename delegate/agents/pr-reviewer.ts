@@ -35,10 +35,49 @@ export const REVIEW_OUTPUT_SCHEMA = ReviewOutputSchema;
 export const REVIEW_OUTPUT_JSON_SCHEMA = z.toJSONSchema(ReviewOutputSchema, { target: "draft-7" });
 const REVIEW_WITH_PLAN_JSON_SCHEMA = z.toJSONSchema(ReviewWithPlanOutputSchema, { target: "draft-7" });
 
-export const reviewerForBundle = (bundle: Bundle): AgentConfig =>
-  bundle.plan
+/**
+ * Whether a repo's reviews run on Bedrock: `DELEGATE_BEDROCK_REPOS` on the
+ * worker, a comma-separated list of `owner/repo` names, or `*` for every repo.
+ * Unset or empty means none, so every review stays on Anthropic.
+ *
+ * The Bedrock route has been merged and reverted twice (#672, #678), and each
+ * time going back meant a code revert and a deploy. With the route behind this
+ * switch, turning it on for one repo, widening it, and turning it off are all a
+ * one-line change to the worker's environment, and the code never moves.
+ */
+export const bedrockReviewFor = (repo: string, env: NodeJS.ProcessEnv = process.env): boolean => {
+  const repos = (env.DELEGATE_BEDROCK_REPOS ?? "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name !== "");
+  return repos.includes("*") || repos.includes(repo.toLowerCase());
+};
+
+/** A bare model key as its Bedrock key. A key that already names a provider is left alone. */
+const bedrockKey = (key: string): string => (key.includes(":") ? key : `bedrock:${key}`);
+
+/** The config with the orchestrator and every subagent on Bedrock, same models. */
+export const onBedrock = (config: AgentConfig): AgentConfig => ({
+  ...config,
+  model: bedrockKey(config.model),
+  ...(config.subagents !== undefined
+    ? {
+        subagents: Object.fromEntries(
+          Object.entries(config.subagents).map(([name, subagent]) => [
+            name,
+            subagent.model === undefined ? subagent : { ...subagent, model: bedrockKey(subagent.model) },
+          ]),
+        ),
+      }
+    : {}),
+});
+
+export const reviewerForBundle = (bundle: Bundle, env: NodeJS.ProcessEnv = process.env): AgentConfig => {
+  const reviewer = bundle.plan
     ? { ...prReviewer, output: { schema: REVIEW_WITH_PLAN_JSON_SCHEMA } }
     : prReviewer;
+  return bedrockReviewFor(bundle.repo, env) ? onBedrock(reviewer) : reviewer;
+};
 
 // Author-controlled text, and model output that processed it, cannot be
 // allowed to close its own wrapper.

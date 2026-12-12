@@ -100,6 +100,13 @@ export type ChildStepEvent = {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   finishReason: string;
+  /**
+   * What a refused step looked like to the provider: its own stop reason and
+   * response metadata, as it sent them. Set only when `finishReason` is
+   * `content-filter`, which Bedrock and Anthropic both reach from more than one
+   * stop reason, so the log can say which filter stopped the step.
+   */
+  refusal?: { rawFinishReason?: string; providerMetadata?: string; request?: string };
   text: string;
   toolCalls: ChildToolCall[];
 };
@@ -141,11 +148,22 @@ export type ChildFailure = {
    * empty answer, so it can be read as a refusal without checking the text.
    */
   refused?: boolean;
+  /**
+   * The model's final text when the SDK could not turn it into an object, cut to
+   * `RAW_TEXT_LIMIT`: as the model wrote it, before Bedrock's prompt-only JSON
+   * cut the object out of any prose around it. Logged so an unparseable answer can be read whole: the
+   * error message alone cuts it at a few hundred characters, which is how #664's
+   * parse failure could not be diagnosed.
+   */
+  rawText?: string;
   usage?: TokenUsage;
   steps: number;
   toolCalls: ChildToolCall[];
   messages: ModelMessage[];
 };
+
+/** How much of an unparseable answer `ChildFailure.rawText` keeps. */
+export const RAW_TEXT_LIMIT = 20_000;
 
 export type ChildResult = ChildSuccess | ChildFailure;
 
