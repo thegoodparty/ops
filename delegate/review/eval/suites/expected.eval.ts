@@ -9,8 +9,7 @@ import { readReplayRun } from "../suite";
 const run = readReplayRun();
 const manifestPath = run.manifest;
 if (!manifestPath) throw new Error("The expected suite requires a manifest");
-// Eval only, do not merge: replay just the cases Bedrock got wrong before.
-const cases = selectCases(readManifest(manifestPath), { case: run.case ?? "omni-3023-mrp-read-on-home-load", split: run.split });
+const cases = selectCases(readManifest(manifestPath), { case: run.case, split: run.split });
 if (cases.length === 0) {
   throw new Error(
     `no expected case matches${run.case ? ` --case ${run.case}` : ""}${run.split ? ` --split ${run.split}` : ""}`,
