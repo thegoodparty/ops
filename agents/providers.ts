@@ -19,7 +19,7 @@ import type { LanguageModel } from 'ai'
 
 const bedrockRegion = process.env.AWS_REGION ?? 'us-west-2'
 
-const registry = createProviderRegistry({
+const baseProviders = {
   bedrock: createAmazonBedrock({
     region: bedrockRegion,
     credentialProvider: fromNodeProviderChain(),
@@ -30,7 +30,21 @@ const registry = createProviderRegistry({
   fireworks: createFireworks({
     baseURL: 'https://us.api.fireworks.ai/inference/v1',
   }),
-})
+}
+
+// A gitignored module a developer may add beside this file, merged into the
+// registry at import time. Production has two providers and a laptop sometimes has
+// a third, and keeping the extra out of this file means the deployed provider list
+// is exactly what is written above.
+const local = (): Record<string, unknown> => {
+  try {
+    return (require('./providers.local') as { providers: Record<string, unknown> }).providers
+  } catch {
+    return {}
+  }
+}
+
+const registry = createProviderRegistry({ ...baseProviders, ...local() } as never)
 
 // What a run sends alongside the model, per provider. Both were learned the hard
 // way in delegate and neither is a default in the SDK.
@@ -49,6 +63,13 @@ export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000
 
 export const isBedrockModel = (modelId: string): boolean =>
   modelId.startsWith('bedrock:')
+
+// A local run points `AGENT_MODEL` (or `AGENT_MODEL_<ID>`) at a provider it has.
+// Production sets neither, so an agent file's own model string is what ships.
+export const modelFor = (agentId: string, defaultModel: string): string => {
+  const key = `AGENT_MODEL_${agentId.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
+  return process.env[key] ?? process.env.AGENT_MODEL ?? defaultModel
+}
 
 export type ResolveModel = (modelId: string) => LanguageModel
 

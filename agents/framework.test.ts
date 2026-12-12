@@ -95,14 +95,20 @@ describe('the tools a run uses', () => {
     // the resolver hands back a model whose call fails immediately: anything after
     // the tool set is irrelevant to the question.
     let supplied = 0
+    const instant = '2026-12-01T00:00:00.000Z'
     const agent = fakeAgent('tool-override', {
+      prepare: () => ({
+        input: { body: 'prepared', discarded: true },
+        world: { instant: '2026-12-02T00:00:00.000Z', pages: { prepared: '<body>prepared</body>' } },
+      }),
       tools: () => {
         throw new Error('the live tool set must not be built when one is supplied')
       },
     })
 
+    const toolCalls: unknown[] = []
     await runAgent(agent, { ticketId: 'x' }, log, {
-      world: { instant: new Date().toISOString(), pages: {} },
+      world: { instant, pages: { fixture: '<body>fixture</body>' } },
       // A model object the SDK accepts far enough to read the tool set, then
       // fails. `tools` is evaluated as part of the same call options.
       resolveModel: () =>
@@ -117,13 +123,85 @@ describe('the tools a run uses', () => {
             throw new Error('model reached')
           },
         }) as never,
-      tools: () => {
+      tools: (world, input) => {
         supplied += 1
-        return {} as never
+        toolCalls.push({ world, input })
+        return {}
       },
     })
 
     assert.equal(supplied, 1)
+    assert.deepEqual(toolCalls, [{
+      world: {
+        instant,
+        pages: { prepared: '<body>prepared</body>', fixture: '<body>fixture</body>' },
+        // Always present, empty when nothing prepared a checkout.
+        checkouts: {},
+      },
+      // Whatever prepare returns reaches the tools verbatim; there is no second
+      // schema between them to strip anything.
+      input: { body: 'prepared', discarded: true },
+    }])
+  })
+})
+
+describe('the world a run builds', () => {
+  it('carries every field prepare put in it', async () => {
+    // A field on `World` that this merge forgets is silent: the tools see an empty
+    // object and the model reports that the run had nothing to read. `checkouts`
+    // shipped that way once.
+    const checkout = { repo: 'x/y', dir: '/tmp/x', sha: 'abc' }
+    let seen: unknown
+    const agent = fakeAgent('world-merge', {
+      prepare: () => ({ input: { body: 'prepared' }, world: { checkouts: { 'x/y': checkout } } }),
+      tools: (world: { checkouts?: unknown }) => {
+        seen = world.checkouts
+        return {} as never
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v1',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => {
+            throw new Error('model reached')
+          },
+          doStream: async () => {
+            throw new Error('model reached')
+          },
+        }) as never,
+    })
+    assert.deepEqual(seen, { 'x/y': checkout })
+  })
+})
+
+describe('a suite check', () => {
+  it('states deterministic facts with assert and fuzzy ones with judgeThat', async () => {
+    // Two things a check needs: a fact it can state without a model, and a
+    // statement only a model can judge. The judge already holds the expected and
+    // actual answers, so a check passes only the statement.
+    const judged: string[] = []
+    const check = async (ctx: {
+      output: { verdict: string; reasoning: string }
+      expected: { verdict: string; reasoning: string }
+      judgeThat: (statement: string) => Promise<void>
+    }) => {
+      assert.equal(ctx.output.verdict, ctx.expected.verdict)
+      await ctx.judgeThat('the reasoning names the stale term')
+    }
+
+    await check({
+      output: { verdict: 'unresolved', reasoning: 'the profile still shows 2027' },
+      expected: { verdict: 'unresolved', reasoning: 'term still 2027' },
+      judgeThat: async (statement) => {
+        judged.push(statement)
+      },
+    })
+
+    assert.deepEqual(judged, ['the reasoning names the stale term'])
   })
 })
 
