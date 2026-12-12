@@ -313,21 +313,51 @@ type JsonSchema = {
 };
 
 /**
- * A closing line naming the fields each shape of the answer must have. In the
- * full #690 eval, 4 of 153 Bedrock reviews stopped after a long `findings` list
- * and left out `summary`, which the schema requires; a missing field cannot be
- * repaired, so the reminder comes last, after the schema. Empty when the schema
- * names no required fields.
+ * A closing line naming the fields each shape of the answer must have, in the
+ * order to write them: list fields last. In the full #690 evals, 5 of 306
+ * Bedrock reviews stopped after a long `findings` list and never wrote
+ * `summary`, which the schema requires; the first fix, a reminder of the fields
+ * alone, still left 4 and 1. Writing the short fields first means a long
+ * list no longer sits between the model and the field it forgets. The parser
+ * does not care about order. Empty when the schema names no required fields.
  */
 export const requiredFieldsReminder = (schema: unknown): string => {
   if (typeof schema !== "object" || schema === null) return "";
   const root = schema as JsonSchema;
+  const isList = (branch: JsonSchema, key: string): boolean => {
+    const type = branch.properties?.[key]?.type;
+    return type === "array" || (Array.isArray(type) && type.includes("array"));
+  };
   const shapes = [root, ...(root.anyOf ?? []), ...(root.oneOf ?? [])]
-    .map((branch) => branch.required ?? [])
-    .filter((required) => required.length > 0);
+    .filter((branch) => (branch.required ?? []).length > 0)
+    .map((branch) => {
+      const required = branch.required ?? [];
+      return [...required.filter((key) => !isList(branch, key)), ...required.filter((key) => isList(branch, key))];
+    });
   if (shapes.length === 0) return "";
   const listed = shapes.map((required) => `{${required.join(", ")}}`).join(" or ");
-  return `\nBefore you close the object, check that it has every field its shape requires: ${listed}.`;
+  return `\nWrite the fields in this order, with any list last, and check that the object has every one before you close it: ${listed}.`;
+};
+
+/**
+ * Moves a `<summary>` block the model wrote after the object into the object, when
+ * the object has no `summary` and the schema has one. One #690 review closed the
+ * object after its findings and wrote the summary below it as a tag. Returns the
+ * object unchanged otherwise.
+ */
+export const liftTaggedSummary = (original: string, json: string, schema: unknown): string => {
+  if (typeof schema !== "object" || schema === null) return json;
+  if (topLevelDefinitions(schema as JsonSchema, "summary").length === 0) return json;
+  const tag = /<summary>([\s\S]*?)<\/summary>/.exec(original.slice(original.lastIndexOf("}") + 1));
+  if (tag === null || tag[1]!.trim() === "") return json;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return json;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value) || "summary" in value) return json;
+  return JSON.stringify({ ...value, summary: tag[1]!.trim() });
 };
 
 const allowsNull = (schema: JsonSchema | undefined): boolean =>
@@ -399,8 +429,11 @@ const promptOnlyJson: LanguageModelMiddleware = {
     const result = await doGenerate();
     if (params.providerOptions?.delegate?.promptOnlyJson !== true) return result;
     if (result.content.some((part) => part.type === "tool-call")) return result;
+    const schema = params.providerOptions?.delegate?.schema;
     const content = result.content.map((part) =>
-      part.type === "text" ? { ...part, text: repairJsonAnswer(extractJsonObject(part.text), params.providerOptions?.delegate?.schema) } : part,
+      part.type === "text"
+        ? { ...part, text: liftTaggedSummary(part.text, repairJsonAnswer(extractJsonObject(part.text), schema), schema) }
+        : part,
     );
     const original = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
     const extracted = content.map((part) => (part.type === "text" ? part.text : "")).join("");
