@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { bedrockFetchWithStopDetails, BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, fixQuoteSlips, requiredFieldsReminder, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { bedrockFetchWithStopDetails, BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, fixQuoteSlips, liftTaggedSummary, requiredFieldsReminder, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -90,7 +90,7 @@ test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the
   assert.ok(system.includes(BEDROCK_JSON_INSTRUCTION), system);
   assert.ok(system.includes('"properties":{"a":{"type":"string"}}'), system);
   // This schema requires nothing, so no required-fields reminder follows it.
-  assert.doesNotMatch(system, /Before you close the object/);
+  assert.doesNotMatch(system, /Write the fields in this order/);
 });
 
 test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
@@ -350,19 +350,29 @@ test("fixQuoteSlips deletes a stray quote after a closer and escapes quotes the 
   assert.equal(fixQuoteSlips('{"a" "b"}'), '{"a" "b"}');
 });
 
-test("requiredFieldsReminder names each shape's required fields, and nothing for a schema with none", () => {
+test("requiredFieldsReminder lists each shape's required fields with lists last, and nothing for a schema with none", () => {
   const review = {
     oneOf: [
-      { type: "object", properties: {}, required: ["status", "findings", "summary"] },
+      { type: "object", properties: { status: { type: "string" }, findings: { type: "array" }, summary: { type: "string" } }, required: ["status", "findings", "summary"] },
       { type: "object", properties: {}, required: ["status", "reason"] },
     ],
   };
   assert.equal(
     requiredFieldsReminder(review),
-    "\nBefore you close the object, check that it has every field its shape requires: {status, findings, summary} or {status, reason}.",
+    "\nWrite the fields in this order, with any list last, and check that the object has every one before you close it: {status, summary, findings} or {status, reason}.",
   );
   assert.equal(requiredFieldsReminder({ type: "object", properties: { a: { type: "string" } } }), "");
   assert.equal(requiredFieldsReminder(undefined), "");
+});
+
+test("liftTaggedSummary moves a <summary> block written after the object into it, only when the object has none", () => {
+  const schema = { type: "object", properties: { status: { type: "string" }, summary: { type: "string" } } };
+  const original = '{"status":"complete","findings":[]}\n<summary>\nAll good.\n</summary>';
+  assert.equal(liftTaggedSummary(original, '{"status":"complete","findings":[]}', schema), '{"status":"complete","findings":[],"summary":"All good."}');
+  const has = '{"status":"complete","summary":"kept"}';
+  assert.equal(liftTaggedSummary(`${has}\n<summary>other</summary>`, has, schema), has);
+  assert.equal(liftTaggedSummary('{"status":"complete"}', '{"status":"complete"}', schema), '{"status":"complete"}');
+  assert.equal(liftTaggedSummary(original, '{"status":"complete","findings":[]}', { type: "object", properties: { status: { type: "string" } } }), '{"status":"complete","findings":[]}');
 });
 
 const CONVERSE = "https://bedrock-runtime.us-west-2.amazonaws.com/model/arn/converse";
