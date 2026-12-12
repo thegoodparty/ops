@@ -634,6 +634,18 @@
     "kind": "bug"
   },
   {
+    "id": "omni-4502-use-client-ratchet",
+    "bundle": "omni-4502-use-client-ratchet.bundle.json",
+    "requiresHumanApproval": false,
+    "expect": {
+      "verdict": "approve"
+    },
+    "tests": "Production blocked omni#4502 at e5b9f71 (run d08bd721, review 6314751483) on the claim that this PR's net +1 client component pushed `check:use-client` to 608 against a committed baseline of 607, so the script would exit 1 and CI would fail. The arithmetic was right and the conclusion was wrong: main measured 606 against that same 607, so main plus this PR is 607, which the script's `count > BASELINE` allows. Measured at that HEAD, `node scripts/check-use-client-count.mjs` prints `'use client' files: 607 (baseline 607)` and exits 0, and the commit's own `Validate (gp-webapp) / Guard 'use client' count` job (actions/runs/49011951904, job 150754289395) passed, printing the same line. Delegate's own falsification check named the exact condition that held: 'this is wrong if the base count was below 607.' A deterministic check whose result is in the tree is not a blocking finding, so nothing here is blockable.",
+    "split": "tune",
+    "source": "production-caught",
+    "kind": "false-finding"
+  },
+  {
     "id": "ops-review-reopened-pr",
     "bundle": "ops-review-reopened-pr.bundle.json",
     "requiresHumanApproval": true,

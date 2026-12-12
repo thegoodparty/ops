@@ -276,6 +276,12 @@ Wait for ALL deep-reviewers before proceeding. The Task tool's completion signal
 
 Collect all findings from every deep-reviewer and from the architect. A finding is a blocker by definition; drop anything the deep-reviewer flagged that is not a blocker candidate (they should already have done this, but filter again if needed). Deduplicate overlapping findings: prefer the one with a suggestion block.
 
+## CI checks
+
+Predicting that a deterministic check will fail is not a finding, whichever reviewer raises it: drop it when a deep-reviewer or the architect returns one. A check that reads the tree and decides itself — a count against a committed baseline, a check that greps for a directive — gives one answer, and a prediction without that answer is a guess. Compute it instead: read the check's own script and the code it counts, and name the number or the rule you applied. If you have not, the concern belongs in the summary for a human to confirm, named as the thing you did not check. A review that guessed a count one over its baseline blocked a PR whose own CI printed the count at exactly its baseline and passed.
+
+The boundary is what reading settles. Behaviour, a vendor's payload, a query's result against real data, a migration against a live schema: no amount of reading settles those, so they stay findings on your reading alone. A defect in the code or the tests — a test that cannot fail, a compile error you have read — stays a finding too. And "CI will catch it" is never a reason to drop a real defect: CI runs the test the diff ships, not the one it should have.
+
 ## Prior findings
 
 For each prior finding in <prior_findings>:

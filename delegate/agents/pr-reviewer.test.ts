@@ -581,3 +581,24 @@ describe("buildReviewPrompt with post-mortems", () => {
     assert.ok(prReviewerSubagents.architect.prompt.includes("If the orchestrator gave you post-mortems, read them."));
   });
 });
+
+describe("CI checks", () => {
+  it("keeps a predicted CI failure out of findings, and keeps what reading cannot settle in them", () => {
+    const prompt = prReviewer.systemPrompt;
+    assert.ok(prompt.includes("Predicting that a deterministic check will fail is not a finding"));
+    assert.ok(prompt.includes("read the check's own script and the code it counts"));
+    assert.ok(prompt.includes("belongs in the summary for a human to confirm"));
+    // The boundary: what reading cannot settle stays blockable, a defect in the
+    // code or tests stays blockable, and a real defect is not droppable merely
+    // because a check will run.
+    assert.ok(prompt.includes("Behaviour, a vendor's payload, a query's result against real data"));
+    assert.ok(prompt.includes("a compile error you have read"));
+    assert.ok(prompt.includes('"CI will catch it" is never a reason to drop a real defect'));
+  });
+
+  it("names no case's own answer, so it cannot be read as a lookup table", () => {
+    // The guidance is about the class; a number from the case that produced it
+    // would turn the prompt into an answer key for that case's replay.
+    assert.doesNotMatch(prReviewer.systemPrompt, /\b60[0-9]\b|baseline of \d+/);
+  });
+});
