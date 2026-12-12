@@ -31,6 +31,34 @@ const fixtures = () => {
   return dir;
 };
 
+// A post-mortem carrying one of every identifier `redactIdentifiers` strips.
+const redactedFixture = () => {
+  const dir = fixtures();
+  writeFileSync(
+    join(dir, "2026-11-04-read-freeze.md"),
+    postmortem("Read freeze in omni #2977", "2026-11-04", ["CPU work on the request thread (omni#2977, fixed in 57cab94c1)."]).replace(
+      "Read freeze in omni #2977 happened.",
+      "[#2852](https://github.com/thegoodparty/omni/pull/2852) and thegoodparty/omni#3023 caused it; PR 3588 fixed it.",
+    ),
+  );
+  return dir;
+};
+
+const IDENTIFIERS = /2977|2852|3023|3588|57cab94c1|github\.com/;
+
+// The diff's tags carry a 24-hex token drawn per run, and that token is the
+// harness's, not the redactor's. A random one can spell an identifier the scan
+// below looks for: CI run 46724115634 drew `ae70563f75159b9358867f41`, which
+// contains `3588`, and failed a test whose redaction was correct. The scan reads
+// the prompt with the token in those two tags normalised, so it checks the
+// post-mortem content it is about rather than the tag.
+// `eval/prompt-golden.test.ts` normalises the same token for the same reason.
+// Anchored to the tags rather than to any `boundary="..."` in the text, and
+// without a fixed width, so a change to the token no longer quietly stops the
+// normalisation and turns this back into a whole-prompt scan.
+const RUN_TAG = /(<\/?diff) boundary="[0-9a-f]+"/g;
+const withoutRunToken = (prompt: string): string => prompt.replace(RUN_TAG, '$1 boundary="RUN_TOKEN"');
+
 const bundle: Bundle = {
   repo: "thegoodparty/omni",
   prNumber: 2977,
@@ -195,21 +223,32 @@ describe("selectPostmortems", () => {
   });
 
   it("with redact, strips PR, commit and link identifiers from what both calls and the review see", async () => {
-    const dir = fixtures();
-    writeFileSync(
-      join(dir, "2026-11-04-read-freeze.md"),
-      postmortem("Read freeze in omni #2977", "2026-11-04", ["CPU work on the request thread (omni#2977, fixed in 57cab94c1)."]).replace(
-        "Read freeze in omni #2977 happened.",
-        "[#2852](https://github.com/thegoodparty/omni/pull/2852) and thegoodparty/omni#3023 caused it; PR 3588 fixed it.",
-      ),
-    );
     const { prompts, ask } = answers('{"ids": ["2026-11-04-read-freeze.md#1"]}', '{"ids": ["2026-11-04-read-freeze.md"]}');
-    const [selected] = await selectPostmortems(bundle, { ask, dir, redact: true });
-    for (const text of [prompts[0], prompts[1], selected.text]) {
-      assert.doesNotMatch(text, /2977|2852|3023|3588|57cab94c1|github\.com/);
+    const [selected] = await selectPostmortems(bundle, { ask, dir: redactedFixture(), redact: true });
+    for (const prompt of prompts) {
+      assert.notEqual(withoutRunToken(prompt), prompt, "the run token was normalised, so the scan reads post-mortems and not the tag");
+      assert.doesNotMatch(withoutRunToken(prompt), IDENTIFIERS);
     }
+    assert.doesNotMatch(selected.text, IDENTIFIERS);
     assert.match(prompts[0], /Read freeze in a PR: CPU work on the request thread \(a PR, fixed in \(commit\)\)\./);
     assert.match(selected.text, /\[a PR\]\(\(link\)\) and a PR caused it; a PR fixed it\./);
+  });
+
+  it("cannot fail on a run token that spells an identifier it strips", async () => {
+    // The token from CI run 46724115634. Pinned so the collision is exercised on
+    // every run instead of once in a few hundred, and so the scan above is shown
+    // to hold when the draw is the worst one.
+    const collision = "ae70563f75159b9358867f41";
+    const { prompts, ask } = answers('{"ids": ["2026-11-04-read-freeze.md#1"]}', '{"ids": ["2026-11-04-read-freeze.md"]}');
+    const [selected] = await selectPostmortems(bundle, { ask, dir: redactedFixture(), redact: true, boundary: collision });
+
+    assert.ok(prompts[0].includes(`<diff boundary="${collision}">`), "the pinned token is the one in the prompt");
+    for (const prompt of prompts) {
+      assert.match(prompt, IDENTIFIERS, "the collision is real: the raw prompt carries the digits");
+      assert.notEqual(withoutRunToken(prompt), prompt);
+      assert.doesNotMatch(withoutRunToken(prompt), IDENTIFIERS);
+    }
+    assert.doesNotMatch(selected.text, IDENTIFIERS);
   });
 
   it("without redact, shows the post-mortem as written", async () => {
