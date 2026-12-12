@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { bedrockFetchWithStopDetails, BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
+import { bedrockFetchWithStopDetails, BEDROCK_JSON_INSTRUCTION, BEDROCK_MAX_OUTPUT_TOKENS, dropStrayClosers, extractJsonObject, fixQuoteSlips, requiredFieldsReminder, repairJsonAnswer, PROVIDER_OPTIONS, isBedrockKey, resolveModel, withBedrockCachePoint } from "./providers";
 
 // The provider seam: a model key `<provider>:<model>` resolves to a model, and a
 // bare key still means Anthropic. Nothing here makes a paid call: the requests are
@@ -89,6 +89,8 @@ test("the Bedrock request goes to us-west-2 under the ARN, and the SDK knows the
   const system = body.system.map((block) => block.text).join("");
   assert.ok(system.includes(BEDROCK_JSON_INSTRUCTION), system);
   assert.ok(system.includes('"properties":{"a":{"type":"string"}}'), system);
+  // This schema requires nothing, so no required-fields reminder follows it.
+  assert.doesNotMatch(system, /Before you close the object/);
 });
 
 test("with AWS_BEARER_TOKEN_BEDROCK set, Bedrock sends it and never signs or looks for credentials", async () => {
@@ -335,6 +337,32 @@ test("repairJsonAnswer fixes known slips and leaves everything else as the model
   // A null the schema allows stays.
   const nullable = { type: "object", properties: { note: { type: ["string", "null"] } } };
   assert.equal(repairJsonAnswer('{"note":null}', nullable), '{"note":null}');
+});
+
+test("fixQuoteSlips deletes a stray quote after a closer and escapes quotes the model left bare", () => {
+  // Both from the full #690 eval, cut down.
+  assert.equal(fixQuoteSlips('{"findings":[{"a":1}]","summary":"s"}'), '{"findings":[{"a":1}],"summary":"s"}');
+  const bare = '{"summary":"The PR\'s "wait until deployed" note does not hold."}';
+  assert.deepEqual(JSON.parse(fixQuoteSlips(bare)), { summary: 'The PR\'s "wait until deployed" note does not hold.' });
+  // Valid text comes back as it was, and so does text these two fixes do not make parse.
+  assert.equal(fixQuoteSlips('{"a":"b"}'), '{"a":"b"}');
+  assert.equal(fixQuoteSlips('{"a":[,"b"]}'), '{"a":[,"b"]}');
+  assert.equal(fixQuoteSlips('{"a" "b"}'), '{"a" "b"}');
+});
+
+test("requiredFieldsReminder names each shape's required fields, and nothing for a schema with none", () => {
+  const review = {
+    oneOf: [
+      { type: "object", properties: {}, required: ["status", "findings", "summary"] },
+      { type: "object", properties: {}, required: ["status", "reason"] },
+    ],
+  };
+  assert.equal(
+    requiredFieldsReminder(review),
+    "\nBefore you close the object, check that it has every field its shape requires: {status, findings, summary} or {status, reason}.",
+  );
+  assert.equal(requiredFieldsReminder({ type: "object", properties: { a: { type: "string" } } }), "");
+  assert.equal(requiredFieldsReminder(undefined), "");
 });
 
 const CONVERSE = "https://bedrock-runtime.us-west-2.amazonaws.com/model/arn/converse";

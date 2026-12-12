@@ -272,7 +272,63 @@ export const dropStrayClosers = (text: string): string => {
   return out;
 };
 
-type JsonSchema = { type?: string | string[]; properties?: Record<string, JsonSchema>; anyOf?: JsonSchema[]; oneOf?: JsonSchema[] };
+/**
+ * Fixes the two quote slips the full #690 eval found, one at a time where the
+ * parser stopped: a stray `"` right after a closer (`}]","summary"`), which is
+ * deleted, and a quote inside a string the model did not escape (`the PR's "wait
+ * until #3747 is deployed" condition`), which is escaped. Gives up after 20
+ * fixes or at any other error, and returns the text as it was unless the result
+ * parses.
+ */
+export const fixQuoteSlips = (text: string): string => {
+  let out = text;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      JSON.parse(out);
+      return out;
+    } catch (err) {
+      const match = /position (\d+)/.exec(err instanceof Error ? err.message : "");
+      if (match === null) return text;
+      const pos = Number(match[1]);
+      const before = out.slice(0, pos).trimEnd();
+      if (out[pos] === '"' && /[\]}]$/.test(before)) {
+        out = out.slice(0, pos) + out.slice(pos + 1);
+      } else if (out[pos] !== '"' && before.endsWith('"') && !before.endsWith('\\"')) {
+        const quote = before.length - 1;
+        out = `${out.slice(0, quote)}\\${out.slice(quote)}`;
+      } else {
+        return text;
+      }
+    }
+  }
+  return text;
+};
+
+type JsonSchema = {
+  type?: string | string[];
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+};
+
+/**
+ * A closing line naming the fields each shape of the answer must have. In the
+ * full #690 eval, 4 of 153 Bedrock reviews stopped after a long `findings` list
+ * and left out `summary`, which the schema requires; a missing field cannot be
+ * repaired, so the reminder comes last, after the schema. Empty when the schema
+ * names no required fields.
+ */
+export const requiredFieldsReminder = (schema: unknown): string => {
+  if (typeof schema !== "object" || schema === null) return "";
+  const root = schema as JsonSchema;
+  const shapes = [root, ...(root.anyOf ?? []), ...(root.oneOf ?? [])]
+    .map((branch) => branch.required ?? [])
+    .filter((required) => required.length > 0);
+  if (shapes.length === 0) return "";
+  const listed = shapes.map((required) => `{${required.join(", ")}}`).join(" or ");
+  return `\nBefore you close the object, check that it has every field its shape requires: ${listed}.`;
+};
 
 const allowsNull = (schema: JsonSchema | undefined): boolean =>
   schema !== undefined &&
@@ -288,7 +344,7 @@ const topLevelDefinitions = (schema: JsonSchema, key: string): JsonSchema[] =>
 
 /**
  * The answer, made to parse and fit where a known slip stopped it: stray closers
- * (`dropStrayClosers`) and a top-level field set to `null` where the schema does
+ * (`dropStrayClosers`), quote slips (`fixQuoteSlips`) and a top-level field set to `null` where the schema does
  * not allow null, which is how the model said "no plan" in #690 (`planConsistency:
  * null` on a review with no plan). Returns the text unchanged when neither applies
  * or the result still does not parse.
@@ -300,7 +356,7 @@ export const repairJsonAnswer = (text: string, schema: unknown): string => {
     value = JSON.parse(text);
   } catch {
     try {
-      value = JSON.parse(dropStrayClosers(text));
+      value = JSON.parse(fixQuoteSlips(dropStrayClosers(text)));
       changed = true;
     } catch {
       return text;
@@ -322,7 +378,7 @@ const promptOnlyJson: LanguageModelMiddleware = {
   transformParams: async ({ params }) => {
     const format = params.responseFormat;
     if (format?.type !== "json" || format.schema === undefined) return params;
-    const instruction = `${BEDROCK_JSON_INSTRUCTION}\n${JSON.stringify(format.schema)}`;
+    const instruction = `${BEDROCK_JSON_INSTRUCTION}\n${JSON.stringify(format.schema)}${requiredFieldsReminder(format.schema)}`;
     const index = params.prompt.findIndex((message) => message.role === "system");
     const prompt =
       index === -1
