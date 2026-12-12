@@ -12,7 +12,7 @@ import type { ResolveModel } from './providers'
 // happens to call an agent.
 //
 // A case holds the *request* the Lambda would receive, and the whole thing runs:
-// intake assembles the prompt, the agentic loop decides over as many turns as it
+// prepare assembles the prompt, the agentic loop decides over as many turns as it
 // wants, and the suite grades the answer.
 // Intake runs for real because the most common way an agent answers wrongly is by
 // being handed the wrong context, which no assertion about the model can catch.
@@ -31,22 +31,22 @@ export type CaseWorld = {
   pages?: Record<string, string>
 }
 
-export type EvalCase<Request, Expected> = {
+export type EvalCase<Input, Expected> = {
   // A name a person reads in the test output. Should say what went wrong, not
   // `case-4`.
   id: string
-  // What the Lambda would be invoked with, matching the agent's intake schema.
-  request: Request
+  // What a run is asked about, matching the agent's input schema.
+  request: Input
   // The answer a person decided is right.
   expect: Expected
   world: CaseWorld
 }
 
-export type AgentEvalSuiteOptions<Intake, Input, Output, Expected> = {
+export type AgentEvalSuiteOptions<Input, Prompt, Output, Expected> = {
   // The mocked tools, built from the case's world. Same shape as the agent's
   // live `tools`, so a mock and a live implementation are the same kind of value
   // and the agent cannot tell them apart.
-  tools: (world: World) => ReturnType<Agent<Intake, Input, Output>['tools']>
+  tools: (world: World, input: Prompt) => ReturnType<Agent<Input, Prompt, Output>['tools']>
   // Whether an answer counts as the one the case expects. Required, with no
   // default: writing it is where a person decides what "right" means here.
   matches: (answer: Output, expect: Expected) => boolean
@@ -59,20 +59,23 @@ export type AgentEvalSuiteOptions<Intake, Input, Output, Expected> = {
 
 // Only the parts a run needs. Typed separately from the suite so the expectation
 // type does not have to travel into the runner.
-type RunInputs<Intake, Input, Output> = Pick<
-  AgentEvalSuiteOptions<Intake, Input, Output, unknown>,
+type RunInputs<Input, Prompt, Output> = Pick<
+  AgentEvalSuiteOptions<Input, Prompt, Output, unknown>,
   'tools' | 'resolveModel'
 >
 
-const runOne = async <Intake, Input, Output>(
-  agent: Agent<Intake, Input, Output>,
-  c: EvalCase<Intake, unknown>,
-  options: RunInputs<Intake, Input, Output>,
+const runOne = async <Input, Prompt, Output>(
+  agent: Agent<Input, Prompt, Output>,
+  c: EvalCase<Input, unknown>,
+  options: RunInputs<Input, Prompt, Output>,
   attempt: number,
 ): Promise<Output> => {
   const log = runLogger(agent.id, `${c.id}#${attempt}`)
   const result = await runAgent(agent, c.request, log, {
-    world: { instant: c.world.instant, pages: c.world.pages ?? {} },
+    world: {
+      instant: c.world.instant,
+      pages: c.world.pages ?? {},
+    },
     resolveModel: options.resolveModel ?? resolveModel,
     runId: `${c.id}#${attempt}`,
     // The suite's tools win over the agent's, which is what makes a case hermetic
@@ -88,10 +91,10 @@ const runOne = async <Intake, Input, Output>(
   return result.output
 }
 
-export const defineAgentEvalSuite = <Intake, Input, Output, Expected>(
-  agent: Agent<Intake, Input, Output>,
-  options: AgentEvalSuiteOptions<Intake, Input, Output, Expected>,
-  cases: EvalCase<Intake, Expected>[],
+export const defineAgentEvalSuite = <Input, Prompt, Output, Expected>(
+  agent: Agent<Input, Prompt, Output>,
+  options: AgentEvalSuiteOptions<Input, Prompt, Output, Expected>,
+  cases: EvalCase<Input, Expected>[],
 ): void => {
   if (cases.length === 0) {
     throw new Error(`the suite for "${agent.id}" has no cases, so it would grade nothing`)
@@ -118,7 +121,7 @@ export const defineAgentEvalSuite = <Intake, Input, Output, Expected>(
         // its own numbered run id so a record or a log line is still attributable.
         const answers = await Promise.all(
           Array.from({ length: attempts }, (_, index) =>
-            runOne(agent, c as EvalCase<Intake, unknown>, options, index + 1),
+            runOne(agent, c as EvalCase<Input, unknown>, options, index + 1),
           ),
         )
         const failures = answers.flatMap((answer, index) =>

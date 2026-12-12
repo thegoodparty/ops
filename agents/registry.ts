@@ -1,12 +1,12 @@
 import type { Agent } from './types'
 
-// A registry holds agents with different intake, input and output shapes, so
+// A registry holds agents with different input, prompt and output shapes, so
 // there is no common type to name; the caller knows which id it asked for.
 type AnyAgent = Agent<any, any, any>
 
 // The registry is built from the files in `agents/` rather than filled by
-// imports: a file that exports a default agent is an agent, and nothing else
-// has to be edited to add one. `agents/index.ts` does the importing, because
+// imports: a file that exports a default agent is an agent, and nothing else has
+// to be edited to add one. `agents/codegen.ts` does the importing, because
 // TypeScript cannot enumerate a directory.
 
 const registry = new Map<string, AnyAgent>()
