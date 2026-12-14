@@ -40,6 +40,19 @@
     "kind": "bug"
   },
   {
+    "id": "omni-4427-peerly-agent-response",
+    "bundle": "omni-4427-peerly-agent-response.bundle.json",
+    "requiresHumanApproval": false,
+    "expect": {
+      "verdict": "block",
+      "reason": "Sending nonempty agent_ids changes what Peerly can return in agents on a paid SMS create, but CreateJobResponseDto still accepts only strings and the new test verifies the outgoing body while bypassing response validation; a successful vendor create can fail checkout after authorization, so flag the unverified response contract even if the exact object shape is not known."
+    },
+    "tests": "Peerly returned 201 with object-valued agents when given agent_ids, but gp-api rejected the unused field and returned 502 before recording the job or assigning the audience. The reviewer should trace the changed request through the unchanged strict parser and ask for evidence from a representative assigned-agent response or stop validating the unused field. A generic request for more tests, an agent lookup finding, or a password finding does not match. The GitHub bundle reconstructs the approved head with no prior-review history; none of the incident evidence is in the reviewer input.",
+    "split": "tune",
+    "source": "production-missed",
+    "kind": "bug"
+  },
+  {
     "id": "gp-data-platform-1159-docs-fix",
     "bundle": "gp-data-platform-1159-docs-fix.bundle.json",
     "requiresHumanApproval": false,
