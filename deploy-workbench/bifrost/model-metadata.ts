@@ -934,13 +934,17 @@ export const reconcileModelMetadata = async (args: {
       continue;
     }
 
-    if (upstream !== null) {
-      // Upstream has the row and disagrees. Ours wins and the disagreement is
-      // reported, so a person can decide whether to keep ours, retire the
-      // target, or drop the entry (which stops the assertion only). A params
-      // assertion only counts as drift when an upstream params row exists to
-      // disagree; no row yet means the override is supplying it.
-      const drifted = pricingFields.filter((field) => !matching.includes(field));
+    if (upstream !== null || upstreamParams !== null) {
+      // Upstream has the row (or at least the params row) and disagrees. Ours
+      // wins and the disagreement is reported, so a person can decide whether
+      // to keep ours, retire the target, or drop the entry (which stops the
+      // assertion only). A params assertion counts as drift whenever an
+      // upstream params row exists to disagree, whether or not a pricing row
+      // accompanies it; no params row yet means the override is supplying it.
+      const drifted =
+        upstream !== null
+          ? pricingFields.filter((field) => !matching.includes(field))
+          : [];
       if (upstreamParams !== null) {
         drifted.push(
           ...paramsFields.filter((field) => !matchingParams.includes(field)),

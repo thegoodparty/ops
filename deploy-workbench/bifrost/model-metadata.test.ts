@@ -1036,6 +1036,40 @@ describe("the reconcile", () => {
     ]);
   });
 
+  it("reports a params flag as drift even when upstream has no pricing row", async () => {
+    // The params datasheet can carry a row for a model with no pricing entry.
+    // The drift must not depend on the pricing row being present: a custom
+    // entry (no upstream pricing row) whose params row is present and disagrees
+    // still reports the disagreement rather than silently keeping ours.
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: null,
+          upstream_params: { supports_reasoning: false },
+          overrides: [],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: {
+        entries: [entry({ params_patch: { supports_reasoning: true } })],
+        retired: [],
+      },
+    });
+
+    assert.equal(written.length, 1);
+    assert.deepEqual(result.drift, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        fields: ["supports_reasoning"],
+      },
+    ]);
+  });
+
   it("reports a params flag as drift when an upstream params row disagrees", async () => {
     const withParams = entry({ params_patch: { supports_reasoning: true } });
     const { gateway, written } = harness({
