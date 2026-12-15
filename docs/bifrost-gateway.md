@@ -901,6 +901,19 @@ they diverged rather than averaging them:
   in the repo says the swarm's pair was chosen; it came from the `1017` row
   that also carried it, and it is left alone in this change.
 
+  **Amended again 2026-12-15: from the next bump, a dated model bump keeps the
+  previous id for 7 days.** Decided by Swain Molster on 2026-12-15: when a new
+  dated DeepSeek model is added, the previous dated model id stays in
+  `config.json`'s Fireworks model and alias lists and in
+  `vk-mint-template.json`'s `allowed_models` for 7 days. The swarm's own pin
+  moves immediately; the gateway window lets clients not yet repinned keep
+  working. Only after the window closes does a follow-up PR remove the old model
+  from both files together. The reconciler converges every managed virtual key
+  to the template within one janitor tick, so retiring the old model in the
+  same change would lock out any harness or person still on it. The `1017` ->
+  `1214` bump predates the rule, so the gateway serves `1214` only; the `1017`
+  restore is handled separately.
+
 - **Bedrock moved to `global.` profiles on 2026-11-04, reversing the earlier
   US-geo convention.** Every entry in the list is a `global.` cross-region
   inference profile. The outgoing `us.` geo profile of each was permitted

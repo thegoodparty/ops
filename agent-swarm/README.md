@@ -699,7 +699,14 @@ re-opens the residency and cost decision. Bumping the release (say `1017` to
 `1214`, which this file records) is the same edit plus one thing the deploy does
 for you: the overlay row the old pin wrote is pruned on the next sync, so the
 console stops offering it. There is no `-latest` US router to track a release,
-which is why the dated id is pinned deliberately.
+which is why the dated id is pinned deliberately. From the next bump, the
+gateway half has a 7-day window: the swarm's own pin moves immediately, but the
+bump must keep the previous dated model id allowed in
+`deploy-workbench/bifrost/config.json` and `vk-mint-template.json` for 7 days so
+clients not yet repinned keep working, and a follow-up PR retires it after the
+window. The `1017` -> `1214` bump landed before this rule, so the gateway serves
+`1214` only (the `1017` restore is handled separately). The rule lives in
+`deploy-workbench/bifrost/README.md` and `docs/bifrost-gateway.md`.
 
 `FIREWORKS_API_KEY` is a key in the `DELEGATE_SWARM` secret (see "Where it
 runs"). There is no `ANTHROPIC_API_KEY` in it: no agent runs an Anthropic

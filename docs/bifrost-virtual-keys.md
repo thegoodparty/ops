@@ -407,7 +407,10 @@ Rules, each of which is a decision:
   converge the fields the overrides file owns.** It still cannot grant access
   where there was none, a directory member with no key still needs a mint, and
   it never touches a field the template and the overrides do not name
-  (criterion 8 and decision 7 of that plan).
+  (criterion 8 and decision 7 of that plan). Because convergence narrows every
+  managed key to the template within one janitor tick, retiring a model from
+  the template waits out the 7-day migration window described in
+  [`bifrost-gateway.md`](./bifrost-gateway.md).
 
 - **Touch only marker-bearing keys.** Not "keys that look like emails": a
   person's own test key, or a key a human made in the dashboard, is never

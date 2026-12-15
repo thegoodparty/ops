@@ -216,6 +216,22 @@ a later tag. It holds:
   converges to the repo instead of preserving UI drift. An omitted section is
   left alone; an empty one prunes.
 
+**Dated Fireworks model bumps keep the outgoing model for 7 days.** The rule
+applies from the next bump on. The `1017` -> `1214` bump landed before it, so the
+gateway currently serves `1214` only; the `1017` restore is handled separately.
+On a bump, add the new dated model and repoint `worker-default`,
+`coordinator-default`, and the catalog-named alias
+(`accounts/fireworks/models/<model>-us`) to it. Keep the outgoing dated model id
+in `config.json`'s `fireworks` model and alias lists and in
+`vk-mint-template.json`'s `allowed_models` for 7 days. The bump's 7-day overlap
+also edits `deploy-workbench/bifrost/config.test.ts`: add the outgoing router id
+to `SERVED_MODEL_CLASSES.fireworks` for the window, and relax or remove the
+assertion that forbids the previous release id (~lines 818-831) until the
+follow-up PR removes the old id and restores the single-model assertion. The
+reason is the reconciler: it converges every managed virtual key to the
+template within one janitor tick, so dropping the old model immediately locks
+out any harness or person still pinned to it.
+
 **What is injected by env.** No secret is in the file. Every credential is an
 `env.NAME` reference, and the names come from two places: the eight keys in
 `bifrost/gateway` that `fill-secrets.sh` writes
