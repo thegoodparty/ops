@@ -13,15 +13,17 @@
     "How an entry retires: automatically, and only when upstream agrees. The reconciler reads the gateway's view of the entry each run. If upstream now carries the row and every asserted field already equals ours, it deletes the override and upstream is the source again, so a later upstream correction lands on the next sync instead of fighting this file. If upstream carries the row and disagrees with us, ours stays applied and the run reports the disagreement as drift, naming the model and the fields.",
     "",
     "Deleting an entry is not enough to remove an override. It stops the assertion, and stops nothing else: the override already stored on the gateway keeps applying, because nothing there records that this deployment wrote it. Removing it is the \"retired\" list's job, and that is a second, declared act: one { provider, model, mode, reason } per target, and the reconciler deletes every stored override whose target it names. A target may not be in both lists. Nothing else is ever deleted, so a hand-made override on a target this file never named survives.",
-
     "A retired target stays in the list. There is no owner field on a gateway override, so this list is the only record that deleting it is safe; a target with nothing left to delete is simply unchanged, and the entry can go once a review has seen that.",
-
+    "params_patch (optional) is the second patch Bifrost accepts on the same override, a JSON merge patch over the model-parameters capability blob (schemas.ModelCapabilities). It is a closed list too: supports_reasoning, supports_function_calling, supports_tool_choice, supports_parallel_function_calling, supports_response_schema, supports_prompt_caching. It does NOT make /v1/models advertise reasoning: at the pinned Bifrost tag (and through v2.9.1) EnrichListModelsResponse/ApplyModelInfo copies only window, price, architecture and name from the pricing row and never sets `reasoning` or `supported_parameters`; only GetModelInfo sets supported_parameters and it is not on the list route. What params_patch does is give Bifrost's own request path the capability record (ModelCaps / compat allowlist): without a params row for the served model id, LoadModelCapabilities returns nothing for it. So a coding harness still needs a catalogue row of its own (or a pi/gateway change) to stop clamping thinking to off.",
+    "",
+    "At a model upgrade, check reasoning explicitly, not just price and window. /v1/models is what coding harnesses such as pi's gp-bifrost read for model capabilities: each entry is read for `reasoning` (boolean or object) and `supported_parameters` (a reasoning, include_reasoning, reasoning_effort or thinking entry means yes). A model that is not in the harness's bundled catalogue (pi's catalogue lags Fireworks releases; it has rows only up to 1017) resolves to no catalogue row, no reasoning capability, and the harness falls back to reasoning off. Check with: curl -s \"$GW/v1/models\" -H \"Authorization: Bearer $VK\" | jq '.data[] | select(.id | test(\"<new-model>\")) | {id, reasoning, supported_parameters}' -- and check ~/.pi/agent/bifrost-models.log for a `no catalogue row for N models:` line naming the new id and its role aliases. Also check GET /v1/models/<model> (model retrieve): Fireworks answers it with a 400 unsupported_operation. If a params_patch is present, confirm the params row is synthesized for the served model id and that the flags cover tools/tool_choice/parallel_tool_calls/response_format/prompt_caching so compat does not start dropping them.",
+    "",
     "Empty is where the deployment wants to be: {\"entries\": [], \"retired\": []} means every model the workbench set serves is described by upstream's datasheet, and nothing is left asserted here. An entry is a deliberate, temporary assertion about a model upstream does not describe correctly yet, and it is here only until upstream does.",
     "",
-    "2026-12-18: upstream's datasheet now carries rows for the 1214 router wire ids (including routers/deepseek-v4p1-flash-1214-us-spot at 50% of Standard), but not under the served catalog names models/...-us and models/...-us-spot, so both entries remain is_custom: true; the Spot entry is exactly half the deployed standard row.",
+    "2026-12-18: upstream's datasheet now carries rows for the 1214 router wire ids (including routers/deepseek-v4p1-flash-1214-us-spot at 50% of Standard), but not under the served catalog names models/...-us and models/...-us-spot, so both entries remain is_custom: true; the Spot entry is exactly half the deployed standard row. Both entries carry the same six-flag params_patch: the datasheet has no params row under either served catalog name, and the role aliases worker-default and coordinator-default resolve to the Spot catalog name through their alias model_name, so both served ids need the synthesized capability record.",
     "",
     "Shape, as it is written:",
-    "  { \"provider\": \"bedrock\", \"model\": \"global.amazon.example-1.0\", \"mode\": \"chat\", \"is_custom\": true, \"reason\": \"Bedrock model card: 1M input, 128K output; $1.00/$3.00 per 1M\", \"pricing_patch\": { \"context_length\": 1000000, \"max_input_tokens\": 1000000, \"max_output_tokens\": 131072, \"input_cost_per_token\": 0.000001, \"output_cost_per_token\": 0.000003 } }"
+    "  { \"provider\": \"bedrock\", \"model\": \"global.amazon.example-1.0\", \"mode\": \"chat\", \"is_custom\": true, \"reason\": \"Bedrock model card: 1M input, 128K output; $1.00/$3.00 per 1M\", \"pricing_patch\": { \"context_length\": 1000000, \"max_input_tokens\": 1000000, \"max_output_tokens\": 131072, \"input_cost_per_token\": 0.000001, \"output_cost_per_token\": 0.000003 }, \"params_patch\": { \"supports_reasoning\": true, \"supports_function_calling\": true, \"supports_tool_choice\": true } }"
   ],
   "entries": [
     {
@@ -29,14 +31,22 @@
       "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
       "mode": "chat",
       "is_custom": true,
-      "reason": "Fireworks' model page for the dated release (fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214, created 2026-12-14): serverless $0.15 input / $0.003 cached input / $0.60 output per 1M, window shown as 1040k. docs.fireworks.ai/serverless/us-only-serverless.md prices a launched US-only model at 1.5x the base rate, so through the -us router: $0.225 / $0.0045 / $0.90. The serverless pricing table (checked 2026-12-18) now carries a 1214 US row at $0.1875 / $0.00375 / $0.75 (1.25x rather than 1.5x) and the datasheet carries rows for the wire ids routers/deepseek-v4p1-flash-1214-us and routers/deepseek-v4p1-flash-1214-us-spot, but neither is under the served catalog name models/...-us or models/...-us-spot that /v1/models and model_name lookup use. This entry describes the served models/...-us name and holds the deployed standard numbers (the 1.5x policy figure); the Spot entry below is half of these deployed numbers, so Spot stays exactly 50% of the standard row this deployment logs. The window and output cap (1,048,576 / 393,216) are the family values from the datasheet's 1017 row, the same display as this model's page.",
+      "reason": "Fireworks' model page for the dated release (fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214, created 2026-12-14): serverless $0.15 input / $0.003 cached input / $0.60 output per 1M, window shown as 1040k. docs.fireworks.ai/serverless/us-only-serverless.md prices a launched US-only model at 1.5x the base rate, so through the -us router: $0.225 / $0.0045 / $0.90. The serverless pricing table (checked 2026-12-18) now carries a 1214 US row at $0.1875 / $0.00375 / $0.75 (1.25x rather than 1.5x) and the datasheet carries rows for the wire ids routers/deepseek-v4p1-flash-1214-us and routers/deepseek-v4p1-flash-1214-us-spot, but neither is under the served catalog name models/...-us or models/...-us-spot that /v1/models and model_name lookup use. This entry describes the served models/...-us name and holds the deployed standard numbers (the 1.5x policy figure); the Spot entry below is half of these deployed numbers, so Spot stays exactly 50% of the standard row this deployment logs. The window and output cap (1,048,576 / 393,216) are the family values from the datasheet's 1017 row, the same display as this model's page. The params_patch asserts the capability flags from Fireworks' 1214 model page (supports_reasoning, function calling, tool_choice, response_format, prompt caching) plus parallel tool calling (the V4.1 Flash release notes name 1214 as the release that uses it); the datasheet carries no params row under this served catalog name models/...-us (only rows for the -1214 router and the undecorated model), so Bifrost synthesizes the capability record for this served name from this patch alone and the compat allowlist needs every flag the harness's tools rely on.",
       "pricing_patch": {
         "context_length": 1048576,
         "max_input_tokens": 1048576,
         "max_output_tokens": 393216,
-        "input_cost_per_token": 0.000000225,
-        "output_cost_per_token": 0.0000009,
-        "cache_read_input_token_cost": 0.0000000045
+        "input_cost_per_token": 2.25e-7,
+        "output_cost_per_token": 9e-7,
+        "cache_read_input_token_cost": 4.5e-9
+      },
+      "params_patch": {
+        "supports_reasoning": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_parallel_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true
       }
     },
     {
@@ -44,14 +54,22 @@
       "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
       "mode": "chat",
       "is_custom": true,
-      "reason": "The US-only Spot router the role aliases resolve to. Fireworks Spot is 50% of the Standard price (docs.fireworks.ai/guides/spot-serverless.md), so this is half the deployed 1214 US numbers above: $0.225 input / 2 = $0.1125, $0.0045 cached / 2 = $0.00225, $0.90 output / 2 = $0.45 per 1M (1.125e-7 / 2.25e-9 / 4.5e-7 per token, input / cached / output). The datasheet carries the wire-id row fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot at 9.375e-8 / 1.875e-9 / 3.75e-7 (50% of the published standard US row), checked 2026-12-18, but carries no row under the served catalog name models/...-us-spot that /v1/models and model_name lookup use; this entry describes that served name and pins it to 50% of the deployed standard row. The window and output cap are the 1,048,576 / 393,216 family values from the 1214 US row.",
+      "reason": "The US-only Spot router the role aliases resolve to. Fireworks Spot is 50% of the Standard price (docs.fireworks.ai/guides/spot-serverless.md), so this is half the deployed 1214 US numbers above: $0.225 input / 2 = $0.1125, $0.0045 cached / 2 = $0.00225, $0.90 output / 2 = $0.45 per 1M (1.125e-7 / 2.25e-9 / 4.5e-7 per token, input / cached / output). The datasheet carries the wire-id row fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot at 9.375e-8 / 1.875e-9 / 3.75e-7 (50% of the published standard US row), checked 2026-12-18, but carries no row under the served catalog name models/...-us-spot that /v1/models and model_name lookup use; this entry describes that served name and pins it to 50% of the deployed standard row. The window and output cap are the 1,048,576 / 393,216 family values from the 1214 US row. The params_patch carries the same six capability flags as the standard entry above, because the role aliases resolve to this served Spot catalog name (their alias model_name) and the datasheet carries no params row under models/...-us-spot, so Bifrost must synthesize the capability record for this served name too.",
       "pricing_patch": {
         "context_length": 1048576,
         "max_input_tokens": 1048576,
         "max_output_tokens": 393216,
-        "input_cost_per_token": 0.0000001125,
-        "output_cost_per_token": 0.00000045,
-        "cache_read_input_token_cost": 0.00000000225
+        "input_cost_per_token": 1.125e-7,
+        "output_cost_per_token": 4.5e-7,
+        "cache_read_input_token_cost": 2.25e-9
+      },
+      "params_patch": {
+        "supports_reasoning": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_parallel_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true
       }
     }
   ],

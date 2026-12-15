@@ -125,6 +125,7 @@ describe("the metadata gateway over real HTTP", () => {
       mode: "chat",
       is_custom: true,
       pricing_patch: { context_length: 1_000_000 },
+      params_patch: { supports_reasoning: true },
     });
 
     assert.equal(requests[0].method, "PUT");
@@ -135,6 +136,7 @@ describe("the metadata gateway over real HTTP", () => {
       mode: "chat",
       is_custom: true,
       pricing_patch: { context_length: 1_000_000 },
+      params_patch: { supports_reasoning: true },
     });
     assert.equal(
       requests[0].headers["content-type"],

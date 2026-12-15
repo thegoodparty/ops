@@ -1,7 +1,27 @@
 /**
- * The model metadata we assert ourselves: the context window, output cap and
- * price for a model the gateway serves, applied as Bifrost datasheet entry
- * overrides, and retired the moment upstream carries the same values.
+ * The model metadata we assert ourselves: the context window, output cap,
+ * price and (optionally) capability flags for a model the gateway serves,
+ * applied as Bifrost datasheet entry overrides, and retired the moment
+ * upstream carries the same values.
+ *
+ * ## Capability flags (`params_patch`) and `/v1/models`
+ *
+ * The pricing patch is what `/v1/models` shows for window and price, and a
+ * capability patch goes through Bifrost's separate `params_patch` into the
+ * model-parameters capability blob (`schemas.ModelCapabilities`): the thing
+ * that decides how the gateway treats a request (`plugins/compat`'s allowlist,
+ * `ModelCaps` in the providers) and what `GetModelInfo` answers.
+ *
+ * At the pinned tag (`transports/v2.7.0`) and at `transports/v2.9.1` the list
+ * endpoint never publishes it: `EnrichListModelsResponse` -> `enrichModel`
+ * only calls `ApplyModelInfo`, which copies window, price, architecture and
+ * name, and never sets `SupportedParameters` or `Reasoning` (only
+ * `GetModelInfo` sets `SupportedParameters`, and it is not on the `/v1/models`
+ * path). So a params patch makes the gateway's own reasoning handling treat
+ * the model as a reasoning model, but a coding harness reading `/v1/models`
+ * still sees no `reasoning` or `supported_parameters` field. `"Model metadata
+ * and pricing freshness"` in `docs/bifrost-gateway.md` records what this means
+ * for a harness whose own catalogue has no row for the model yet.
  *
  * ## Why this file exists at all
  *
@@ -116,6 +136,41 @@ const TOKEN_FIELDS: ReadonlySet<string> = new Set([
   "max_output_tokens",
 ]);
 
+/**
+ * The capability flags this document may assert through Bifrost's `params_patch`
+ * (a JSON merge patch over the model-parameters capability blob,
+ * `schemas.ModelCapabilities`).
+ *
+ * Another closed list, for the same reason as the pricing one: Bifrost merges
+ * the patch into the blob and silently ignores keys its struct does not know,
+ * so a typo here would be stored and do nothing.
+ *
+ * `supports_reasoning` is the flag `extractSupportedParams` turns into the
+ * `reasoning` request parameter the compat plugin's allowlist gates on, and
+ * `ModelCaps.SupportsReasoning` reads on the request path.
+ *
+ * The other five are here because of how Bifrost synthesizes a params row for a
+ * model the params datasheet does not list (it builds the blob from the patch
+ * alone, `patchParamsBlob(nil, ...)`): once that row exists, the compat plugin
+ * starts dropping every request parameter not in its derived allowlist, and the
+ * allowlist only includes `tools`, `tool_choice`, `parallel_tool_calls`,
+ * `response_format`, `text` and the prompt-caching keys when the corresponding
+ * `supports_*` flag is true. A patch carrying only `supports_reasoning` would
+ * therefore make the gateway drop tools for this model. Assert the surface the
+ * model actually has (Fireworks' 1214 model page lists function calling,
+ * tool_choice, response_format and prompt caching; the 1214 release notes name
+ * parallel tool calling). Extend this list in a review when a new flag is
+ * actually needed and verified against the pinned tag.
+ */
+export const METADATA_PARAMS_FIELDS = [
+  "supports_reasoning",
+  "supports_function_calling",
+  "supports_tool_choice",
+  "supports_parallel_function_calling",
+  "supports_response_schema",
+  "supports_prompt_caching",
+] as const;
+
 /** Top-level keys that are documentation rather than desired state. */
 export const MODEL_METADATA_METADATA_FIELDS = ["$comment"] as const;
 
@@ -174,6 +229,8 @@ export type ModelMetadataEntry = {
    */
   is_custom: boolean;
   pricing_patch: Record<string, number>;
+  /** Capability flags merged into the model-parameters blob, when asserted. */
+  params_patch?: Record<string, boolean>;
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -211,13 +268,23 @@ export const modelMetadataDocument = (text: string): ModelMetadataDocument => {
     )) {
       patch[key] = value as number;
     }
-    return {
+    const paramsPatch: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(
+      isPlainObject(entry.params_patch) ? entry.params_patch : {},
+    )) {
+      paramsPatch[key] = value as boolean;
+    }
+    const parsedEntry: ModelMetadataEntry = {
       provider: entry.provider as string,
       model: entry.model as string,
       mode: entry.mode as string,
       is_custom: entry.is_custom === true,
       pricing_patch: patch,
     };
+    if (Object.keys(paramsPatch).length > 0) {
+      parsedEntry.params_patch = paramsPatch;
+    }
+    return parsedEntry;
   });
   return { entries, retired };
 };
@@ -293,6 +360,7 @@ export const checkModelMetadataOverrides = (
       "mode",
       "is_custom",
       "pricing_patch",
+      "params_patch",
       ...MODEL_METADATA_ENTRY_METADATA_FIELDS,
     ];
     for (const key of Object.keys(raw)) {
@@ -372,6 +440,32 @@ export const checkModelMetadataOverrides = (
       }
     }
 
+    if (raw.params_patch !== undefined) {
+      const paramsPatch = raw.params_patch;
+      if (!isPlainObject(paramsPatch) || Object.keys(paramsPatch).length === 0) {
+        problems.push({
+          path: `${path}.params_patch`,
+          message: `must be a non-empty object of the capability flags this entry asserts (${METADATA_PARAMS_FIELDS.join(", ")})`,
+        });
+      } else {
+        for (const [field, value] of Object.entries(paramsPatch)) {
+          if (!(METADATA_PARAMS_FIELDS as readonly string[]).includes(field)) {
+            problems.push({
+              path: `${path}.params_patch.${field}`,
+              message: `is not a capability flag this document may assert (${METADATA_PARAMS_FIELDS.join(", ")})`,
+            });
+            continue;
+          }
+          if (typeof value !== "boolean") {
+            problems.push({
+              path: `${path}.params_patch.${field}`,
+              message: "must be true or false",
+            });
+          }
+        }
+      }
+    }
+
     if (
       isNonEmptyString(raw.provider) &&
       isNonEmptyString(raw.model) &&
@@ -414,7 +508,7 @@ export const checkModelMetadataOverrides = (
           path: `${path}.${key}`,
           message: `is not a field of a retired target (${allowed.join(
             ", ",
-          )}); an entry that retires carries no pricing patch`,
+          )}); an entry that retires carries no patch`,
         });
       }
     }
@@ -530,6 +624,13 @@ export type DatasheetEntryView = {
   is_custom?: boolean;
   upstream?: Record<string, unknown> | null;
   effective?: Record<string, unknown> | null;
+  /**
+   * The model-parameters blob `GET /api/models/datasheet/entry` reports before
+   * and after overrides, absent when upstream carries no params row. Used to
+   * decide whether a `params_patch` can retire.
+   */
+  upstream_params?: Record<string, unknown> | null;
+  effective_params?: Record<string, unknown> | null;
   overrides?: Array<Record<string, unknown>>;
 };
 
@@ -563,6 +664,7 @@ export type ModelMetadataGateway = {
       mode: string;
       is_custom: boolean;
       pricing_patch: Record<string, number>;
+      params_patch?: Record<string, boolean>;
     },
     deadline?: AbortSignal,
   ) => Promise<void>;
@@ -618,29 +720,53 @@ export type ModelMetadataResult = {
 const sameNumber = (a: unknown, b: unknown): boolean =>
   typeof a === "number" && typeof b === "number" && a === b;
 
-/** The asserted fields upstream already agrees with. */
+const sameBoolean = (a: unknown, b: unknown): boolean =>
+  typeof a === "boolean" && typeof b === "boolean" && a === b;
+
+/** The asserted pricing fields upstream already agrees with. */
 const matchingFields = (
   upstream: Record<string, unknown>,
   patch: Record<string, number>,
 ): string[] =>
   Object.keys(patch).filter((field) => sameNumber(upstream[field], patch[field]));
 
-/** Whether a stored override already asserts exactly this patch. */
+/** The asserted capability flags upstream already agrees with. */
+const matchingParamsFields = (
+  upstream: Record<string, unknown>,
+  patch: Record<string, boolean>,
+): string[] =>
+  Object.keys(patch).filter((field) => sameBoolean(upstream[field], patch[field]));
+
+/** Whether two patch objects carry the same fields and values. */
+const samePatch = (
+  stored: unknown,
+  desired: Record<string, number | boolean>,
+  sameValue: (a: unknown, b: unknown) => boolean,
+): boolean => {
+  const storedPatch = isPlainObject(stored) ? stored : {};
+  const storedFields = Object.keys(storedPatch).sort();
+  const desiredFields = Object.keys(desired).sort();
+  if (storedFields.length !== desiredFields.length) return false;
+  return desiredFields.every(
+    (field, index) =>
+      storedFields[index] === field &&
+      sameValue(storedPatch[field], desired[field]),
+  );
+};
+
+/** Whether a stored override already asserts exactly these patches. */
 const sameOverride = (
   stored: Record<string, unknown>,
   entry: ModelMetadataEntry,
 ): boolean => {
   if ((stored.is_custom === true) !== entry.is_custom) return false;
-  const byName = (value: unknown): Record<string, unknown> =>
-    isPlainObject(value) ? value : {};
-  const storedPatch = byName(stored.pricing_patch);
-  const storedFields = Object.keys(storedPatch).sort();
-  const desiredFields = Object.keys(entry.pricing_patch).sort();
-  if (storedFields.length !== desiredFields.length) return false;
-  return desiredFields.every(
-    (field, index) =>
-      storedFields[index] === field &&
-      sameNumber(storedPatch[field], entry.pricing_patch[field]),
+  if (!samePatch(stored.pricing_patch, entry.pricing_patch, sameNumber)) {
+    return false;
+  }
+  return samePatch(
+    stored.params_patch,
+    entry.params_patch ?? {},
+    sameBoolean,
   );
 };
 
@@ -709,7 +835,11 @@ export const reconcileModelMetadata = async (args: {
 
   for (const entry of entries) {
     const name = `${entry.provider}/${entry.model}`;
-    const fields = Object.keys(entry.pricing_patch).sort();
+    const paramsPatch = entry.params_patch ?? {};
+    const fields = [
+      ...Object.keys(entry.pricing_patch),
+      ...Object.keys(paramsPatch),
+    ].sort();
 
     let view: DatasheetEntryView | null;
     if (deadline?.aborted) throw outOfTime(`the read of ${name}`);
@@ -729,8 +859,25 @@ export const reconcileModelMetadata = async (args: {
     }
 
     const upstream = isPlainObject(view?.upstream) ? view.upstream : null;
+    const upstreamParams = isPlainObject(view?.upstream_params)
+      ? view.upstream_params
+      : null;
+    const pricingFields = Object.keys(entry.pricing_patch);
     const matching = upstream ? matchingFields(upstream, entry.pricing_patch) : [];
-    const adopted = upstream !== null && matching.length === fields.length;
+    const pricingAdopted =
+      upstream !== null && matching.length === pricingFields.length;
+    // A params assertion retires only when upstream carries the params row and
+    // agrees with every flag too. With no upstream params row the override is
+    // synthesizing the capability record (`is_custom` territory), so it stays.
+    const paramsFields = Object.keys(paramsPatch);
+    const matchingParams =
+      upstreamParams !== null
+        ? matchingParamsFields(upstreamParams, paramsPatch)
+        : [];
+    const paramsAdopted =
+      paramsFields.length === 0 ||
+      (upstreamParams !== null && matchingParams.length === paramsFields.length);
+    const adopted = pricingAdopted && paramsAdopted;
 
     if (upstream === null && !entry.is_custom) {
       // The entry says upstream has the row and `is_custom: true` says it does
@@ -790,8 +937,16 @@ export const reconcileModelMetadata = async (args: {
     if (upstream !== null) {
       // Upstream has the row and disagrees. Ours wins and the disagreement is
       // reported, so a person can decide whether to keep ours, retire the
-      // target, or drop the entry (which stops the assertion only).
-      const drifted = fields.filter((field) => !matching.includes(field));
+      // target, or drop the entry (which stops the assertion only). A params
+      // assertion only counts as drift when an upstream params row exists to
+      // disagree; no row yet means the override is supplying it.
+      const drifted = pricingFields.filter((field) => !matching.includes(field));
+      if (upstreamParams !== null) {
+        drifted.push(
+          ...paramsFields.filter((field) => !matchingParams.includes(field)),
+        );
+      }
+      drifted.sort();
       if (drifted.length > 0) {
         result.drift.push({
           provider: entry.provider,
@@ -819,6 +974,7 @@ export const reconcileModelMetadata = async (args: {
           mode: entry.mode,
           is_custom: entry.is_custom,
           pricing_patch: entry.pricing_patch,
+          ...(paramsFields.length > 0 ? { params_patch: paramsPatch } : {}),
         },
         deadline,
       );

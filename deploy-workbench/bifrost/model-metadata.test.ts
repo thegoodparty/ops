@@ -6,6 +6,7 @@ import * as path from "node:path";
 import {
   checkModelMetadataOverrides,
   formatModelMetadataProblems,
+  METADATA_PARAMS_FIELDS,
   METADATA_PRICING_FIELDS,
   modelMetadataDocument,
   modelMetadataParameterValue,
@@ -175,6 +176,20 @@ describe("the committed document", () => {
         `${field} is not asserted for ${model}`,
       );
     }
+    // The capability flags, because the datasheet carries no params row for
+    // this served model id and the gateway's own request path (compat's
+    // allowlist) otherwise sees no capability record. The six flags are the
+    // surface Fireworks' 1214 model page and release notes describe; a patch
+    // with only supports_reasoning would make compat drop tools once the
+    // params row is synthesized from the patch alone.
+    assert.deepEqual(asserted.params_patch, {
+      supports_reasoning: true,
+      supports_function_calling: true,
+      supports_tool_choice: true,
+      supports_parallel_function_calling: true,
+      supports_response_schema: true,
+      supports_prompt_caching: true,
+    });
   });
 
   it("prices the Spot catalog name at 50% of the deployed standard 1214 US row", () => {
@@ -280,6 +295,37 @@ describe("the committed document", () => {
     assert.deepEqual(problems.map((problem) => problem.path), [
       "entries[0].pricing_patch.context_length",
       "entries[0].pricing_patch.input_cost_per_token",
+    ]);
+  });
+
+  it("refuses a capability flag the gateway would not define", () => {
+    const problems = checkModelMetadataOverrides(
+      document([{ ...entry(), params_patch: { supports_reasoing: true } }]),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "entries[0].params_patch.supports_reasoing",
+    ]);
+    assert.match(
+      formatModelMetadataProblems(problems),
+      /not a capability flag this document may assert \(supports_reasoning/,
+    );
+    assert.ok(
+      (METADATA_PARAMS_FIELDS as readonly string[]).includes("supports_reasoning"),
+    );
+  });
+
+  it("refuses an empty params_patch and a non-boolean capability flag", () => {
+    const empty = checkModelMetadataOverrides(
+      document([{ ...entry(), params_patch: {} }]),
+    );
+    assert.deepEqual(empty.map((problem) => problem.path), ["entries[0].params_patch"]);
+
+    const nonBoolean = checkModelMetadataOverrides(
+      document([{ ...entry(), params_patch: { supports_reasoning: "yes" } }]),
+    );
+    assert.deepEqual(nonBoolean.map((problem) => problem.path), [
+      "entries[0].params_patch.supports_reasoning",
     ]);
   });
 
@@ -395,6 +441,21 @@ describe("the committed document", () => {
       { provider: "bedrock", model: "m", mode: "chat" },
     ]);
     assert.equal(published.includes("for the reviewer"), false);
+  });
+
+  it("publishes a params_patch and keeps it in the parsed document", () => {
+    const text = document([
+      { ...entry(), params_patch: { supports_reasoning: true } },
+    ]);
+    assert.deepEqual(checkModelMetadataOverrides(text), []);
+    assert.deepEqual(
+      modelMetadataDocument(text).entries[0].params_patch,
+      { supports_reasoning: true },
+    );
+    const published = JSON.parse(modelMetadataParameterValue(text));
+    assert.deepEqual(published.entries[0].params_patch, {
+      supports_reasoning: true,
+    });
   });
 
   it("requires an explicit entries array, so a typo is not read as empty", () => {
@@ -873,6 +934,165 @@ describe("the reconcile", () => {
         error instanceof JanitorFailure &&
         error.code === "metadata-override-failed",
     );
+  });
+
+  it("applies a params_patch beside the pricing patch, and lists its fields", async () => {
+    const { gateway, written } = harness({ views: {} });
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.deepEqual(written, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        is_custom: true,
+        pricing_patch: withParams.pricing_patch,
+        params_patch: { supports_reasoning: true },
+      },
+    ]);
+    assert.deepEqual(result.applied[0].fields, [
+      "context_length",
+      "input_cost_per_token",
+      "max_output_tokens",
+      "supports_reasoning",
+    ]);
+  });
+
+  it("does not retire a params_patch while upstream has no params row to adopt it", async () => {
+    // The pricing row agrees, but upstream_params is absent: the capability
+    // record is still being synthesized from our patch, so deleting the
+    // override would take supports_reasoning away from the gateway.
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, written, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: withParams.pricing_patch,
+          upstream_params: null,
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: withParams.pricing_patch,
+              params_patch: withParams.params_patch,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(written, [], "stored override already matches");
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.unchanged, 1);
+  });
+
+  it("retires a params_patch once upstream carries an agreeing params row", async () => {
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: withParams.pricing_patch,
+          upstream_params: { supports_reasoning: true },
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: false,
+              pricing_patch: withParams.pricing_patch,
+              params_patch: withParams.params_patch,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.deepEqual(deleted, ["override-1"]);
+    assert.equal(result.removed.length, 1);
+    assert.deepEqual(result.removed[0].fields, [
+      "context_length",
+      "input_cost_per_token",
+      "max_output_tokens",
+      "supports_reasoning",
+    ]);
+  });
+
+  it("reports a params flag as drift when an upstream params row disagrees", async () => {
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: withParams.pricing_patch,
+          upstream_params: { supports_reasoning: false },
+          overrides: [],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.equal(written.length, 1);
+    assert.deepEqual(result.drift, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        fields: ["supports_reasoning"],
+      },
+    ]);
+  });
+
+  it("rewrites an override whose stored params_patch differs from the document", async () => {
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: null,
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: withParams.pricing_patch,
+              params_patch: { supports_reasoning: false },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.equal(written.length, 1);
+    assert.equal(result.applied.length, 1);
+    assert.equal(result.unchanged, 0);
   });
 
   it("does one read per entry and nothing when the document is empty", async () => {
