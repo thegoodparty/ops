@@ -110,7 +110,14 @@ const parseIds = (text: string): string[] => {
 // review runs without post-mortems; it never fails the review.
 export const selectPostmortems = async (
   bundle: Bundle,
-  options: { ask: (prompt: string) => Promise<string>; dir?: string; redact?: boolean },
+  options: {
+    ask: (prompt: string) => Promise<string>;
+    dir?: string;
+    redact?: boolean;
+    // Pinned by a test so a run's token cannot collide with what it scans for;
+    // production always draws a fresh one.
+    boundary?: string;
+  },
 ): Promise<SelectedPostmortem[]> => {
   try {
     const loaded = loadPostmortems({ dir: options.dir });
@@ -131,7 +138,7 @@ export const selectPostmortems = async (
     // Code cannot be escaped without changing it, so the diff is closed by a
     // tag carrying a per-run token, as in the review prompt; file names are
     // escaped like the title and body.
-    const boundary = randomBytes(12).toString("hex");
+    const boundary = options.boundary ?? randomBytes(12).toString("hex");
     const pr = `<pr>
 <title>${untrusted(bundle.title)}</title>
 <body>${untrusted(bundle.body)}</body>
