@@ -11,6 +11,33 @@ if [ "$PULUMI_MODE" = "preview" ]; then
   PREVIEW=true
 fi
 
+# Restrict the apply to a subset of the stack, for `deploy-infrastructure.yml`.
+#
+# The agent Lambdas run from a container image in an ECR repository this stack
+# creates, so the image cannot be pushed until the repository exists and the
+# function cannot be created until the image is pushed. The workflow therefore
+# runs this script twice: once with the agent functions excluded, which creates
+# the repository and leaves everything else to update, then pushes the image,
+# then runs the full apply now that ECR has it.
+#
+# Two exclusions, both or neither: the functions, and the per-function async
+# invoke config. The invoke config names its function by a literal name rather
+# than taking the resource's output, so excluding only the function would leave
+# the config to be created against a function that does not exist yet. Excluding
+# the function alone is the silent failure mode this pair exists to prevent, so a
+# half-set pair is an error rather than a pass.
+#
+# Both patterns match by resource *type and name* with a glob over the stack and
+# project, so renaming the stack does not silently stop matching.
+# `agents/agents.test.ts` checks them against the logical names `agents/index.ts`
+# declares, and checks that no ECR repository is excluded, so a future edit
+# cannot quietly let a function into this pass or the repository out of it.
+#
+# Ignored in preview mode: a preview is not a write, and a constrained preview
+# would be a plan for something this script does not do.
+DEPLOY_EXCLUDE_AGENT_FUNCTIONS=${DEPLOY_EXCLUDE_AGENT_FUNCTIONS:-}
+DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG=${DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG:-}
+
 # Mirrors deploy-workbench/deploy.sh, plus the role names below.
 #
 # The passphrase is the same one every stack in this backend uses. The role
@@ -100,7 +127,19 @@ if [ "$PREVIEW" = "true" ]; then
 fi
 
 if [ "$CI" = "true" ]; then
-  pulumi up --diff --yes
+  if [ -n "$DEPLOY_EXCLUDE_AGENT_FUNCTIONS" ] || [ -n "$DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG" ]; then
+    if [ -z "$DEPLOY_EXCLUDE_AGENT_FUNCTIONS" ] || [ -z "$DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG" ]; then
+      echo "Error: set both DEPLOY_EXCLUDE_AGENT_FUNCTIONS and DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG, or neither" >&2
+      exit 1
+    fi
+    # Quoted, because each pattern contains `*` and `:` and the shell must not
+    # expand or split on either.
+    pulumi up --diff --yes \
+      --exclude "$DEPLOY_EXCLUDE_AGENT_FUNCTIONS" \
+      --exclude "$DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG"
+  else
+    pulumi up --diff --yes
+  fi
 else
   pulumi preview --diff
 fi

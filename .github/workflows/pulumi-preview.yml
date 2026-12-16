@@ -23,6 +23,9 @@ on:
       - "deploy-azure/**"
       - "deploy-gcp/**"
       - "delegate/**"
+      # The agents stack creates a Lambda per directory under `agents/`, and its
+      # image tag is a digest over `agents/Dockerfile` and the bundle.
+      - "agents/**"
       # A shared input: the four AWS projects import the account ids from it,
       # and azure reaches it through `utils/foundry-models.ts` ->
       # `utils/bedrock-models.ts`, so an edit here changes their plans and must
@@ -170,12 +173,15 @@ jobs:
                 build: false,
               });
             }
-            // Same as workbench: no `dist/lambda` archive, so no build.
-            if (any(/^deploy-infrastructure\//) || any(shared) || any(accounts)) {
+            // The infrastructure stack now holds the agent Lambdas, whose
+            // image tag is a digest over `agents/Dockerfile` and the bundle
+            // `npm run build:agents` writes, and `agents/index.ts` throws when
+            // the bundle is missing. So this project builds, like the ops stack.
+            if (any(/^deploy-infrastructure\//) || any(/^agents\//) || any(shared) || any(accounts)) {
               matrix.push({
                 project: "infrastructure",
                 dir: "deploy-infrastructure",
-                build: false,
+                build: true,
               });
             }
             // `utils/foundry-models.ts` is azure's alone (only `deploy-azure/`
