@@ -7,11 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { matchesGlob } from 'node:path'
 
-// A review's diff, when it is too large to inline. Written into the checkout so
-// the agent reads it with the same tools as any other file, rather than being
-// handed a special case in a prompt.
-export const REVIEW_DIFF_PATH = '.agent-review.diff'
-
 // The code an agent reads, checked out deterministically before the loop runs.
 //
 // A checkout is the one thing every repo tool needs and the one thing worth doing
@@ -33,7 +28,18 @@ export const repoName = z
   .string()
   .regex(/^[\w.-]+\/[\w.-]+$/, 'expected <owner>/<name>')
 
-export const commitSha = z.string().regex(/^[0-9a-f]{7,40}$/, 'expected a commit sha')
+// Full 40-char shas only. A short sha is enough to name a commit but `git fetch`
+// and `git show <short>` cannot resolve one in a shallow checkout, so we do not
+// accept one rather than pretend it works.
+export const commitSha = z.string().regex(/^[0-9a-f]{40}$/, 'expected a 40-character commit sha')
+
+// A ref passed to git before `--`. git parses a leading dash as an option, which
+// turns a model-invented ref into `--output=file` or `--no-index`. Reject dashes
+// and whitespace up front so the argument is always a ref.
+export const gitRef = z
+  .string()
+  .min(1)
+  .refine((ref) => !/^[\s-]/.test(ref), 'expected a git ref, not an option')
 
 export const MAX_BYTES = 40_000
 export const MAX_MATCHES = 40
@@ -69,6 +75,29 @@ export type Checkout = {
 
 const checkouts = new Map<string, Promise<Checkout>>()
 
+// How many distinct checkouts a single process keeps on disk. A warm Lambda
+// handles many runs at different commits; without a cap /tmp fills up. Dedupe is
+// still on, so an eval that asks for the same repo@sha three times pays for one
+// checkout.
+export const MAX_CHECKOUTS = 8
+
+const forget = (key: string) => {
+  const pending = checkouts.get(key)
+  checkouts.delete(key)
+  void pending?.then(
+    (checkout) => rm(checkout.dir, { recursive: true, force: true }),
+    () => {},
+  )
+}
+
+const evictOldest = () => {
+  while (checkouts.size >= MAX_CHECKOUTS) {
+    const oldest = checkouts.keys().next().value
+    if (oldest === undefined) return
+    forget(oldest)
+  }
+}
+
 // The commit that was the default branch's tip at an instant.
 //
 // GitHub's `until` filters by committer date and returns newest first, so this is
@@ -97,11 +126,27 @@ export const refAt = async (
   return sha
 }
 
-// A shallow checkout at exactly one commit, with no other object in the store.
+// A bounded-history checkout at one commit. The boundary is the whole reason
+// these tools exist: an agent must not read code from after the world it was
+// given, but past history is allowed. So we fetch a bounded amount of history
+// behind the target commit instead of `--depth 1`. Without a parent, `show`
+// cannot produce the commit's patch, `diff` against its parent is empty, and
+// `blame` attributes every old line to the boundary commit. 50 commits is enough
+// for those tools to be honest about recent work and still keeps the store small
+// and the window closed to anything that came after the commit.
+export const HISTORY_DEPTH = 50
+
+// A shallow checkout at exactly one commit as HEAD, with its recent past.
 //
-// Shallow and single-commit on purpose: an agent that can walk history can read a
-// commit after the world it was given, and the boundary is the whole reason these
-// tools exist. `git log` still works within the commit's own tree.
+// Shallow on purpose: an agent that can walk history forward can read a commit
+// after the world it was given. The boundary is the whole reason these tools
+// exist. Fetching a bounded depth keeps the past readable, and the checkout is
+// always detached at the exact sha, so nothing newer than it is reachable.
+//
+// Fetching uses `https://github.com/<repo>.git` with no credentials. The three
+// repos this project cares about are public today; a private repo would need
+// auth (for example a token or SSH) wired into the fetch, which we have not
+// built.
 export const checkoutAt = async (
   repo: string,
   sha: string,
@@ -111,14 +156,23 @@ export const checkoutAt = async (
   const cached = checkouts.get(key)
   if (cached) return cached
 
+  evictOldest()
+
   const pending = (async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
     try {
       await execFileAsync('git', ['init', '--quiet', dir], { env })
       await execFileAsync('git', ['remote', 'add', 'origin', `https://github.com/${repo}.git`], { cwd: dir, env })
-      await execFileAsync('git', ['fetch', '--depth', '1', 'origin', sha], { cwd: dir, env, timeout: 180_000 })
+      await execFileAsync('git', ['fetch', '--depth', String(HISTORY_DEPTH), 'origin', sha], {
+        cwd: dir,
+        env,
+        timeout: 180_000,
+      })
       await execFileAsync('git', ['checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD'], { cwd: dir, env })
     } catch (error) {
+      // A transient failure must not poison this repo@sha for the life of the
+      // process; drop the rejected promise so the next call retries.
+      checkouts.delete(key)
       await rm(dir, { recursive: true, force: true })
       throw new Error(
         `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
@@ -128,6 +182,9 @@ export const checkoutAt = async (
   })()
 
   checkouts.set(key, pending)
+  pending.catch(() => {
+    if (checkouts.get(key) === pending) checkouts.delete(key)
+  })
   return pending
 }
 
@@ -212,7 +269,7 @@ export const globTool = (checkouts: Checkouts) =>
 
 export const logTool = (checkouts: Checkouts) =>
   tool({
-    description: 'Commit history at the checked-out commit, newest first. Reachable history is one commit, so use it for what that commit changed.',
+    description: 'Commit history at the checked-out commit, newest first, bounded to the last 50 commits. Nothing newer than the checked-out commit is reachable.',
     inputSchema: z.object({
       repo: repoRef(checkouts),
       path: z.string().optional(),
@@ -229,7 +286,7 @@ export const showTool = (checkouts: Checkouts) =>
     description: 'The patch the checked-out commit introduced, or a file at a given ref. The fastest way to learn what a fix changed.',
     inputSchema: z.object({
       repo: repoRef(checkouts),
-      ref: z.string().optional(),
+      ref: gitRef.optional(),
       path: z.string().optional(),
     }),
     execute: async ({ repo, ref = 'HEAD', path }) => {
@@ -243,8 +300,8 @@ export const diffTool = (checkouts: Checkouts) =>
     description: 'Changes between two refs, or a commit against its parent when only one is given.',
     inputSchema: z.object({
       repo: repoRef(checkouts),
-      from: z.string(),
-      to: z.string().optional(),
+      from: gitRef,
+      to: gitRef.optional(),
       path: z.string().optional(),
     }),
     execute: async ({ repo, from, to, path }) => {
