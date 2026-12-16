@@ -41,10 +41,9 @@ export const agentFunctionName = (agentId: string) => `agent-${agentId}`;
  * images use (`deploy-workbench/*-image.ts`): a tag names content rather than a
  * commit, so a deploy of an unchanged image is no change and a `pulumi preview`
  * of a PR that does not change the agent code shows no diff on the functions.
- * The workflow computes the same digest with `cat` and `sha256sum` in the same
- * order. Two places, so a change to this list is a change to the workflow too;
- * the order is the contract and a mismatch tags an image the stack does not
- * resolve.
+ * The workflow gets the same value from `agents/image-digest.ts`, which calls
+ * this function, so the tag the push writes and the tag the function resolves
+ * have one implementation.
  */
 export const AGENT_IMAGE_CONTENT_INPUTS = [
   "agents/Dockerfile",

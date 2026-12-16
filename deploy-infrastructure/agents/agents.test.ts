@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { agentIds } from "./index";
+import { excludePatterns } from "../../agents/agent-function-urns";
 
 // Discovery is the whole contract: a directory under `agents/` holding an
 // `agent.ts` is an agent, and it gets a Lambda. A deploy that silently skips one
@@ -98,5 +99,36 @@ describe("agent deployment", () => {
     // There is no browser tool, and a grant no caller can exercise is permission
     // for nothing.
     assert.doesNotMatch(source(), /bedrock-agentcore|BrowserSession/);
+  });
+  it('derives one exclude pattern per function and per async config, and none for the repository', async () => {
+    // The first pass holds the agent functions back so the push has a
+    // repository. A pattern that missed a function leaves an apply naming an
+    // image that does not exist; one that caught the repository leaves the push
+    // with nowhere to go.
+    const patterns = excludePatterns(["example", "other"]);
+    assert.deepEqual(patterns, [
+      "urn:pulumi:*::*::aws:lambda/function:Function::agent-example",
+      "urn:pulumi:*::*::aws:lambda/function:Function::agent-other",
+      "urn:pulumi:*::*::aws:lambda/functionEventInvokeConfig:FunctionEventInvokeConfig::agent-example-async",
+      "urn:pulumi:*::*::aws:lambda/functionEventInvokeConfig:FunctionEventInvokeConfig::agent-other-async",
+    ]);
+    assert.equal(
+      patterns.some((pattern) => /Repository|ecr/i.test(pattern)),
+      false,
+      "no exclude may name the ECR repository",
+    );
+    assert.deepEqual(excludePatterns([]), []);
+  });
+
+  it('tags the image with a digest the workflow asks the stack for', () => {
+    // One implementation: the workflow runs `agents/image-digest.ts`, which
+    // calls the stack's own `agentImageDigest`. A second `cat | sha256sum` in
+    // the workflow would be the thing that drifts.
+    const digestScript = readFileSync(
+      join(repoRoot, "agents", "image-digest.ts"),
+      "utf8",
+    );
+    assert.match(digestScript, /agentImageDigest/);
+    assert.match(source(), /export const agentImageDigest/);
   });
 });

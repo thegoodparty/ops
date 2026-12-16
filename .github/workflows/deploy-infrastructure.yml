@@ -105,10 +105,9 @@ jobs:
       - name: Create the image repository if the stack does not have it yet
         working-directory: deploy-infrastructure
         env:
-          # The logical names are `agent-<id>` and `agent-<id>-async`; a glob
-          # over the id because the id is discovered from `agents/`.
-          DEPLOY_EXCLUDE_AGENT_FUNCTIONS: "urn:pulumi:*::*::aws:lambda/function:Function::agent-*"
-          DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG: "urn:pulumi:*::*::aws:lambda/functionEventInvokeConfig:FunctionEventInvokeConfig::agent-*-async"
+          # The patterns are derived from the discovered agents by
+          # `agents/agent-function-urns.ts`, which `deploy.sh` runs.
+          DEPLOY_EXCLUDE_AGENTS: "true"
         run: ./deploy.sh
 
       # Second hop into the account the image lives in, then log in to ECR. The
@@ -130,15 +129,14 @@ jobs:
         uses: aws-actions/amazon-ecr-login@v2
 
       # Build and push the agent image, tagged with the same content digest the
-      # stack computes (`agentImageDigest` in `deploy-infrastructure/agents/index.ts`).
-      # The `cat` order matches `AGENT_IMAGE_CONTENT_INPUTS` there; the order is
-      # the contract, so a change to one is a change to the other.
+      # stack resolves. The digest comes from `agents/image-digest.ts`, which
+      # calls the stack's own `agentImageDigest`, so the two cannot drift.
       - name: Build and push the agent image
         env:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
         run: |
           set -euo pipefail
-          digest="$(cat agents/Dockerfile dist/agent-lambda/handler.js | sha256sum | cut -c1-12)"
+          digest="$(npx --no-install tsx agents/image-digest.ts)"
           image_uri="${ECR_REGISTRY}/internal-agents:${digest}"
           # No attestations: a default buildx push wraps the image in an OCI
           # index with provenance and SBOM manifests, and Lambda rejects that

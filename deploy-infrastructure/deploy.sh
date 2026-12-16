@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# Resolve the script's own directory so the agent exclude script can be found
+# whichever directory the workflow invokes this from.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
 # See deploy/deploy.sh for why preview mode is an explicit variable and never
 # writes. This project has no image to resolve. The one preview-specific
 # setting is which role the provider assumes: the read-only `pulumi-preview`
@@ -27,16 +31,16 @@ fi
 # the function alone is the silent failure mode this pair exists to prevent, so a
 # half-set pair is an error rather than a pass.
 #
-# Both patterns match by resource *type and name* with a glob over the stack and
-# project, so renaming the stack does not silently stop matching. They name the
-# logical names `agents/index.ts` declares (`agent-<id>` and `agent-<id>-async`)
-# and must not name a repository: an excluded repository would leave the push
-# with nowhere to go.
+# The patterns come from `agents/agent-function-urns.ts`, which derives them from
+# the same discovery and the same names `agents/index.ts` declares, so the exclude
+# list cannot drift from the resources. Each names a resource *type and logical
+# name* with a glob over the stack and project, so renaming the stack does not
+# silently stop matching. None names a repository: an excluded repository would
+# leave the push with nowhere to go.
 #
 # Ignored in preview mode: a preview is not a write, and a constrained preview
 # would be a plan for something this script does not do.
-DEPLOY_EXCLUDE_AGENT_FUNCTIONS=${DEPLOY_EXCLUDE_AGENT_FUNCTIONS:-}
-DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG=${DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG:-}
+DEPLOY_EXCLUDE_AGENTS=${DEPLOY_EXCLUDE_AGENTS:-}
 
 # Mirrors deploy-workbench/deploy.sh, plus the role names below.
 #
@@ -127,16 +131,22 @@ if [ "$PREVIEW" = "true" ]; then
 fi
 
 if [ "$CI" = "true" ]; then
-  if [ -n "$DEPLOY_EXCLUDE_AGENT_FUNCTIONS" ] || [ -n "$DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG" ]; then
-    if [ -z "$DEPLOY_EXCLUDE_AGENT_FUNCTIONS" ] || [ -z "$DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG" ]; then
-      echo "Error: set both DEPLOY_EXCLUDE_AGENT_FUNCTIONS and DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG, or neither" >&2
-      exit 1
+  if [ "$DEPLOY_EXCLUDE_AGENTS" = "true" ]; then
+    # One `--exclude` per pattern. A pattern has no whitespace (it is a URN with
+    # a glob), so word splitting on the newline-separated output is safe and
+    # keeps this a shell loop rather than an array.
+    excludes=""
+    for pattern in $(npx --no-install tsx "$SCRIPT_DIR/../agents/agent-function-urns.ts"); do
+      excludes="$excludes --exclude $pattern"
+    done
+    if [ -z "$excludes" ]; then
+      # No agents in this tree yet, so nothing to hold back: the apply is the
+      # full apply.
+      pulumi up --diff --yes
+    else
+      # shellcheck disable=SC2086
+      pulumi up --diff --yes $excludes
     fi
-    # Quoted, because each pattern contains `*` and `:` and the shell must not
-    # expand or split on either.
-    pulumi up --diff --yes \
-      --exclude "$DEPLOY_EXCLUDE_AGENT_FUNCTIONS" \
-      --exclude "$DEPLOY_EXCLUDE_AGENT_INVOKE_CONFIG"
   else
     pulumi up --diff --yes
   fi
