@@ -3,6 +3,7 @@ import type { Tracer } from '@opentelemetry/api'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
 import { resourceFromAttributes } from '@opentelemetry/resources'
 import { BatchSpanProcessor, NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
+import type { SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import type { TelemetrySettings } from 'ai'
 import type { RunResult } from './types'
 
@@ -87,20 +88,42 @@ export const tracingConfig = (
 // hold a timer and a socket each and warn about the override.
 let provider: NodeTracerProvider | undefined
 
+// A span processor a test installs so it can capture exported spans without a
+// collector. Exported for that reason only; production never sets it, and the
+// provider is still built here so a test reads the real resource.
+let testProcessor: SpanProcessor | undefined
+
+export const useSpanProcessorForTest = (
+  next: SpanProcessor | undefined,
+): void => {
+  testProcessor = next
+  provider = undefined
+}
+
+export const activeProvider = (): NodeTracerProvider | undefined => provider
+
 const tracerFor = (config: TracingConfig): Tracer => {
   if (!provider) {
     provider = new NodeTracerProvider({
-      resource: resourceFromAttributes({ 'service.name': SERVICE }),
+      // `agento11y.record` is the opt-in Grafana Cloud Agent Observability needs
+      // before it turns exported `gen_ai.*` spans into generations; without it
+      // the spans land in Tempo and appear nowhere as agent runs. Set on the
+      // resource so every span of a traced run carries it.
+      resource: resourceFromAttributes({
+        'service.name': SERVICE,
+        'agento11y.record': 'true',
+      }),
       spanProcessors: [
-        new BatchSpanProcessor(
-          new OTLPTraceExporter({
-            url: config.url,
-            headers: { authorization: config.authorization },
-          }),
-        ),
+        testProcessor ??
+          new BatchSpanProcessor(
+            new OTLPTraceExporter({
+              url: config.url,
+              headers: { authorization: config.authorization },
+            }),
+          ),
       ],
     })
-    provider.register()
+    if (!testProcessor) provider.register()
   }
   return provider.getTracer(SERVICE)
 }
@@ -142,8 +165,11 @@ export const runAttributes = (
   'agent.run.id': runId,
 })
 
-// What the run knew only once it was over. The failure reason is the closed enum,
-// never the message: a message can quote whatever the model or a tool said.
+// What the run knew only once it was over. The run span carries the closed
+// reason, never the message: a message can quote whatever the model or a tool
+// said. The AI SDK's own spans are a caveat — they record a thrown error's
+// message whatever `recordInputs`/`recordOutputs` say, which no option here can
+// turn off.
 export const outcomeAttributes = (
   result: RunResult<unknown>,
 ): Record<string, string | number> => ({
@@ -171,8 +197,10 @@ export const withRunTrace = async <Output>(
     }
     return result
   } catch (error) {
-    span.recordException(error instanceof Error ? error : String(error))
-    span.setStatus({ code: SpanStatusCode.ERROR })
+    // Not `recordException`: it writes the error's message and stack to the span,
+    // which is what the AI SDK's own spans already do. The status carries the
+    // closed reason only.
+    span.setStatus({ code: SpanStatusCode.ERROR, message: 'error' })
     throw error
   } finally {
     span.end()

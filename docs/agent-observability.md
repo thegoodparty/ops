@@ -37,8 +37,14 @@ reason.
 
 What is not: the prompt, the answer, tool inputs and tool outputs. The SDK
 records inputs and outputs by default; both are off here, because a run's
-prompt is ticket text and a tool's output is a page of the world. The closed
-failure reason is sent rather than the failure message, which can quote either.
+prompt is ticket text and a tool's output is a page of the world.
+
+One caveat that is the SDK's, not ours: a run span carries the closed failure
+reason and never the message, but the AI SDK's own spans record a thrown
+exception's message and stack on failure whatever `recordInputs` and
+`recordOutputs` are set to. A failing model or tool call can therefore put its
+error text in a span. That text is an error, not a prompt or a log window, but it
+is not nothing and the docs should not claim otherwise.
 
 ## Cost
 

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import {
   boundedFlush,
   outcomeAttributes,
@@ -7,6 +8,7 @@ import {
   runAttributes,
   telemetrySettings,
   tracingConfig,
+  useSpanProcessorForTest,
   withRunTrace,
 } from './tracing'
 import type { RunResult } from './types'
@@ -179,5 +181,58 @@ describe('what a trace carries', () => {
   it('waits for a flush that settles, and reports it', async () => {
     assert.equal(await boundedFlush(async () => {}, 500), true)
     assert.equal(await boundedFlush(async () => { throw new Error('nope') }, 500), false)
+  })
+
+  it('starts a run span, nests the body under it and records the outcome', async () => {
+    // The gate-open path is what production runs whenever the secret is set, and
+    // it is the only place the span is named, the body nested under it and the
+    // outcome attributes attached. A capturing exporter proves all three without
+    // a collector.
+    const exporter = new InMemorySpanExporter()
+    useSpanProcessorForTest(new SimpleSpanProcessor(exporter))
+    try {
+      await withEnv(
+        {
+          [ENDPOINT]: 'https://example.invalid/otlp/v1/traces',
+          [AUTHORIZATION]: 'Basic abc',
+        },
+        async () => {
+          const result = await withRunTrace(
+            {
+              agentId: 'inspector',
+              runId: 'run-9',
+              model: 'bedrock:anthropic.claude-opus-5-5',
+            },
+            async () => ({
+              status: 'failed' as const,
+              reason: 'error_max_steps' as const,
+              message: 'a message a span must not carry',
+              usage: { inputTokens: 10, outputTokens: 0 },
+              steps: 21,
+            }),
+          )
+          assert.equal(result.status, 'failed')
+        },
+      )
+      const spans = exporter.getFinishedSpans()
+      const runSpan = spans.find((span) => span.name.startsWith('invoke_agent '))
+      assert.ok(runSpan, `expected a run span, got ${spans.map((s) => s.name).join(', ')}`)
+      assert.equal(runSpan.name, 'invoke_agent inspector')
+      assert.equal(runSpan.attributes['agent.run.id'], 'run-9')
+      assert.equal(runSpan.attributes['gen_ai.provider.name'], 'bedrock')
+      assert.equal(runSpan.attributes['agent.run.status'], 'failed')
+      assert.equal(runSpan.attributes['agent.run.error_reason'], 'error_max_steps')
+      assert.equal(runSpan.attributes['agent.run.steps'], 21)
+      // The resource attribute Grafana Agent Observability requires before it
+      // turns an exported gen_ai span into a generation.
+      assert.equal(runSpan.resource.attributes['agento11y.record'], 'true')
+      // The failure message is never on the span.
+      assert.equal(
+        JSON.stringify(runSpan.attributes).includes('a message a span must not carry'),
+        false,
+      )
+    } finally {
+      useSpanProcessorForTest(undefined)
+    }
   })
 })
