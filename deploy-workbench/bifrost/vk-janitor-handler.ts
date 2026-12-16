@@ -1311,11 +1311,12 @@ export const createConfigGateway = (args: {
  * - Everything else non-2xx is a `GatewayFailure` carrying only the status, so
  *   no error path can put a response body in a log.
  *
- * The apply body is deliberately narrow: the target, `is_custom`, and the
- * `pricing_patch` the document asserts. The route refuses unknown fields
- * (`DisallowUnknownFields`), which is a second wall behind the document's own
- * validation, and it computes the baseline itself so the drift report is against
- * whatever upstream said at the moment of the write.
+ * The apply body is deliberately narrow: the target, `is_custom`, the
+ * `pricing_patch` the document asserts and (when carried) its `params_patch`.
+ * The route refuses unknown fields (`DisallowUnknownFields`), which is a second
+ * wall behind the document's own validation, and it computes the baseline
+ * itself so the drift report is against whatever upstream said at the moment of
+ * the write.
  */
 export const createMetadataGateway = (args: {
   baseUrl: string;

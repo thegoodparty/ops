@@ -520,11 +520,18 @@ reconciler applies itself.
   two governance documents are. One entry per `(provider, model, mode)`; the
   fields it asserts are a closed list — `context_length`, `max_input_tokens`,
   `max_output_tokens`, `input_cost_per_token`, `output_cost_per_token`,
-  `cache_read_input_token_cost`, `cache_creation_input_token_cost` — and every
-  entry carries `is_custom` (the datasheet has no row for this model) and a
-  `reason` for the reviewer who will delete it. The file validates at apply time,
-  so a typo fails a preview rather than a tick: `checkModelMetadataOverrides`,
-  the same shape as `checkGovernanceOverrides`.
+  `cache_read_input_token_cost`, `cache_creation_input_token_cost` — plus an
+  optional `params_patch` of capability flags (`supports_reasoning`,
+  `supports_function_calling`, `supports_tool_choice`,
+  `supports_parallel_function_calling`, `supports_response_schema`,
+  `supports_prompt_caching`) for Bifrost's request path; every entry carries
+  `is_custom` (the datasheet has no row for this model) and a `reason` for the
+  reviewer who will delete it. A `params_patch` only retires once upstream
+  carries a params row for the target agreeing with it (`upstream_params` on
+  `GET /api/models/datasheet/entry`), because with no row the override is what
+  supplies the capability record. The file validates at apply time, so a typo
+  fails a preview rather than a tick: `checkModelMetadataOverrides`, the same
+  shape as `checkGovernanceOverrides`.
 - **Why not `config.json`'s `datasheet_overrides`.** Bifrost reads that block at
   boot (`loadDatasheetOverridesFromFile`) and a file entry then stands until the
   file changes. That cannot express retiring an entry when upstream agrees, and

@@ -414,3 +414,44 @@ not. Run again on 2026-12-15 with one shared body:
 `...-1017-us` 401, `...-1214` (global) 401, and `...-1214-us-us`,
 `...-1214-use`, `...-1214-usp`, `...-1017-usx` and
 `...kimi-k3-zzz-us` 404.
+
+
+## Amendment, 2026-12-15: the 1214 params row and reasoning on /v1/models
+
+The 1214 entry in `deploy-workbench/bifrost/model-metadata-overrides.json` also
+carries a `params_patch`. Two separate facts made that necessary, and both are
+worth reading before the next model bump.
+
+First, a coding harness reads `/v1/models` for capabilities, not only price and
+window. pi's `gp-bifrost` reads `entry.reasoning` or `entry.supported_parameters`
+and falls back to pi's own bundled catalogue, which on 2026-12-15 had Fireworks
+rows only through `1017` (`~/.pi/agent/bifrost-models.log` from the live gateway:
+`no catalogue row for 3 models: fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us, fireworks/coordinator-default, fireworks/worker-default`),
+so pi clamped the configured `max` thinking level to `off`. `GET /v1/models` on
+the live gateway the same day showed the three Fireworks entries with no
+`reasoning` field and no `supported_parameters`.
+
+Second, Bifrost at `transports/v2.7.0` (the pin) and through `transports/v2.9.1`
+cannot change that from a datasheet override: `EnrichListModelsResponse` ->
+`enrichModel` -> `ApplyModelInfo` copies window, price, architecture and name
+only, and never sets `SupportedParameters` or `Reasoning`; `GetModelInfo` sets
+`SupportedParameters` but is not on the list route, and Fireworks refuses
+`/v1/models/{model}` with `400 unsupported_operation`.
+
+What `params_patch` does is the gateway's request path: it merges into the
+model-parameters capability blob (`schemas.ModelCapabilities`),
+`supports_reasoning` becomes the `reasoning` request parameter in
+`extractSupportedParams`, and the compat plugin and `ModelCaps` read it. Because
+`fireworks_ai/accounts/fireworks/models/deepseek-v4p1-flash-1214-us` has no
+params row (the sheet has the undecorated `1214` model and the `-1214-us`
+router), Bifrost synthesizes the row from the patch alone, which also becomes
+the compat allowlist — so the patch carries all six flags the model supports
+(`supports_reasoning`, `supports_function_calling`, `supports_tool_choice`,
+`supports_parallel_function_calling`, `supports_response_schema`,
+`supports_prompt_caching`), not `supports_reasoning` alone, or the gateway would
+drop tools for it.
+
+Verified read-only against the live gateway and the pinned source on 2026-12-15;
+no admin write was made to the gateway (the datasheet routes sit behind the
+oauth2-proxy and need the setup token, which a swarm container does not hold).
+The reconciler applies the entry on the next deploy or janitor tick.

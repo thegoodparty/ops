@@ -15,11 +15,15 @@
     "Deleting an entry is not enough to remove an override. It stops the assertion, and stops nothing else: the override already stored on the gateway keeps applying, because nothing there records that this deployment wrote it. Removing it is the \"retired\" list's job, and that is a second, declared act: one { provider, model, mode, reason } per target, and the reconciler deletes every stored override whose target it names. A target may not be in both lists. Nothing else is ever deleted, so a hand-made override on a target this file never named survives.",
 
     "A retired target stays in the list. There is no owner field on a gateway override, so this list is the only record that deleting it is safe; a target with nothing left to delete is simply unchanged, and the entry can go once a review has seen that.",
+    "params_patch (optional) is the second patch Bifrost accepts on the same override, a JSON merge patch over the model-parameters capability blob (schemas.ModelCapabilities). It is a closed list too: supports_reasoning, supports_function_calling, supports_tool_choice, supports_parallel_function_calling, supports_response_schema, supports_prompt_caching. It does NOT make /v1/models advertise reasoning: at the pinned Bifrost tag (and through v2.9.1) EnrichListModelsResponse/ApplyModelInfo copies only window, price, architecture and name from the pricing row and never sets `reasoning` or `supported_parameters`; only GetModelInfo sets supported_parameters and it is not on the list route. What params_patch does is give Bifrost's own request path the capability record (ModelCaps / compat allowlist): without a params row for the served model id, LoadModelCapabilities returns nothing for it. So a coding harness still needs a catalogue row of its own (or a pi/gateway change) to stop clamping thinking to off.",
+    "",
+    "At a model upgrade, check reasoning explicitly, not just price and window. /v1/models is what coding harnesses such as pi's gp-bifrost read for model capabilities: each entry is read for `reasoning` (boolean or object) and `supported_parameters` (a reasoning, include_reasoning, reasoning_effort or thinking entry means yes). A model that is not in the harness's bundled catalogue (pi's catalogue lags Fireworks releases; it has rows only up to 1017) resolves to no catalogue row, no reasoning capability, and the harness falls back to reasoning off. Check with: curl -s \"$GW/v1/models\" -H \"Authorization: Bearer $VK\" | jq '.data[] | select(.id | test(\"<new-model>\")) | {id, reasoning, supported_parameters}' -- and check ~/.pi/agent/bifrost-models.log for a `no catalogue row for N models:` line naming the new id and its role aliases. Also check GET /v1/models/<model> (model retrieve): Fireworks answers it with a 400 unsupported_operation. If a params_patch is present, confirm the params row is synthesized for the served model id and that the flags cover tools/tool_choice/parallel_tool_calls/response_format/prompt_caching so compat does not start dropping them.",
+    "",
 
     "Empty is where the deployment wants to be: {\"entries\": [], \"retired\": []} means every model the workbench set serves is described by upstream's datasheet, and nothing is left asserted here. An entry is a deliberate, temporary assertion about a model upstream does not describe correctly yet, and it is here only until upstream does.",
     "",
     "Shape, as it is written:",
-    "  { \"provider\": \"bedrock\", \"model\": \"global.amazon.example-1.0\", \"mode\": \"chat\", \"is_custom\": true, \"reason\": \"Bedrock model card: 1M input, 128K output; $1.00/$3.00 per 1M\", \"pricing_patch\": { \"context_length\": 1000000, \"max_input_tokens\": 1000000, \"max_output_tokens\": 131072, \"input_cost_per_token\": 0.000001, \"output_cost_per_token\": 0.000003 } }"
+    "  { \"provider\": \"bedrock\", \"model\": \"global.amazon.example-1.0\", \"mode\": \"chat\", \"is_custom\": true, \"reason\": \"Bedrock model card: 1M input, 128K output; $1.00/$3.00 per 1M\", \"pricing_patch\": { \"context_length\": 1000000, \"max_input_tokens\": 1000000, \"max_output_tokens\": 131072, \"input_cost_per_token\": 0.000001, \"output_cost_per_token\": 0.000003 }, \"params_patch\": { \"supports_reasoning\": true, \"supports_function_calling\": true, \"supports_tool_choice\": true } }"
   ],
   "entries": [
     {
@@ -27,7 +31,7 @@
       "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
       "mode": "chat",
       "is_custom": true,
-      "reason": "Fireworks' model page for the dated release (fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214, created 2026-12-14): serverless $0.15 input / $0.003 cached input / $0.60 output per 1M, window shown as 1040k. docs.fireworks.ai/serverless/us-only-serverless.md prices a launched US-only model at 1.5x the base rate, so through the -us router: $0.225 / $0.0045 / $0.90. The serverless pricing table carries no 1214 row yet, so the US figure here is that documented policy applied to the published base rate, not a published US row: correct this entry if the table lands a different number. The window and output cap (1,048,576 / 393,216) are the family values from the datasheet's 1017 row, which is the same display as this model's page, because the datasheet has no row for 1214 under any fireworks id; its proxied rows for the weights (huggingface/fireworks-ai, openrouter) agree on $0.15 input and $0.60 output but do not enrich a fireworks listing. This entry exists because the datasheet carries no fireworks row at all on 2026-12-15.",
+      "reason": "Fireworks' model page for the dated release (fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214, created 2026-12-14): serverless $0.15 input / $0.003 cached input / $0.60 output per 1M, window shown as 1040k. docs.fireworks.ai/serverless/us-only-serverless.md prices a launched US-only model at 1.5x the base rate, so through the -us router: $0.225 / $0.0045 / $0.90. The serverless pricing table carries no 1214 row yet, so the US figure here is that documented policy applied to the published base rate, not a published US row: correct this entry if the table lands a different number. The window and output cap (1,048,576 / 393,216) are the family values from the datasheet's 1017 row, which is the same display as this model's page, because the datasheet has no row for 1214 under any fireworks id; its proxied rows for the weights (huggingface/fireworks-ai, openrouter) agree on $0.15 input and $0.60 output but do not enrich a fireworks listing. This entry exists because the datasheet carries no fireworks row at all on 2026-12-15. The params_patch asserts the capability flags from Fireworks' 1214 model page (supports_reasoning, function calling, tool_choice, response_format, prompt caching) plus parallel tool calling (the V4.1 Flash release notes name 1214 as the release that uses it); the datasheet has no params row for this served model id (only one for the -1214 router and one for the undecorated model), so Bifrost synthesizes the capability record from this patch alone and the compat allowlist needs every flag the harness's tools rely on.",
       "pricing_patch": {
         "context_length": 1048576,
         "max_input_tokens": 1048576,
@@ -35,6 +39,14 @@
         "input_cost_per_token": 0.000000225,
         "output_cost_per_token": 0.0000009,
         "cache_read_input_token_cost": 0.0000000045
+      },
+      "params_patch": {
+        "supports_reasoning": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_parallel_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true
       }
     }
   ],
