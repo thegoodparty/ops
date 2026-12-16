@@ -98,6 +98,12 @@ export const useSpanProcessorForTest = (
 ): void => {
   testProcessor = next
   provider = undefined
+  // An earlier test in the same process may have registered a global provider
+  // already, which makes the next `register()` a no-op and sends the spans to
+  // that provider's exporter instead of the test's. Clearing the globals lets
+  // the provider built under the test be the one that registers.
+  trace.disable()
+  context.disable()
 }
 
 export const activeProvider = (): NodeTracerProvider | undefined => provider
@@ -123,7 +129,11 @@ const tracerFor = (config: TracingConfig): Tracer => {
           ),
       ],
     })
-    if (!testProcessor) provider.register()
+    // `register()` installs the global context manager, which is what makes
+    // `context.with(trace.setSpan(...))` nest the body's spans under the run
+    // span. A test gets the same registration, with its own processor, so the
+    // nesting it asserts is the production one.
+    provider.register()
   }
   return provider.getTracer(SERVICE)
 }

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { trace } from '@opentelemetry/api'
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import {
   boundedFlush,
@@ -203,13 +204,19 @@ describe('what a trace carries', () => {
               runId: 'run-9',
               model: 'bedrock:anthropic.claude-opus-5-5',
             },
-            async () => ({
-              status: 'failed' as const,
-              reason: 'error_max_steps' as const,
-              message: 'a message a span must not carry',
-              usage: { inputTokens: 10, outputTokens: 0 },
-              steps: 21,
-            }),
+            async () => {
+              // A span the body creates must land under the run span: that nesting
+              // is what makes one trace a run, and it only happens because the
+              // body runs inside the run span's context.
+              trace.getTracer('test').startSpan('body-span').end()
+              return {
+                status: 'failed' as const,
+                reason: 'error_max_steps' as const,
+                message: 'a message a span must not carry',
+                usage: { inputTokens: 10, outputTokens: 0 },
+                steps: 21,
+              }
+            },
           )
           assert.equal(result.status, 'failed')
         },
@@ -223,6 +230,13 @@ describe('what a trace carries', () => {
       assert.equal(runSpan.attributes['agent.run.status'], 'failed')
       assert.equal(runSpan.attributes['agent.run.error_reason'], 'error_max_steps')
       assert.equal(runSpan.attributes['agent.run.steps'], 21)
+      const child = spans.find((span) => span.name === 'body-span')
+      assert.ok(child, 'the body ran inside the run span, so its spans are captured')
+      assert.equal(
+        child.parentSpanContext?.spanId,
+        runSpan.spanContext().spanId,
+        'the body span is a child of the run span',
+      )
       // The resource attribute Grafana Agent Observability requires before it
       // turns an exported gen_ai span into a generation.
       assert.equal(runSpan.resource.attributes['agento11y.record'], 'true')
