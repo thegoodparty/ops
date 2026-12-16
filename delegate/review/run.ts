@@ -966,8 +966,8 @@ export const runReview = async (args: {
   }
 
   // Identity is the harness's job. Reconcile each placeable finding to the
-  // prior finding it continues by path, category and line; a prior is claimed
-  // at most once, so a match can never thread two findings onto one comment.
+  // prior finding it continues by path, category, line and body similarity.
+  // A prior is claimed at most once, so two findings cannot share its comment.
   const placeable = placed.filter(
     (p): p is { finding: Finding; adjusted: boolean } => !("unplaceable" in p),
   );
