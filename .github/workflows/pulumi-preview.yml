@@ -241,6 +241,11 @@ jobs:
       # The agents stack's Lambda is a FileArchive of dist/agent-lambda, so the
       # bundle is part of the preview. `build:agents` runs the codegen the agent
       # registry needs first; this job holds a read-only preview role.
+      # codegen first: `npm run build` compiles the whole tree with tsc, and
+      # `agents/lambda.ts` imports the generated `agents/index.ts`, which a clean
+      # checkout does not contain.
+      - if: matrix.build
+        run: npm run agent:codegen
       - if: matrix.build
         run: npm run build
       - if: matrix.build

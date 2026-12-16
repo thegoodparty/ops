@@ -28,10 +28,10 @@ fi
 # half-set pair is an error rather than a pass.
 #
 # Both patterns match by resource *type and name* with a glob over the stack and
-# project, so renaming the stack does not silently stop matching.
-# `agents/agents.test.ts` checks them against the logical names `agents/index.ts`
-# declares, and checks that no ECR repository is excluded, so a future edit
-# cannot quietly let a function into this pass or the repository out of it.
+# project, so renaming the stack does not silently stop matching. They name the
+# logical names `agents/index.ts` declares (`agent-<id>` and `agent-<id>-async`)
+# and must not name a repository: an excluded repository would leave the push
+# with nowhere to go.
 #
 # Ignored in preview mode: a preview is not a write, and a constrained preview
 # would be a plan for something this script does not do.

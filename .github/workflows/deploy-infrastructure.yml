@@ -30,6 +30,10 @@ on:
       # The agents tree: the deploy discovers an agent by its directory, so a
       # new agent or a changed one is a change to this stack.
       - "agents/**"
+      # `build:agents` bundles the dependencies into the handler, so a dependency
+      # change is an image change too.
+      - "package.json"
+      - "package-lock.json"
 
 # Its own group: a different stack with a different S3 lock from the other
 # deploy workflows, so there is nothing to serialize between them.
@@ -127,8 +131,8 @@ jobs:
 
       # Build and push the agent image, tagged with the same content digest the
       # stack computes (`agentImageDigest` in `deploy-infrastructure/agents/index.ts`).
-      # The `cat` order matches `AGENT_IMAGE_CONTENT_INPUTS` there and
-      # `agents/agents.test.ts` pins the two against each other.
+      # The `cat` order matches `AGENT_IMAGE_CONTENT_INPUTS` there; the order is
+      # the contract, so a change to one is a change to the other.
       - name: Build and push the agent image
         env:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
@@ -136,7 +140,12 @@ jobs:
           set -euo pipefail
           digest="$(cat agents/Dockerfile dist/agent-lambda/handler.js | sha256sum | cut -c1-12)"
           image_uri="${ECR_REGISTRY}/internal-agents:${digest}"
-          docker build --platform linux/amd64 -t "$image_uri" -f agents/Dockerfile .
+          # No attestations: a default buildx push wraps the image in an OCI
+          # index with provenance and SBOM manifests, and Lambda rejects that
+          # media type when the function is created. The push would succeed and
+          # the apply fail.
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            -t "$image_uri" -f agents/Dockerfile .
           docker push "$image_uri"
 
       # The first-hop credentials again, deliberately: the image steps above

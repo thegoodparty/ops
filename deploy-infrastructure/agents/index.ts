@@ -41,8 +41,10 @@ export const agentFunctionName = (agentId: string) => `agent-${agentId}`;
  * images use (`deploy-workbench/*-image.ts`): a tag names content rather than a
  * commit, so a deploy of an unchanged image is no change and a `pulumi preview`
  * of a PR that does not change the agent code shows no diff on the functions.
- * The workflow computes the same digest with `cat` and `sha256sum`, and
- * `agents.test.ts` pins the two against each other.
+ * The workflow computes the same digest with `cat` and `sha256sum` in the same
+ * order. Two places, so a change to this list is a change to the workflow too;
+ * the order is the contract and a mismatch tags an image the stack does not
+ * resolve.
  */
 export const AGENT_IMAGE_CONTENT_INPUTS = [
   "agents/Dockerfile",
@@ -319,7 +321,12 @@ export const createAgents = (args: CreateAgentsArgs) => {
         maximumRetryAttempts: 0,
         maximumEventAgeInSeconds: 3600,
       },
-      { provider },
+      // The literal name gives Pulumi no dependency on the function, so on a
+      // first apply it could call PutFunctionEventInvokeConfig before
+      // CreateFunction finished and fail with ResourceNotFound. `fn` orders it,
+      // and is only read for the dependency (the name above is still the
+      // literal, so an excluded function is not an unknown here).
+      { provider, dependsOn: [fn] },
     );
 
     return { agentId, fn, role, logGroup };
