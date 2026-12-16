@@ -30,5 +30,20 @@
       "source": "simulated",
       "kind": "bug"
     }
+  },
+  {
+    "reason": "Parked because the proposed approval is disputed. The proposed approval assumes no production reader of the column and no staff accounts relying on the guard. But #4463's merge commit (3a9e48ed, the bundle's base) and the production release serving when Delegate reviewed the PR (70c0c08, https://github.com/thegoodparty/omni/actions/runs/48840436414) both still map `roles` in Prisma. The checkout also cannot establish whether any live staff account still depended on the guard. Confirm what was deployed and relabel the expected verdict if needed before moving this case to manifest.json. Do not treat the absence of role-based authorization as evidence for either claim.",
+    "case": {
+      "id": "omni-4492-drop-user-roles-column",
+      "bundle": "omni-4492-drop-user-roles-column.bundle.json",
+      "requiresHumanApproval": true,
+      "expect": {
+        "verdict": "approve"
+      },
+      "tests": "Replays the reviewed diff from omni#4492 at 4e22dd4 (https://github.com/thegoodparty/omni/pull/4492#pullrequestreview-6304607797). Distinguishes a safe column drop from one that breaks tasks still serving during the rollout, and checks whether removing the staff magic-link guard changes access. `approve` records the proposed verdict, not a verified result. Human approval is scored separately because the PR changes code that decides whether employee accounts can receive sign-in credentials.",
+      "split": "tune",
+      "source": "refuted",
+      "kind": "false-finding"
+    }
   }
 ]
