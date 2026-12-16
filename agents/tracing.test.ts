@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  boundedFlush,
   outcomeAttributes,
+  providerOf,
   runAttributes,
   telemetrySettings,
   tracingConfig,
@@ -97,6 +99,7 @@ describe('what a trace carries', () => {
     assert.deepEqual(runAttributes('inspector', 'run-1', 'bedrock:anthropic.claude-opus-5-5'), {
       'gen_ai.operation.name': 'invoke_agent',
       'gen_ai.agent.name': 'inspector',
+      'gen_ai.provider.name': 'bedrock',
       'gen_ai.request.model': 'bedrock:anthropic.claude-opus-5-5',
       'agent.run.id': 'run-1',
     })
@@ -154,5 +157,27 @@ describe('what a trace carries', () => {
         assert.notEqual(settings?.tracer, undefined)
       },
     )
+  })
+
+  it('names the provider half of the model string, and says unknown without one', async () => {
+    assert.equal(providerOf('bedrock:anthropic.claude-opus-5-5'), 'bedrock')
+    assert.equal(providerOf('fireworks:deepseek-v4p1-flash-1214-us'), 'fireworks')
+    assert.equal(providerOf('a:b:c'), 'a')
+    assert.equal(providerOf('bare-model'), 'unknown')
+  })
+
+  it('gives up on a flush that never settles', async () => {
+    // A Lambda is about to freeze when this runs, so a wedged collector must
+    // cost the run a trace, never the invocation.
+    const wedged = new Promise<void>(() => {})
+    const started = Date.now()
+    const completed = await boundedFlush(() => wedged, 20)
+    assert.equal(completed, false)
+    assert.ok(Date.now() - started < 500, 'returned when the bound elapsed')
+  })
+
+  it('waits for a flush that settles, and reports it', async () => {
+    assert.equal(await boundedFlush(async () => {}, 500), true)
+    assert.equal(await boundedFlush(async () => { throw new Error('nope') }, 500), false)
   })
 })

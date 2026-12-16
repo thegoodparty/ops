@@ -30,6 +30,40 @@ import type { RunResult } from './types'
 // them; `recordInputs` and `recordOutputs` are off. Model id, token usage and
 // finish reason do not depend on either flag.
 
+// A flush is the last thing a run does, inside a Lambda that is about to freeze
+// or die, so it is bounded: the batch processor's own flush limit and the
+// exporter's timeout plus retries can together outlast the invocation. A trace
+// that could not be exported in time is dropped, never turned into a failed run
+// or a killed invocation.
+export const FLUSH_TIMEOUT_MS = 3_000
+
+// Exported so a test can drive it with a flush that never settles.
+export const boundedFlush = async (
+  flush: () => Promise<void>,
+  ms: number,
+): Promise<boolean> => {
+  let timer: NodeJS.Timeout | undefined
+  const completed = await Promise.race([
+    flush().then(
+      () => true,
+      () => false,
+    ),
+    // Not unref'd: an unref'd timer lets the event loop drain while this await
+    // is still pending, which is the same hang the bound exists to prevent. It
+    // is cleared as soon as the flush settles, so it holds nothing open.
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms)
+    }),
+  ])
+  if (timer) clearTimeout(timer)
+  return completed
+}
+
+const flushWithin = async (ms: number): Promise<void> => {
+  if (!provider) return
+  await boundedFlush(() => provider!.forceFlush(), ms)
+}
+
 const ENDPOINT = 'AGENT_OTEL_TRACES_ENDPOINT'
 const AUTHORIZATION = 'AGENT_OTEL_AUTHORIZATION'
 const SERVICE = 'agent-runs'
@@ -87,6 +121,15 @@ export const telemetrySettings = (functionId: string): TelemetrySettings | undef
   }
 }
 
+// `<provider>:<model>` is the framework's model string, and the provider half is
+// what `gen_ai.provider.name` wants: Grafana Agent Observability classifies an
+// agent invocation by provider, and without it the run is filed under no
+// provider at all.
+export const providerOf = (model: string): string => {
+  const separator = model.indexOf(':')
+  return separator === -1 ? 'unknown' : model.slice(0, separator)
+}
+
 export const runAttributes = (
   agentId: string,
   runId: string,
@@ -94,6 +137,7 @@ export const runAttributes = (
 ): Record<string, string> => ({
   'gen_ai.operation.name': 'invoke_agent',
   'gen_ai.agent.name': agentId,
+  'gen_ai.provider.name': providerOf(model),
   'gen_ai.request.model': model,
   'agent.run.id': runId,
 })
@@ -135,6 +179,6 @@ export const withRunTrace = async <Output>(
     // A Lambda freezes its environment as soon as the handler resolves and the
     // CLI exits, so a batch still waiting on its timer would be dropped. A
     // collector that is unreachable must never turn into a failed run.
-    await provider?.forceFlush().catch(() => {})
+    await flushWithin(FLUSH_TIMEOUT_MS)
   }
 }
