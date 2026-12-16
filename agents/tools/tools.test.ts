@@ -1,89 +1,93 @@
-import { describe, it } from 'node:test'
+import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { pinQuery, qualifyCatalog } from './databricks'
-import { legFor } from './grafana'
+import { mkdtemp, writeFile, chmod, rm, access } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { commitSha, gitRef, checkoutAt, MAX_CHECKOUTS } from './repo'
 
-// The two transforms that decide what a case actually reads. Both are pure, and
-// both are wrong in ways that would look like an agent failure rather than a
-// framework bug, which is why they are tested directly.
+const sha = (n: number) => n.toString(16).padStart(40, '0')
 
-describe('pinning a query to an instant', () => {
-  const instant = '2026-11-14T18:00:00Z'
-
-  it('pins a single table', () => {
-    assert.equal(
-      pinQuery('select * from dbt.m_civics', instant),
-      "select * from dbt.m_civics TIMESTAMP AS OF '2026-11-14T18:00:00Z'",
-    )
+describe('repo input schemas', () => {
+  it('rejects a ref that starts with a dash', () => {
+    assert.equal(gitRef.safeParse('-e').success, false)
+    assert.equal(gitRef.safeParse('--output=/tmp/x').success, false)
+    assert.equal(gitRef.safeParse(' -e').success, false)
   })
 
-  it('pins both sides of a join', () => {
-    assert.equal(
-      pinQuery(
-        'select * from dbt.m_civics c join dbt.m_people p on p.id = c.person_id',
-        instant,
-      ).match(/TIMESTAMP AS OF/g)?.length,
-      2,
-    )
+  it('accepts an ordinary ref', () => {
+    assert.equal(gitRef.safeParse('HEAD~1').success, true)
+    assert.equal(gitRef.safeParse('abc1234').success, true)
+    assert.equal(gitRef.safeParse('main').success, true)
   })
 
-  it('leaves a query that pins itself alone', () => {
-    const query = "select * from dbt.m_civics TIMESTAMP AS OF '2026-01-01'"
-    assert.equal(pinQuery(query, instant), query)
-  })
-
-  it('does not pin a CTE name', () => {
-    // Pinning a CTE is a syntax error in the warehouse, and a case that fails
-    // for that reason is a puzzle rather than a signal.
-    const pinned = pinQuery(
-      'with recent as (select * from dbt.m_civics) select * from recent',
-      instant,
-    )
-    assert.match(pinned, /dbt\.m_civics TIMESTAMP AS OF/)
-    assert.doesNotMatch(pinned, /recent TIMESTAMP AS OF/)
+  it('requires a full 40-character commit sha', () => {
+    assert.equal(commitSha.safeParse('a'.repeat(40)).success, true)
+    assert.equal(commitSha.safeParse('a'.repeat(7)).success, false)
+    assert.equal(commitSha.safeParse('a'.repeat(39)).success, false)
+    assert.equal(commitSha.safeParse('A'.repeat(40)).success, false)
   })
 })
 
-// The two rewrites run one after the other in `runQuery`, and testing each alone is
-// how a CTE became a table reference in production: `qualifyCatalog` ran first and
-// gave the CTE a schema, after which `pinQuery` no longer recognised it.
-describe('routering a query through both rewrites', () => {
-  const instant = '2026-12-01T00:00:00Z'
-  const route = (sql: string) => pinQuery(qualifyCatalog(sql), instant)
+// checkoutAt only shells `git`; a stub on PATH lets us exercise the cache without
+// touching the network. Every git subcommand succeeds, so a checkout is just the
+// mkdtemp directory checkoutAt made.
+describe('checkout cache and eviction', () => {
+  let binDir = ''
+  const fakeGit = async () => {
+    binDir = await mkdtemp(join(tmpdir(), 'fake-git-'))
+    const script = join(binDir, 'git')
+    await writeFile(script, '#!/bin/sh\nexit 0\n')
+    await chmod(script, 0o755)
+    return { ...process.env, PATH: `${binDir}:${process.env.PATH}` }
+  }
+  const exists = async (path: string) => {
+    try {
+      await access(path)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const waitGone = async (path: string) => {
+    for (let i = 0; i < 100; i++) {
+      if (!(await exists(path))) return true
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    return false
+  }
 
-  it('leaves a CTE name alone and pins the table it reads', () => {
-    const out = route('with recent as (select * from m_people) select * from recent')
-    assert.match(out, /goodparty_data_catalog\.mart_gp_api\.m_people TIMESTAMP AS OF/)
-    assert.match(out, /select \* from recent$/)
+  after(async () => {
+    if (binDir) await rm(binDir, { recursive: true, force: true })
   })
 
-  it('qualifies and pins an unqualified table', () => {
-    assert.equal(
-      route('select * from gp_api_voters'),
-      "select * from goodparty_data_catalog.mart_gp_api.gp_api_voters TIMESTAMP AS OF '2026-12-01T00:00:00Z'",
-    )
+  it('dedupes the same repo@sha', async () => {
+    const env = await fakeGit()
+    const a = await checkoutAt('o/r', sha(1), env)
+    const b = await checkoutAt('o/r', sha(1), env)
+    assert.equal(a.dir, b.dir)
+    assert.equal(await exists(a.dir), true)
   })
 
-  it('leaves an already-qualified table qualified', () => {
-    assert.match(route('select * from mart_gp_api.gp_api_constituents'), /\bmart_gp_api\.gp_api_constituents TIMESTAMP/)
-  })
-})
-
-describe('choosing a logs leg', () => {
-  const now = new Date('2026-12-09T00:00:00Z')
-
-  it('reads Loki for a recent instant', () => {
-    assert.equal(legFor('2026-12-01T00:00:00Z', now), 'loki')
-  })
-
-  it('reads the archive for an instant past retention', () => {
-    assert.equal(legFor('2026-09-01T00:00:00Z', now), 'archive')
+  it('does not cache a failed checkout, so a retry can succeed', async () => {
+    const env = await fakeGit()
+    const marker = join(binDir, 'failed-once')
+    const script = join(binDir, 'git')
+    await writeFile(script, `#!/bin/sh\nif [ "$1" = fetch ] && [ ! -f '${marker}' ]; then touch '${marker}'; exit 1; fi\nexit 0\n`)
+    await chmod(script, 0o755)
+    await assert.rejects(() => checkoutAt('o/r', sha(999), env))
+    const retry = await checkoutAt('o/r', sha(999), env)
+    assert.equal(await exists(retry.dir), true)
   })
 
-  it('has no silent fallback: the boundary is a decision, not a retry', () => {
-    // A fallback either way would hide a case reading a truncated window, so the
-    // instant picks the leg and a failure stays a failure.
-    assert.equal(legFor('2026-11-20T00:00:00Z', now), 'loki')
-    assert.equal(legFor('2026-11-01T00:00:00Z', now), 'archive')
+  it('evicts and removes the oldest checkout past the cap', async () => {
+    const env = await fakeGit()
+    const first = await checkoutAt('o/r', sha(100), env)
+    assert.equal(await exists(first.dir), true)
+    for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
+      await checkoutAt('o/r', sha(100 + i), env)
+    }
+    assert.equal(await waitGone(first.dir), true, 'evicted checkout directory should be removed')
+    const newest = await checkoutAt('o/r', sha(100 + MAX_CHECKOUTS + 1), env)
+    assert.equal(await exists(newest.dir), true)
   })
 })
