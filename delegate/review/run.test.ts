@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCallDecision, ToolCallHandler } from "../framework/types";
-import { acquireRunLock, agentEnv, alreadyReviewedReply, failureReport, gatingFor, isRefusalRecord, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
+import { acquireRunLock, agentEnv, alreadyReviewedReply, failureReport, gatingFor, isRefusalRecord, isRetryableFailure, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
 import { pathGuardHook } from "./guards";
 import { normalizeGuardPath } from "../framework/tool-paths";
 import { decide } from "./gates";
@@ -1425,4 +1425,42 @@ test("the failure body says to retry on the same commit, not to push", () => {
   });
   assert.match(report.body, /comment `delegate review` to retry on the same commit/);
   assert.ok(!report.body.includes("Push a new commit"));
+});
+
+test("a failure while posting the review is not retryable on the same sha", async () => {
+  // `postReview` creates the review before reading comments back, so a failure
+  // there may leave an APPROVE on GitHub. A retry could post a second verdict.
+  const postFailure = failedRecord("post-failed", "2026-12-17T00:00:00Z", {
+    error: "posting the review failed: GET /comments → 500",
+    retryable: false,
+  });
+  assert.equal(isRetryableFailure(postFailure), false);
+  assert.equal(isRetryableFailure({ ...postFailure, retryable: undefined }), false);
+  assert.equal(isRetryableFailure(failedRecord("internal", "2026-12-17T00:00:00Z", { retryable: true })), true);
+  const store = fakeStore([postFailure], ["lock"]);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, false);
+  assert.match(alreadyReviewedReply("bbbbbb1234", postFailure), /Push a new commit/);
+});
+
+test("a failure body for a non-retryable failure still asks for a new commit", () => {
+  const report = failureReport({
+    reason: "posting the review failed: boom",
+    refused: false,
+    retryable: false,
+    runId: "r1",
+    headSha: "abc1234567",
+  });
+  assert.match(report.body, /Push a new commit, then comment `delegate review`/);
+});
+
+test("a stale retry lock for a failed run is reclaimed", async () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const stale = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const store = fakeStore([failed], ["lock"]);
+  store.locks.set("lock-after-failed-failed-run-1", stale);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, true);
+  assert.equal(claim.lockName, "lock-after-failed-failed-run-1");
+  assert.ok(store.locks.has("lock-after-failed-failed-run-1"));
 });

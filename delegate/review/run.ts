@@ -148,6 +148,16 @@ export const gatingFor = (
 export const isRefusalRecord = (record: ReviewRecord): boolean =>
   record.refused === true || /^agent error \(error_refused\)/.test(record.error ?? "");
 
+// A failed run earns a same-sha retry only if nothing could have been posted to
+// GitHub from it. An explicit `retryable` flag settles new records; older
+// records fall back to the failure prefix `postReview` writes after it may
+// already have created a review.
+export const isRetryableFailure = (record: ReviewRecord): boolean =>
+  record.action === "failed" &&
+  !isRefusalRecord(record) &&
+  (record.retryable === true ||
+    (record.retryable === undefined && !/^posting the review failed/.test(record.error ?? "")));
+
 export const statusForRecord = (
   record: ReviewRecord,
   targetUrl?: string,
@@ -202,6 +212,9 @@ export const alreadyReviewedReply = (
     if (isRefusalRecord(latestForSha)) {
       return `\`${sha7}\` already has a review run (failed). The reviewer declined; a human needs to review this PR, or push a new commit and comment \`delegate review\`.`;
     }
+    if (!isRetryableFailure(latestForSha)) {
+      return `\`${sha7}\` already has a review run (failed) that may already have posted to GitHub. Push a new commit, then comment \`delegate review\`.`;
+    }
     return `\`${sha7}\` already has a review retry in progress.`;
   }
   return `\`${sha7}\` already has a review run (${latestForSha.action}). Each commit is reviewed once; push a new commit, then comment \`delegate review\`.`;
@@ -215,11 +228,13 @@ export const alreadyReviewedReply = (
 //    before writing, and the sha would otherwise be unreviewable forever;
 //  - an approval GitHub has since dismissed (a base retarget, or a human): no
 //    verdict stands on the sha, so a second one cannot contradict it;
-//  - the latest run failed with an internal reviewer error: the author can
-//    comment `delegate review` to retry the same sha, and each failed run buys
-//    exactly one retry. A retry that fails again writes a new failed record,
-//    which earns its own retry. A deliberate model refusal (`error_refused`) is
-//    not an internal error and is not retried on the same sha.
+//  - the latest run failed with an internal reviewer error before anything was
+//    posted: the author can comment `delegate review` to retry the same sha,
+//    and each failed run buys exactly one retry. A retry that fails again writes
+//    a new failed record, which earns its own retry. A deliberate model refusal
+//    (`error_refused`) is not an internal error and is not retried on the same
+//    sha, and neither is a `posting the review failed` record, because GitHub
+//    may already hold a review from that run.
 // The named locks go stale the same way the main one does; a rerun that writes a
 // record moves latestForSha past the record the lock was keyed to, so a stale
 // named lock can only mean its task died before writing.
@@ -289,12 +304,7 @@ export const acquireRunLock = async (args: {
     }
   }
 
-  if (
-    !locked &&
-    latestForSha?.action === "failed" &&
-    !isRefusalRecord(latestForSha) &&
-    trigger === "re-review"
-  ) {
+  if (!locked && latestForSha && isRetryableFailure(latestForSha) && trigger === "re-review") {
     const name = `lock-after-failed-${latestForSha.runId}`;
     if (await acquireNamed(name)) {
       locked = true;
@@ -755,11 +765,17 @@ export const failureReport = (args: {
   runId: string;
   headSha: string;
   logsUrl?: string;
+  retryable?: boolean;
 }) => ({
   event: "COMMENT" as const,
   body: args.refused
     ? renderRefusalBody({ runId: args.runId, headSha: args.headSha, logsUrl: args.logsUrl })
-    : renderFailureBody({ runId: args.runId, headSha: args.headSha, logsUrl: args.logsUrl }),
+    : renderFailureBody({
+        runId: args.runId,
+        headSha: args.headSha,
+        logsUrl: args.logsUrl,
+        ...(args.retryable !== undefined ? { retryable: args.retryable } : {}),
+      }),
   statusDescription: args.refused ? "Reviewer declined: a human must review" : "Reviewer failed: no verdict",
   eventReason: args.refused ? "refused" : args.reason,
 });
@@ -918,7 +934,12 @@ export const runReview = async (args: {
 
   const finish = (
     partial: Pick<ReviewRecord, "output" | "verdict" | "action" | "gates" | "findings"> &
-      Partial<Pick<ReviewRecord, "reviewId" | "tipMovedTo" | "error" | "costUsd" | "model" | "droppedFindings" | "refused">>,
+      Partial<
+        Pick<
+          ReviewRecord,
+          "reviewId" | "tipMovedTo" | "error" | "costUsd" | "model" | "droppedFindings" | "refused" | "retryable"
+        >
+      >,
   ): ReviewRecord => {
     const finishedAt = new Date();
     return {
@@ -950,12 +971,13 @@ export const runReview = async (args: {
       tipMovedTo: partial.tipMovedTo,
       error: partial.error,
       ...(partial.refused ? { refused: true } : {}),
+      ...(partial.retryable !== undefined ? { retryable: partial.retryable } : {}),
     };
   };
 
   const fail = async (
     reason: string,
-    extra: { output?: ReviewOutput | null; costUsd?: number | null; refused?: boolean },
+    extra: { output?: ReviewOutput | null; costUsd?: number | null; refused?: boolean; retryable?: boolean },
   ) => {
     console.error(`review failed: ${reason}`);
     const report = failureReport({
@@ -964,6 +986,7 @@ export const runReview = async (args: {
       runId,
       headSha,
       logsUrl: args.logsUrl,
+      ...(extra.retryable !== undefined ? { retryable: extra.retryable } : {}),
     });
     await github
       .postReview(repo, prNumber, {
@@ -989,6 +1012,7 @@ export const runReview = async (args: {
       error: reason,
       costUsd: extra.costUsd,
       ...(extra.refused === true ? { refused: true } : {}),
+      ...(extra.retryable !== undefined ? { retryable: extra.retryable } : {}),
     });
     await store.putRecord(record).catch((err: unknown) => console.error("putRecord failed:", err));
     emit("review_failed", {
@@ -1017,6 +1041,9 @@ export const runReview = async (args: {
       ...(pass.refused ? { refused: true } : {}),
       ...(pass.output !== undefined ? { output: pass.output } : {}),
       ...(costUsd !== null ? { costUsd } : {}),
+      // Nothing has been posted to GitHub from this run, so an internal failure
+      // may be retried on the same sha. A refusal is not retried.
+      retryable: pass.refused !== true,
     });
   }
 
@@ -1157,7 +1184,10 @@ export const runReview = async (args: {
   } catch (err) {
     return fail(
       `posting the review failed: ${err instanceof Error ? err.message : String(err)}`,
-      { output, costUsd },
+      // `postReview` creates the review before it reads the comments back, so a
+      // failure here may leave a review on GitHub. Retrying could post a second,
+      // contradictory verdict; the author must push a new commit instead.
+      { output, costUsd, retryable: false },
     );
   }
 

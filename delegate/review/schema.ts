@@ -295,6 +295,12 @@ export const ReviewRecordSchema = z.object({
   // (`error_refused`). Unlike an internal failure, a refusal is not retried on
   // the same sha. Optional so records written before this field still parse.
   refused: z.boolean().optional(),
+  // Whether a failed run may be retried on the same sha. False when the
+  // failure happened after GitHub may already hold a review from this run (a
+  // `postReview` failure), so a retry cannot land a second, contradictory
+  // verdict. Optional: absent on older records, which fall back to the error
+  // text check in `isRetryableFailure`.
+  retryable: z.boolean().optional(),
 });
 export type ReviewRecord = z.infer<typeof ReviewRecordSchema>;
 
