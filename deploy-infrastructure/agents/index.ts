@@ -3,7 +3,6 @@ import * as aws from "@pulumi/aws";
 import * as crypto from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 
 // The internal agents, deployed into the infrastructure account.
 //
