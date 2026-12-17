@@ -30,7 +30,7 @@ export type RunOptions<Prompt = unknown> = {
   skipOnComplete?: boolean
   // Replaces the agent's live tools. Only an eval sets this: a case supplies the
   // same shape bound to a fixed world, which is what makes it hermetic.
-  tools?: (world: World, prompt: Prompt) => ToolSet
+  tools?: (world: World, prompt: Prompt) => ToolSet | Promise<ToolSet>
 }
 
 export type RunStep = {
@@ -164,7 +164,9 @@ const runLoop = async <Prompt, Output>(
         : {}),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
-      tools: (options.tools ?? agent.tools)(world, input),
+      // Awaited: the factory is where an agent fetches any credential its tools
+      // need, and the framework names none.
+      tools: await (options.tools ?? agent.tools)(world, input),
       // One extra step beyond the cap: the answering call is a model call too,
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.
