@@ -431,10 +431,12 @@ unchanged.
 
 **Amended 2026-12-16 — a second decisions deployment, `gpt-6-luna`.** The
 `azure` entry's `allowed_models` is now
-`["Microsoft-Decision-1.1", "gpt-6-luna"]` (budgets unchanged: `$100/month`).
-`gpt-6-luna` is the only model Microsoft's Decisions API supports; the model,
-the Azure deployment and the request's `model` all use the same string,
-`gpt-6-luna`, with format `OpenAI` and version `2026-09-22`. Both deployments
+`["Microsoft-Decision-1.1", "gpt-6-luna-decisions"]` (budgets unchanged:
+`$100/month`). `gpt-6-luna` is the only model Microsoft's Decisions API
+supports; the Azure deployment is `gpt-6-luna`, served on the gateway under
+`gpt-6-luna-decisions` (a name pi's catalogue knows only as a classifier) with
+`gpt-6-luna` as the alias `model_name`, and format `OpenAI` and version
+`2026-09-22`. Both deployments
 answer the gateway's `/v1/decisions` route — `Microsoft-Decision-1.1` on Azure's
 System One shape (`/providers/microsoft/v1/systemone`) and `gpt-6-luna` on
 OpenAI's decisions shape (`/openai/v1/decisions`). Its 250,000 TPM `GlobalStandard`
@@ -772,8 +774,9 @@ GW=https://bifrost.workbench.goodparty.org
 
 2. Create the key, with an Azure provider config that names **exactly** the
    models `utils/foundry-models.ts` serves — two today, `Microsoft-Decision-1.1`
-   and `gpt-6-luna`; `Microsoft-Decision-1.1` is deployed as `decision-1-1`
-   (until 2026-12-15 it was `gpt-6.2-sol`) and `gpt-6-luna` as `gpt-6-luna`.
+   and `gpt-6-luna-decisions`; `Microsoft-Decision-1.1` is deployed as
+   `decision-1-1` (until 2026-12-15 it was `gpt-6.2-sol`) and
+   `gpt-6-luna-decisions` is aliased to the `gpt-6-luna` deployment.
    An empty `allowed_models` is deny-by-default, so it must name them:
 
 ```sh
@@ -785,7 +788,7 @@ curl -sS -X POST "$GW/api/governance/virtual-keys" \
     "description": "hand-minted Foundry fallback key; no lambda-managed marker on purpose. Owner: <who>. Expires: <date>.",
     "is_active": true,
     "provider_configs": [
-      { "provider": "azure", "allowed_models": ["Microsoft-Decision-1.1", "gpt-6-luna"], "key_ids": ["*"] }
+      { "provider": "azure", "allowed_models": ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"], "key_ids": ["*"] }
     ]
   }' | jq '{name, description, is_active, provider_configs}'
 ```
@@ -802,7 +805,7 @@ and the bare name (`ParseModelString` in `core/schemas/utils.go`, called from
 name. The one branch in `IsModelAllowedForProvider` that would accept a
 provider-prefixed allowlist entry requires the provider's own model list to
 carry the prefixed form, which Azure's does not — `config.json` gives it
-`["Microsoft-Decision-1.1", "gpt-6-luna"]`. That is read from the pinned tag
+`["Microsoft-Decision-1.1", "gpt-6-luna-decisions"]`. That is read from the pinned tag
 rather than exercised. **Verified 2026-12-10, before the 2026-12-15 swap:** the
 key that worked was scoped to `gpt-6.2-sol` while the request named
 `azure/gpt-6.2-sol`. A prefixed entry was not tried, and this page does not say
@@ -851,17 +854,17 @@ prefix rule as below). The Azure deployment's `format` is `Microsoft` (not
 
 **Amended 2026-12-16 — `gpt-6-luna` on the same `/v1/decisions` route, but
 Azure's OpenAI decisions shape (`/openai/v1/decisions`).** Its `config.json`
-models entry is now `["Microsoft-Decision-1.1", "gpt-6-luna"]`, with `gpt-6-luna`
-aliased to the deployment wire id `gpt-6-luna` (the catalogue name, the wire id
-and the deployment name are the same string). Bifrost's Azure provider picks
+models entry is now `["Microsoft-Decision-1.1", "gpt-6-luna-decisions"]`, with
+`gpt-6-luna-decisions` aliased to the deployment wire id `gpt-6-luna` and
+`model_name` `gpt-6-luna` (the catalogue name and datasheet row). Bifrost's Azure provider picks
 the route by model family: an OpenAI decisions model is sent to
 `/openai/v1/decisions` through OpenAI's handler, everything else to
 `/providers/microsoft/v1/systemone`
 (`core/providers/azure/azure.go:781-845` at the pinned tag; `gpt-6-luna` is in
 `openAIDecisionModelPrefixes` via `DefaultSupportsDecisions`). The gateway route
-is unchanged: `POST "$GW/v1/decisions"` with `"model": "azure/gpt-6-luna"` (the
+is unchanged: `POST "$GW/v1/decisions"` with `"model": "azure/gpt-6-luna-decisions"` (the
 `azure/` prefix rule still applies because the gateway resolves `provider/model`
-and the key's allowlist holds the bare name `gpt-6-luna`). Azure's Decisions API
+and the key's allowlist holds the bare name `gpt-6-luna-decisions`). Azure's Decisions API
 documents `gpt-6-luna` as its only supported model and the request's `model` as
 the deployment name; the `questions` shape is the same `{ type, name,
 instructions, choices|levels }` shape (types `predicate | choice | score`).
@@ -878,7 +881,7 @@ curl -sS -X POST "$GW/v1/decisions" \
   -H "Authorization: Bearer $FOUNDRY_KEY" \
   -H 'content-type: application/json' \
   -d '{
-    "model": "azure/gpt-6-luna",
+    "model": "azure/gpt-6-luna-decisions",
     "input": "Customer says: I was charged twice for the same order.",
     "questions": [
       { "type": "predicate", "name": "refund_requested",
@@ -894,12 +897,12 @@ deployment not found` here means the `gpt-6-luna` deployment has not been
 created yet (check the `deploy-azure` apply).
 
 **The provider prefix rule, for both:** the allowlist holds the bare model names
-(`Microsoft-Decision-1.1`, `gpt-6-luna`), while the request's `model` carries
-the provider prefix (`azure/<name>`); Bifrost strips the known prefix for
-provider routing and governance matches the bare name against the key.
-`gpt-6-luna` does not collide with a Bedrock class in `config.json`, but the
-prefixed form is still the convention used here (and `azure/gpt-6-luna` is what
-the smoke test sends).
+(`Microsoft-Decision-1.1`, `gpt-6-luna-decisions`), while the request's `model`
+carries the provider prefix (`azure/<name>`); Bifrost strips the known prefix
+for provider routing and governance matches the bare name against the key.
+`gpt-6-luna-decisions` does not collide with a Bedrock class in `config.json`, but the
+prefixed form is still the convention used here (and
+`azure/gpt-6-luna-decisions` is what the smoke test sends).
 
 **The chat section that follows is the 2026-12-10 record for `gpt-6.2-sol`,
 kept because the prefix/route distinctions it documents still apply to any
@@ -956,7 +959,7 @@ worth distinguishing:
 | Response | Meaning | Where to go |
 |---|---|---|
 | `provider_blocked` | The key does not carry an Azure `provider_configs` entry — governance refused it before routing looked at the model | step 2 above; re-read the create body |
-| `400` `could not auto resolve a provider for the request, please specify a provider explicitly` | Governance allowed the request and routing then found no single provider for the model name — nothing was called, and the key is fine | qualify the model in the request: `azure/Microsoft-Decision-1.1` or `azure/gpt-6-luna`, as above |
+| `400` `could not auto resolve a provider for the request, please specify a provider explicitly` | Governance allowed the request and routing then found no single provider for the model name — nothing was called, and the key is fine | qualify the model in the request: `azure/Microsoft-Decision-1.1` or `azure/gpt-6-luna-decisions`, as above |
 | `401` from Azure | The service principal's secret is wrong or was rotated without a restart | step 2 |
 | `403` from Azure, quickly, with no auth detail | The network ACL does not allow the NAT address | step 3 |
 | `404` deployment not found | The key names a deployment that does not exist | `utils/foundry-models.ts` and `pulumi stack output` on `organization/azure/main`; for `gpt-6-luna`, check the `deploy-azure` apply created the deployment |
@@ -1029,7 +1032,7 @@ npx --no-install tsx -e '
    window and that its virtual key is the one that made it. The filter in the
    snippet above (`r.model === "gpt-6.2-sol"`) is the 2026-12-10 record; for the
    current deployments filter on the model you called (`Microsoft-Decision-1.1`
-   or `gpt-6-luna`), or on `decision-1-1` if the row records the resolved
+   or `gpt-6-luna-decisions`), or on the resolved
    deployment wire id.
 
 6. **Revoking it** is `DELETE /api/governance/virtual-keys/{vk_id}`, with the

@@ -246,7 +246,7 @@ const record = (value: unknown): Record<string, unknown> =>
  * removed when the engineer made `azure` a managed provider with a $100/month
  * cap in the key template. Its models (`Microsoft-Decision-1.1`, aliased to the
  * `decision-1-1` deployment, since the same day; `gpt-6-luna` added
- * 2026-12-16; previously `gpt-6.2-sol`) are
+ * 2026-12-16, served as `gpt-6-luna-decisions`; previously `gpt-6.2-sol`) are
  * therefore checked like any other provider's,
  * and any future unmanaged provider is excluded by being named in that list —
  * the check reads the list, not the name `azure`. The alarm-cost argument was
@@ -279,8 +279,10 @@ const record = (value: unknown): Record<string, unknown> =>
  * agree: short-context input $0.10 per 1M, long-context input $0.20 per 1M;
  * the Decisions API example reports output_tokens 0). No metadata override is
  * needed — a `decisions`-mode custom row would outrank the chat fallback and
- * lose the >272k tier. `pricing-refresh-core.test.ts` pins the azure served set
- * as both models.
+ * lose the >272k tier. The served name is `gpt-6-luna-decisions` (a name pi's
+ * catalogue knows only as a classifier), aliased to the `gpt-6-luna` deployment
+ * with `gpt-6-luna` as `model_name`, so the pricing source is the `gpt-6-luna`
+ * row. `pricing-refresh-core.test.ts` pins the azure served set as both models.
  *
  * `pricing-refresh-core.test.ts` pins both the empty list and that azure is
  * covered.

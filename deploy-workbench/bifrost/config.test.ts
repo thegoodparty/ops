@@ -200,8 +200,11 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * reachable on Bifrost's `/v1/decisions` route and not a stand-in for any served
  * chat class; and on 2026-12-16 `gpt-6-luna` (version `2026-09-22`, format
  * `OpenAI`) joined it, the only model Microsoft's Decisions API supports,
- * deployed as `gpt-6-luna` and reachable on the same gateway `/v1/decisions`
- * route via Azure's `/openai/v1/decisions`. Neither is one of the served chat
+ * deployed as `gpt-6-luna`, listed under the classifier-only name
+ * `gpt-6-luna-decisions` (pi's catalogue knows that name only as a classifier,
+ * so pi registers it as a classifier rather than a chat model), and reachable
+ * on the same gateway `/v1/decisions` route via Azure's `/openai/v1/decisions`.
+ * Neither is one of the served chat
  * classes. They are listed here because `azure` is the gateway's third
  * configured provider and the class set is now what pins every provider in
  * `config.json`; the "agreed eight" below is the chat fleet and these are the
@@ -795,10 +798,13 @@ describe("bifrost config.json", () => {
       // program did not build. Like the Fireworks key, the listed name is the
       // model's catalogue name and the alias's `model_id` is the wire id
       // (the deployment name), so /v1/models keeps the datasheet row. For
-      // `gpt-6-luna` the catalogue name, the wire id and the deployment name
-      // are the same string; `Microsoft-Decision-1.1` is aliased to
-      // `decision-1-1` because Azure rejects `Microsoft` as a reserved word in a
-      // deployment name.
+      // `Microsoft-Decision-1.1` is aliased to `decision-1-1` because Azure
+      // rejects `Microsoft` as a reserved word in a deployment name.
+      // `gpt-6-luna` is listed under `gpt-6-luna-decisions`, a name pi's
+      // catalogue knows only as a classifier, and aliased to the `gpt-6-luna`
+      // deployment so pi registers it as a classifier rather than a chat model;
+      // the alias's `model_name` keeps the priced `azure/gpt-6-luna` datasheet
+      // row.
       const wireIds = key.models.map((model) => wireId(key, model));
       assert.deepEqual(
         [...wireIds].sort(),
@@ -807,7 +813,7 @@ describe("bifrost config.json", () => {
       );
       assert.deepEqual(
         [...key.models].sort(),
-        ["Microsoft-Decision-1.1", "gpt-6-luna"],
+        ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"],
         "the azure key's served model names drifted from the two specialised decisions models",
       );
       const expectedAliases: Record<string, { model_id: string; model_name: string }> = {
@@ -815,7 +821,7 @@ describe("bifrost config.json", () => {
           model_id: "decision-1-1",
           model_name: "Microsoft-Decision-1.1",
         },
-        "gpt-6-luna": {
+        "gpt-6-luna-decisions": {
           model_id: "gpt-6-luna",
           model_name: "gpt-6-luna",
         },

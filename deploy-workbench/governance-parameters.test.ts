@@ -653,7 +653,7 @@ describe("the validation refuses what the gateway would refuse later (decision 1
             budgets: [{ max_limit: 2000, reset_duration: "1M" }],
           },
           { provider: "fireworks", key_ids: ["*"] },
-          { provider: "azure", allowed_models: ["Microsoft-Decision-1.1", "gpt-6-luna"], key_ids: ["*"] },
+          { provider: "azure", allowed_models: ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"], key_ids: ["*"] },
         ],
         calendar_aligned: true,
       }),

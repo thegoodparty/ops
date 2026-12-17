@@ -196,7 +196,7 @@ second template and a mapping from group membership to template, and the
 engineer's decision is that the fleet is not big enough to need one yet.
 
 The template is the committed `deploy-workbench/bifrost/vk-mint-template.json`
-(1,037 bytes on disk, 778 as published) and it is already the source of truth for
+(1,047 bytes on disk, 788 as published) and it is already the source of truth for
 a minted key's shape, stored as `/bifrost/vk-mint-template` by
 `deploy-workbench/bifrost-vk-mint.ts:383-392` and read by the mint through
 `ssm:GetParameter` (`deploy-workbench/bifrost/vk-mint-handler.ts:394-399`).
@@ -234,7 +234,7 @@ limit of 4 KB and no charge; advanced parameters hold 8 KB and incur a charge).
 `deploy-workbench/bifrost/config.json` is already 3,689 bytes on its own, which
 leaves 407 bytes under that ceiling, and `ecs.ts:590-593` records that going past
 4 KiB means `tier: "Advanced"`. So the two governance documents cannot share a
-ceiling with anything else. Split, the 1,037-byte template has room to grow and the
+ceiling with anything else. Split, the 1,047-byte template has room to grow and the
 overrides document has the other ~3 KiB:
 
 - a budget-only override is about 105 bytes as written above, so roughly 25 with
@@ -1163,7 +1163,7 @@ Read from the code, not from memory.
 | Deploy workflow invoke | `.github/workflows/deploy-workbench.yml` after the apply | none | `RequestResponse`, then a poll, then a failure if not converged |
 | Digest input | `ecs.ts:645-657` | the whole file | the boot-only paths, from parsed JSON |
 | Digest allowlist | new, in `ecs.ts` or beside it | none | committed paths, covering `providers.*.keys[].value` and the four whole keys, with a two-way drift test |
-| Governance template parameter | `bifrost-vk-mint.ts:100`, `:383-392` | `/bifrost/vk-mint-template`, 704 bytes as written | unchanged name, gains the budgets/rate-limit shape (1,037 bytes today, decision 18; Azure entry added 2026-12-15, gpt-6-luna added 2026-12-16) |
+| Governance template parameter | `bifrost-vk-mint.ts:100`, `:383-392` | `/bifrost/vk-mint-template`, 704 bytes as written | unchanged name, gains the budgets/rate-limit shape (1,047 bytes today, decision 18; Azure entry added 2026-12-15, gpt-6-luna added 2026-12-16 and served as gpt-6-luna-decisions) |
 | Overrides parameter | new | none | `/bifrost/governance-overrides`, one String |
 | Model metadata parameter | new (2026-12-01) | none | `/bifrost/model-metadata-overrides`, one String, published from `bifrost/model-metadata-overrides.json` |
 | Parameter tier | `ecs.ts:590-593` records the ceiling | standard | standard until 4 KiB, then `Advanced` |
@@ -1370,7 +1370,7 @@ In this repository:
 | A config change rolls the task, and why that seam was added | commit `75d30ae`; `deploy-workbench/ecs.test.ts`, the `BIFROST_CONFIG_VERSION` assertions |
 | The parameter is a `String`, standard tier, 4 KiB | `deploy-workbench/ecs.ts:590-593`; `:1074-1085` |
 | `config.json` is 3,689 bytes, 407 bytes under the 4 KiB standard tier, and its `governance` block holds only `auth_config` | `deploy-workbench/bifrost/config.json` (`wc -c`) |
-| The template is 704 bytes (1,037 today, since decision 18, the 2026-12-15 azure entry and the 2026-12-16 gpt-6-luna entry) and stored as `/bifrost/vk-mint-template` | `deploy-workbench/bifrost/vk-mint-template.json`; `deploy-workbench/bifrost-vk-mint.ts:100`, `:383-392` |
+| The template is 704 bytes (1,047 today, since decision 18, the 2026-12-15 azure entry and the 2026-12-16 gpt-6-luna entry) and stored as `/bifrost/vk-mint-template` | `deploy-workbench/bifrost/vk-mint-template.json`; `deploy-workbench/bifrost-vk-mint.ts:100`, `:383-392` |
 | The mint reads the template with `ssm:GetParameter` | `deploy-workbench/bifrost/vk-mint-handler.ts:394-399`; the grant at `bifrost-vk-mint.ts:236-239` |
 | The janitor's interval, timeout, concurrency and its schedule | `deploy-workbench/bifrost-vk-janitor.ts:99`, `:107`, `:120`, `:389-421` |
 | The janitor's VPC attachment, Cloud Map name and setup-token read | `bifrost-vk-janitor.ts:232-320`, `:180-189`; `deploy-workbench/discovery.ts:56-66`; `network.ts:89` |

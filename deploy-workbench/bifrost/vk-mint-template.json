@@ -28,7 +28,7 @@
     },
     {
       "provider": "azure",
-      "allowed_models": ["Microsoft-Decision-1.1", "gpt-6-luna"],
+      "allowed_models": ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"],
       "key_ids": ["*"],
       "budgets": [{ "max_limit": 100, "reset_duration": "1M" }]
     }

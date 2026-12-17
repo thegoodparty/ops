@@ -60,13 +60,13 @@
         {
           "name": "azure-foundry",
           "value": "env.AZURE_CLIENT_SECRET",
-          "models": ["Microsoft-Decision-1.1", "gpt-6-luna"],
+          "models": ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"],
           "aliases": {
             "Microsoft-Decision-1.1": {
               "model_id": "decision-1-1",
               "model_name": "Microsoft-Decision-1.1"
             },
-            "gpt-6-luna": {
+            "gpt-6-luna-decisions": {
               "model_id": "gpt-6-luna",
               "model_name": "gpt-6-luna"
             }

@@ -195,14 +195,14 @@ describe("the models the file serves", () => {
     const azureEntries = served.filter((entry) => entry.provider === "azure");
     assert.deepEqual(
       azureEntries.map((entry) => entry.id).sort(),
-      ["Microsoft-Decision-1.1", "gpt-6-luna"],
+      ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"],
       "config.json's azure key serves the two specialised decisions models",
     );
     assert.deepEqual(
       azureEntries
         .map((entry) => `${entry.id}=>${entry.source}`)
         .sort(),
-      ["Microsoft-Decision-1.1=>Microsoft-Decision-1.1", "gpt-6-luna=>gpt-6-luna"],
+      ["Microsoft-Decision-1.1=>Microsoft-Decision-1.1", "gpt-6-luna-decisions=>gpt-6-luna"],
       "the azure key's alias model_name must point at the priced datasheet row for each model",
     );
     // Everything managed is there: the loop covers every provider in config.json.
