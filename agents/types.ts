@@ -32,7 +32,15 @@ export type World = {
 // `Prompt`, not `Input`: a tool reads what the model reads. A checkout is bound to
 // a commit that `prepare` resolved, so tools need the prepared value rather than
 // the raw request.
-export type ToolFactory<Prompt> = (world: World, prompt: Prompt) => ToolSet
+//
+// Async because this is where an agent fetches whatever credential its tools
+// alone need, and the framework specifies nothing about how: no secret loader, no
+// env convention. The one credential the framework owns is the model key, which
+// it reads before any agent code runs.
+export type ToolFactory<Prompt> = (
+  world: World,
+  prompt: Prompt,
+) => ToolSet | Promise<ToolSet>
 
 // What `prepare` and `onComplete` are given besides their own arguments.
 //
