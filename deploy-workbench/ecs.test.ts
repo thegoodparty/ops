@@ -1609,6 +1609,49 @@ describe("bifrost ecs", () => {
     }
   });
 
+  it("classifies model_routers boot-only, and the digest sees it", () => {
+    // The opt-in complexity-routing pilot. Bifrost applies `model_routers` only
+    // at boot (`syncModelRoutersFromFile` at the pinned v2.9.1), and the config
+    // reconciler has no route for it (`config-convergence-core.ts`), so it is
+    // boot-only. Unclaimed would treat an edit as live: the SSM parameter would
+    // update, no task revision would register, and nothing would converge it.
+    assert.ok(
+      (BIFROST_BOOT_ONLY_PATHS as readonly { path: string; subtree: boolean }[]).some(
+        (rule) => rule.path === "model_routers" && rule.subtree === true,
+      ),
+      "model_routers is not the whole subtree in BIFROST_BOOT_ONLY_PATHS, so a router edit would never roll the task",
+    );
+    assert.ok(
+      !(BIFROST_LIVE_PATHS as readonly { path: string }[]).some((rule) =>
+        rule.path.startsWith("model_routers"),
+      ),
+      "model_routers is live, so the digest would not cover it and the reconciler cannot converge it",
+    );
+    const digestLines = bifrostConfigDigestInput().split("\n");
+    for (const leaf of [
+      "model_routers[0].id",
+      "model_routers[0].classifier",
+      'model_routers[0].decision.provider="azure"',
+      'model_routers[0].decision.model="Microsoft-Decision-1.1"',
+      'model_routers[0].routing.cel_expression="model == \\"router-default\\""',
+    ]) {
+      assert.ok(
+        digestLines.some((line) => line.startsWith(`${leaf}=`) || line === leaf),
+        `the boot-only digest is missing ${leaf}\n${bifrostConfigDigestInput()}`,
+      );
+    }
+    const before = bifrostConfigVersion();
+    assert.notEqual(
+      bifrostConfigVersion(
+        editedBifrostConfig((doc) => {
+          doc.model_routers[0].targets[1].model = "global.openai.gpt-6.1-terra";
+        }),
+      ),
+      before,
+      "a model_routers target edit registers no new task definition, so it would never reach the running gateway",
+    );
+  });
+
   it("classifies azure_key_config boot-only, and the digest sees it", () => {
     // Step 5 of `docs/foundry-backup-provider.md`. Every leaf of
     // `providers.azure.keys[].azure_key_config.*` was claimed by *neither* list
@@ -1977,7 +2020,9 @@ describe("bifrost ecs", () => {
     // the decision-1-1 rename and its alias: 4,794 bytes, 3,398 of headroom; the
     // GPT-6 Luna Decisions deployment and its alias on 2026-12-16: 4,932 bytes,
     // 3,260 of headroom; the rename of its served name to the classifier-only
-    // `gpt-6-luna-decisions`: 4,952 bytes, 3,240 of headroom. The
+    // `gpt-6-luna-decisions`: 4,952 bytes, 3,240 of headroom; the opt-in
+    // complexity-routing pilot on 2026-12-17 (`model_routers` and the
+    // `router-default` alias): 6,138 bytes, 2,054 of headroom. The
     // number is asserted rather than left to a comment, because the failure
     // mode of getting it wrong is a rejected `PutParameter` in an apply that
     // has already merged. The step-5 block is the cheapest form it can take —
@@ -2001,8 +2046,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      3240,
-      "the 3,240-byte headroom in the ecs.ts comment block must be the measured one",
+      2054,
+      "the 2,054-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

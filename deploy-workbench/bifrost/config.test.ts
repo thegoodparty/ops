@@ -108,6 +108,42 @@ type PostgresStore = {
   retention_days?: number;
 };
 
+type RouterTarget = {
+  tier: "SIMPLE" | "MEDIUM" | "COMPLEX";
+  provider?: string;
+  model?: string;
+  key_id?: string;
+  weight: number;
+  fallbacks?: unknown[];
+};
+
+type ModelRouter = {
+  id: string;
+  name: string;
+  description?: string;
+  classifier?: "semantic" | "decision" | "llm";
+  decision?: {
+    provider?: string;
+    model?: string;
+    previous_message_count?: number;
+    timeout?: string | number;
+    min_confidence?: number;
+  };
+  keywords: {
+    simple_keywords: string[];
+    medium_keywords: string[];
+    complex_keywords: string[];
+  };
+  targets?: RouterTarget[];
+  routing?: {
+    enabled: boolean;
+    scope: "global" | "team" | "customer" | "virtual_key";
+    scope_id?: string | null;
+    cel_expression?: string;
+    priority: number;
+  };
+};
+
 type Config = {
   $schema?: string;
   source_of_truth?: string;
@@ -116,6 +152,7 @@ type Config = {
   client?: Record<string, unknown>;
   config_store?: PostgresStore;
   logs_store?: PostgresStore;
+  model_routers?: ModelRouter[];
   providers?: Record<string, ProviderConfig>;
   governance?: {
     auth_config?: Record<string, unknown>;
@@ -1277,6 +1314,156 @@ describe("bifrost config.json", () => {
       unsafe({ ...good, models: ["role"], aliases: { role: good.aliases!.role } }),
       ["role"],
       "a role alias with no catalog-named sibling has nothing to copy from",
+    );
+  });
+
+  it("declares the opt-in router-default alias as a US-only router with a catalog model_name", () => {
+    // The complexity-routing pilot's opt-in name. A harness selects
+    // `router-default` to go through the `complexity-pilot` router; every other
+    // name stays on its existing path because the router's condition matches
+    // only this name. It shares the same US-only wire id and catalog
+    // `model_name` as the other Fireworks names so fail-open requests (when the
+    // classifier cannot produce a tier) stay on DeepSeek and cost resolves from
+    // the catalog row.
+    const key = provider(loadConfig(), "fireworks").keys[0];
+    assert.ok(
+      key.models.includes("router-default"),
+      "router-default is not in the fireworks key's models, so key selection would refuse the opt-in name",
+    );
+    const alias = key.aliases?.["router-default"];
+    assert.ok(alias, "router-default has no alias, so it would list bare and cost $0");
+    assert.equal(
+      alias.model_id,
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
+      "router-default must send the US-only router id the other Fireworks names use",
+    );
+    assert.match(alias.model_id, US_FIREWORKS_ROUTER);
+    assert.equal(
+      alias.model_name,
+      "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+      "router-default's model_name must be the catalog-named Fireworks model so pricing and enrichment resolve from its row",
+    );
+    const siblings = key.models.filter(
+      (model) =>
+        model !== "router-default" &&
+        key.aliases?.[model]?.model_id === alias.model_id,
+    );
+    assert.ok(
+      siblings.length > 0,
+      "router-default has no sibling sharing its wire id, so it would have nothing to copy metadata from",
+    );
+  });
+
+  it("declares one opt-in complexity router whose condition matches only router-default", () => {
+    // Top-level `model_routers` is the v2.9.1 routers feature (`$defs/model_router`
+    // in `transports/config.schema.json`). Every router needs all three keyword
+    // arrays even when the classifier is the decision model; the schema requires
+    // them, so they are minimal here and classification is the decision model's
+    // job, not keyword scoring.
+    const config = loadConfig();
+    const routers = config.model_routers;
+    assert.ok(Array.isArray(routers) && routers.length === 1, "config.json must declare exactly one pilot router");
+    const router = routers[0];
+    assert.equal(router.id, "complexity-pilot");
+    assert.equal(router.name, "Complexity Pilot");
+    assert.equal(router.classifier, "decision", "the pilot uses the decision-model classifier, not keyword/semantic scoring");
+    for (const list of [
+      router.keywords?.simple_keywords,
+      router.keywords?.medium_keywords,
+      router.keywords?.complex_keywords,
+    ]) {
+      assert.ok(Array.isArray(list) && list.length >= 1, "every router keyword array is required by the schema and must have at least one entry");
+      assert.ok(list.every((item) => typeof item === "string" && item.length > 0));
+    }
+
+    // Routing: opt-in only, global scope, priority 0, on. The condition is an
+    // exact match on the served alias name, so an existing model name can never
+    // fall into the router by accident.
+    const routing = router.routing;
+    assert.ok(routing, "the router has no routing block, so it would start off");
+    assert.equal(routing.enabled, true);
+    assert.equal(routing.scope, "global");
+    assert.equal(routing.scope_id, undefined, "a global router must not carry a scope_id");
+    assert.equal(routing.priority, 0);
+    const fireworks = provider(config, "fireworks").keys.flatMap((key) => key.models);
+    assert.ok(
+      fireworks.includes("router-default"),
+      "the router's CEL condition names router-default, which must be a served Fireworks name",
+    );
+    assert.equal(
+      routing.cel_expression,
+      'model == "router-default"',
+      "the router's condition must match exactly the opt-in alias and nothing else",
+    );
+  });
+
+  it("routes every tier to a served, template-allowed model and uses an existing decision model", () => {
+    // A target naming a model the gateway does not serve is a 404 at request
+    // time, and one the managed-key template does not allow is refused by
+    // governance for every minted key. The decision classifier's provider and
+    // model must likewise exist on that provider's key, or every classification
+    // fails and the router silently falls open.
+    const config = loadConfig();
+    const router = config.model_routers![0];
+    const served = new Set<string>();
+    for (const [providerName, configured] of Object.entries(config.providers ?? {})) {
+      for (const key of configured.keys) {
+        for (const model of key.models) served.add(`${providerName}/${model}`);
+      }
+    }
+    const template = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "vk-mint-template.json"), "utf8"),
+    ) as {
+      provider_configs?: Array<{ provider: string; allowed_models: string[] }>;
+    };
+    const allowed = new Set<string>();
+    for (const entry of template.provider_configs ?? []) {
+      for (const model of entry.allowed_models) allowed.add(`${entry.provider}/${model}`);
+    }
+
+    const targets = router.targets ?? [];
+    const byTier = new Map(targets.map((target) => [target.tier, target]));
+    assert.deepEqual([...byTier.keys()].sort(), ["COMPLEX", "MEDIUM", "SIMPLE"], "the router must target all three tiers");
+    const expected: Record<string, { provider: string; model: string }> = {
+      SIMPLE: { provider: "fireworks", model: "worker-default" },
+      MEDIUM: { provider: "bedrock", model: "global.openai.gpt-6.2-sol" },
+      COMPLEX: { provider: "bedrock", model: "global.anthropic.claude-opus-5-5" },
+    };
+    for (const [tier, want] of Object.entries(expected)) {
+      const target = byTier.get(tier as RouterTarget["tier"])!;
+      assert.equal(target.provider, want.provider, `${tier} target provider drifted`);
+      assert.equal(target.model, want.model, `${tier} target model drifted`);
+      assert.equal(target.weight, 1, `${tier} target weight must be 1 (weights in a tier sum to 1)`);
+      assert.ok(
+        served.has(`${target.provider}/${target.model}`),
+        `${tier} target ${target.provider}/${target.model} is not a served model on that provider's key`,
+      );
+      assert.ok(
+        allowed.has(`${target.provider}/${target.model}`),
+        `${tier} target ${target.provider}/${target.model} is not allowed by the managed-key template, so minted keys would be refused`,
+      );
+    }
+    for (const target of targets) {
+      assert.ok(target.provider && target.model, "a target leaving provider or model empty would keep the requested model rather than route to its tier");
+      assert.equal(target.key_id, undefined, "the pilot does not pin a provider key");
+      assert.equal(target.fallbacks, undefined, "a target fallback would replace the caller's chain; the pilot relies on fail-open instead");
+    }
+
+    const decision = router.decision;
+    assert.ok(decision, "a decision classifier needs a decision block");
+    assert.equal(decision.provider, "azure");
+    assert.equal(decision.model, "Microsoft-Decision-1.1");
+    assert.equal(decision.previous_message_count, 1);
+    assert.equal(decision.timeout, "2s");
+    const azureKey = provider(config, "azure").keys[0];
+    assert.ok(
+      azureKey.models.includes(decision.model),
+      `the decision model ${decision.model} is not on the azure key, so classification would fail on every routed request`,
+    );
+    assert.equal(
+      azureKey.aliases?.[decision.model]?.model_id,
+      "decision-1-1",
+      "the decision model must resolve through the azure key alias to the decision-1-1 deployment",
     );
   });
 

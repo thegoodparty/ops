@@ -1066,8 +1066,8 @@ export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
  * How long the freshness half may spend on the gateway, from its first call.
  *
  * A per-call bound is not a bound on the run. A tick forces one sync and then
- * reads one `GET /api/models/details` per served model (eleven in `config.json`),
- * and each of those calls is abandoned after its own 60s. Twelve of those add up
+ * reads one `GET /api/models/details` per served model (fourteen in `config.json`),
+ * and each of those calls is abandoned after its own 60s. Fifteen of those add up
  * past the function's 120s timeout (`VK_JANITOR_TIMEOUT_SECONDS`), and a run that
  * overruns is killed by the platform: no `failed` line to read, counted toward
  * the three-in-a-row `Errors` alarm, indistinguishable from a crash. The deadline
@@ -1082,7 +1082,7 @@ export const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
  * did not hold, because the metadata half was only bounded per call. A metadata
  * half that used the whole budget leaves this one an already-expired signal, and
  * that is a named `config-unavailable` rather than a platform kill. A healthy
- * tick needs a handful of seconds for the pull plus eleven local searches, so
+ * tick needs a handful of seconds for the pull plus fourteen local searches, so
  * this is slack, not a target.
  */
 /**

@@ -750,7 +750,7 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * commit; the file has since grown to 3,689, so the real figures are higher and
  * the conclusion is unchanged. Only a single deployment fit, at 4,061 with 35
  * bytes to spare, and §5.4 says a one-model fallback is not a fallback. The
- * file is 4,952 bytes today, so there are **3,240 bytes** of headroom under the
+ * file is 6,138 bytes today, so there are **2,054 bytes** of headroom under the
  * new ceiling rather than the 407 the standard tier left. The tier changes none
  * of the name, the type or the value, and no boot-only leaf moves with it, so
  * the change does not replace the task definition.
@@ -766,8 +766,10 @@ export const GATEWAY_PASSWORD_ENV_NAMES = [PG_SECRET_ARN_ENV_NAME] as const;
  * Step 5 of the same plan added the Azure provider's key and its
  * `azure_key_config` block on 2026-12-10: 477 bytes, of which the endpoint
  * literal is the only literal value and the three credentials are `env.`
- * references — the cheapest form the block has. See
- * `deploy-workbench/bifrost/config.json`.
+ * references — the cheapest form the block has. The opt-in complexity-routing
+ * pilot on 2026-12-17 added the `model_routers` list and the `router-default`
+ * alias: 1,186 bytes, mostly the three target objects and the decision
+ * classifier block. See `deploy-workbench/bifrost/config.json`.
  * Every addition is still counted. `BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES`
  * below pins the ceiling and `ecs.test.ts` fails the suite before the file
  * crosses it. Past 8 KiB the answer is not another tier but a different store
@@ -808,7 +810,7 @@ export const BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES = 4096;
  * The Advanced tier's content limit for `/bifrost/config`, in bytes.
  *
  * Named rather than written into a comment because `bifrost/config.json` is
- * 4,952 bytes today, which leaves 3,240 bytes of headroom: the margin is
+ * 6,138 bytes today, which leaves 2,054 bytes of headroom: the margin is
  * measured, so the suite fails when it is crossed rather than a reviewer. An
  * over-limit value is rejected by `PutParameter` rather than truncated, so the
  * apply fails loudly, but only after a merge. 8 KiB is the tier's own fixed
@@ -897,6 +899,16 @@ export const BIFROST_BOOT_ONLY_PATHS = [
   // either. Every check would stay green. `ecs.test.ts` pins the classification
   // against the digest's own input for that reason.
   { path: "providers.*.keys[].azure_key_config", subtree: true },
+  // The opt-in complexity-routing pilot: the top-level `model_routers` list.
+  // Bifrost applies it only at boot (`syncModelRoutersFromFile` in
+  // `transports/bifrost-http/lib/config.go` at the pinned v2.9.1), and the
+  // config reconciler has no route or desired-state computation for routers
+  // (`config-convergence-core.ts`). Unclaimed would be the silent failure this
+  // digest exists to prevent: a router edit would update the SSM parameter,
+  // register no task revision, and never converge into the running gateway.
+  // Boot-only is the honest classification until a reconciler route exists; the
+  // cost is a task roll for a router edit, which is visible and cheap.
+  { path: "model_routers", subtree: true },
   { path: "source_of_truth", subtree: false },
 ] as const satisfies readonly BifrostConfigPathRule[];
 

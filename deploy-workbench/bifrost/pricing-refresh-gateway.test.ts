@@ -28,7 +28,7 @@ const HANDLER_SOURCE = fs.readFileSync(
  *
  * What a fake gateway cannot show is the part that matters here — that the
  * deadline reaches `fetch` and abandons a request already in flight. With only
- * the adapter's per-call bound, a stalled call runs to 60s; a tick makes twelve
+ * the adapter's per-call bound, a stalled call runs to 60s; a tick makes fifteen
  * of them, so the run outlives the function's 120s timeout and the platform
  * kills it, which counts toward the three-in-a-row `Errors` alarm with no
  * `failed` line to read. The deadline turns that into the named

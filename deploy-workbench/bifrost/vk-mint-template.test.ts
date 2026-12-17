@@ -340,13 +340,22 @@ describe("bifrost virtual-key template", () => {
       declared.set(provider, configured.keys.flatMap((key) => Object.keys(key.aliases ?? {})));
     }
     const entries = providerConfigs(loadTemplate());
-    for (const name of ["coordinator-default", "worker-default"]) {
+    for (const name of ["coordinator-default", "worker-default", "router-default"]) {
       assert.deepEqual(
         [...declared].filter(([, names]) => names.includes(name)).map(([provider]) => provider),
         ["fireworks"],
         `${name} must be declared by exactly one provider key, fireworks`,
       );
     }
+    // The complexity-routing pilot's opt-in name: /v1/models lists it only if
+    // the template allows it on fireworks, and a fail-open request on it is
+    // governed by this list. The exact-match test above pins the whole list to
+    // config.json; this names it so a removal is a failing test with a reason.
+    const fireworksEntry = entries.find((entry) => entry.provider === "fireworks");
+    assert.ok(
+      fireworksEntry?.allowed_models.includes("router-default"),
+      "the template must allow router-default on fireworks so /v1/models lists it and managed keys can request it",
+    );
     for (const entry of entries) {
       for (const [provider, names] of declared) {
         for (const name of names) {

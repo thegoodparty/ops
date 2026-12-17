@@ -38,7 +38,7 @@ import {
  * number and this module keeps the standard one (`ecs.ts`'s
  * `BIFROST_CONFIG_PARAMETER_STANDARD_TIER_BYTES`). A combined governance
  * document would still grow into 4 KiB from the far side. Split, the
- * template (1,047 bytes on disk, and 788 as published) has room and the overrides
+ * template (1,073 bytes on disk, and 805 as published) has room and the overrides
  * document gets the rest; the sizes are asserted by
  * `governance-parameters.test.ts`, which fails the build rather than the apply
  * when either crosses the line.
