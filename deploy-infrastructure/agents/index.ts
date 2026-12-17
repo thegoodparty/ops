@@ -264,9 +264,8 @@ export const createAgents = (args: CreateAgentsArgs) => {
         // command comes from the image's CMD.
         packageType: "Image",
         imageUri: pulumi.interpolate`${repository.repositoryUrl}:${imageTag}`,
-        // The asynchronous maximum, and not a target: a run approaching it is a
-        // run whose tools are looping. The old fifteen-minute ceiling would have
-        // cut a legitimate run, which is why the number is thirty.
+        // Lambda's maximum, fifteen minutes, and not a target: a run approaching
+        // it is a run whose tools are looping.
         timeout: 900,
         memorySize: 1024,
         // The repository checkout lives in /tmp, and a monorepo at one commit is

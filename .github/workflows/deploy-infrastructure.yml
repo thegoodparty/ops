@@ -136,8 +136,12 @@ jobs:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
         run: |
           set -euo pipefail
-          digest="$(npx --no-install tsx agents/image-digest.ts)"
-          image_uri="${ECR_REGISTRY}/internal-agents:${digest}"
+          # One line each: the repository name and the content digest, both from
+          # the stack's own code (`agents/image-digest.ts`).
+          mapfile -t tag < <(npx --no-install tsx agents/image-digest.ts)
+          repository="${tag[0]}"
+          digest="${tag[1]}"
+          image_uri="${ECR_REGISTRY}/${repository}:${digest}"
           # No attestations: a default buildx push wraps the image in an OCI
           # index with provenance and SBOM manifests, and Lambda rejects that
           # media type when the function is created. The push would succeed and

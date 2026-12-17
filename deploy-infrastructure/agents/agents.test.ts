@@ -64,8 +64,8 @@ describe("agent deployment", () => {
   });
 
   it("gives the function the asynchronous ceiling, not the old one", () => {
-    // 900 seconds. A run that approaches it is looping, but fifteen minutes cut
-    // legitimate runs, which is why the number matters enough to assert.
+    // 900 seconds, Lambda's ceiling. A run that approaches it is looping; the
+    // number is asserted so a lower one cannot be set silently.
     assert.match(source(), /timeout: 900/);
   });
 
@@ -120,15 +120,18 @@ describe("agent deployment", () => {
     assert.deepEqual(excludePatterns([]), []);
   });
 
-  it('tags the image with a digest the workflow asks the stack for', () => {
-    // One implementation: the workflow runs `agents/image-digest.ts`, which
-    // calls the stack's own `agentImageDigest`. A second `cat | sha256sum` in
-    // the workflow would be the thing that drifts.
+  it('tags the image with a digest and repository the workflow reads from the stack', () => {
+    // One implementation each: the workflow runs `agents/image-digest.ts`, which
+    // prints the stack's own `AGENT_IMAGE_REPOSITORY_NAME` and `agentImageDigest`.
+    // A second copy of either in the workflow (a literal `internal-agents` or a
+    // `cat | sha256sum`) would be the thing that drifts.
     const digestScript = readFileSync(
       join(repoRoot, "agents", "image-digest.ts"),
       "utf8",
     );
+    assert.match(digestScript, /AGENT_IMAGE_REPOSITORY_NAME/);
     assert.match(digestScript, /agentImageDigest/);
     assert.match(source(), /export const agentImageDigest/);
+    assert.match(source(), /export const AGENT_IMAGE_REPOSITORY_NAME/);
   });
 });

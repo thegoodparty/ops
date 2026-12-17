@@ -132,16 +132,18 @@ fi
 
 if [ "$CI" = "true" ]; then
   if [ "$DEPLOY_EXCLUDE_AGENTS" = "true" ]; then
-    # One `--exclude` per pattern. A pattern has no whitespace (it is a URN with
-    # a glob), so word splitting on the newline-separated output is safe and
-    # keeps this a shell loop rather than an array.
+    # The patterns come out of a script, and a script that fails must stop the
+    # run rather than yield an empty list: an empty list is a full apply, which
+    # would create the functions before their image is pushed. So read the
+    # output into a variable under `set -e`, and treat only an empty *successful*
+    # output as "no agents in this tree yet".
+    patterns=$(npx --no-install tsx "$SCRIPT_DIR/../agents/agent-function-urns.ts")
     excludes=""
-    for pattern in $(npx --no-install tsx "$SCRIPT_DIR/../agents/agent-function-urns.ts"); do
+    for pattern in $patterns; do
       excludes="$excludes --exclude $pattern"
     done
     if [ -z "$excludes" ]; then
-      # No agents in this tree yet, so nothing to hold back: the apply is the
-      # full apply.
+      echo "No agent functions discovered; running the full apply." >&2
       pulumi up --diff --yes
     else
       # shellcheck disable=SC2086
