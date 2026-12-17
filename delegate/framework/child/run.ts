@@ -158,6 +158,10 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
   // "the last step produced no output", and only the step knows why.
   let lastFinishReason: string | undefined;
   let lastUnextractedText: string | undefined;
+  // What the model has said so far, kept step by step so a failure can return it.
+  // The SDK's error carries none of it, and a repair turn that continues only the
+  // input never sees the tool results it gathered or the answer it is fixing.
+  let responseMessages: ModelMessage[] = [];
 
   try {
     const result = await generateText({
@@ -200,6 +204,8 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
         usage.cacheWriteTokens += stepUsage.cacheWriteTokens;
         steps += 1;
         lastFinishReason = step.finishReason;
+        // Cumulative: each step's `response.messages` is every message since the call began.
+        responseMessages = step.response.messages;
         const unextracted = step.providerMetadata?.delegate?.unextractedText;
         lastUnextractedText = typeof unextracted === "string" ? unextracted : undefined;
         // **Pair each call with what its tool answered.** `step.toolCalls` carries
@@ -270,7 +276,7 @@ export const runChild = async (spec: ChildSpec, deps: ChildDeps = {}): Promise<C
       ...(steps > 0 ? { usage } : {}),
       steps,
       toolCalls: log,
-      messages,
+      messages: [...messages, ...responseMessages],
     };
     return failure;
   }

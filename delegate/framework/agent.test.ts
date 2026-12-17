@@ -517,6 +517,23 @@ test("a repairable failure does carry it, so the repair turn can run", async () 
   assert.equal(result.messages?.length, 1);
 });
 
+test("a repairable failure carries the answer the model wrote, for the repair prompt", async () => {
+  // The output is the error message; the repair turn has to quote the answer.
+  const result = await runAgent(baseConfig(), "hi", {}, {
+    spawn: async () => ({
+      ok: false,
+      error: "No object generated: could not parse the response.",
+      errorName: "AI_NoObjectGeneratedError",
+      repairable: true,
+      rawText: '{"a": 1} Wait, corrected: {"a": 2}',
+      steps: 2,
+      toolCalls: [],
+      messages: [{ role: "user" as const, content: "hi" }],
+    }),
+  });
+  assert.equal(result.rawText, '{"a": 1} Wait, corrected: {"a": 2}');
+});
+
 // The only link between the child's `refused` flag and the review layer's
 // refusal handling: the tests on either side stub past it.
 const refusedChild = async () => ({

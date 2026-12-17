@@ -379,6 +379,7 @@ export const runAgent = async (
       // meaningful when the failure was the answer's shape; `run.ts` keys on it
       // the way it keyed on `sessionId`.
       ...(child.repairable ? { messages: child.messages } : {}),
+      ...(child.repairable && child.rawText !== undefined ? { rawText: child.rawText } : {}),
       ...(subagentCalls.size > 0 ? { subagentCalls: [...subagentCalls.values()] } : {}),
     };
   }

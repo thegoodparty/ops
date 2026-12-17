@@ -714,7 +714,10 @@ export const reviewPass = async (
   // there is no session to resume — and it is present only when the failure was
   // the answer's shape, so a cap or a network error can never reach here.
   if ("error" in parsed && result.messages !== undefined && deps.repair) {
-    const previous = result.structuredOutput !== undefined ? JSON.stringify(result.structuredOutput) : result.output;
+    // A failed call's `output` is the call layer's error message, not the answer;
+    // the answer it could not parse is `rawText`.
+    const previous =
+      result.rawText ?? (result.structuredOutput !== undefined ? JSON.stringify(result.structuredOutput) : result.output);
     try {
       const repair = await run({ ...reviewer, maxTurns: 3 }, buildRepairPrompt({ validationError: parsed.error, previous }), {
         gitTools: createGitTools({ root: deps.cwd }),

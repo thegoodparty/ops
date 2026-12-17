@@ -388,3 +388,37 @@ test("requestShape names each block's kind and size and none of its text", () =>
   assert.match(shape, /^system:\d+ user\[text:\d+\] assistant\[reasoningContent:\d+,toolUse:\d+\]$/);
   assert.doesNotMatch(shape, /secret/);
 });
+
+test("a failed answer keeps the conversation it ended, tool results and answer included", async () => {
+  // The repair turn continues `messages`. On a failure they used to be the input
+  // only, so the turn never saw the subagents' results or its own bad answer: on
+  // #711 it gave up for want of evidence, and on #701 it wrote a review blind.
+  const root = checkout();
+  const answer = '{"answer": 1}\nWait, corrected:\n{"answer": 2}';
+  const { provider } = scripted([
+    toolStep([{ id: "c1", name: "Read", input: { file_path: "src/a.ts" } }]),
+    textStep(answer),
+  ]);
+
+  const result = await runChild(spec(root, { output: { schema: answerSchema } }), { provider });
+
+  assert.equal(result.ok, false);
+  const roles = result.messages.map((m) => m.role);
+  assert.deepEqual(roles, ["user", "assistant", "tool", "assistant"]);
+  assert.match(JSON.stringify(result.messages[2]), /alpha/, "the tool's result is in the conversation");
+  assert.match(JSON.stringify(result.messages[3]), /corrected/, "the failed answer is the last turn");
+});
+
+test("a failure before any step keeps the input conversation", async () => {
+  const root = checkout();
+  const model = new MockLanguageModelV3({
+    doGenerate: async () => {
+      throw new Error("network down");
+    },
+  });
+
+  const result = await runChild(spec(root), { provider: () => model });
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.messages, [{ role: "user", content: "hi" }]);
+});
