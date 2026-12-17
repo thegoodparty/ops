@@ -71,9 +71,10 @@ jobs:
       # does not need them should run after them.
       - run: npm ci
 
-      # The agent Lambda runs from `agents/Dockerfile`, which bundles the
-      # registry. Both are built here, before the credentials, so nothing in the
-      # image can be produced by a process holding this account's admin role.
+      # The agent Lambda runs from the zip `npm run build:agents` writes: the
+      # shared repo tools are pure JavaScript, so the stock Node runtime needs no
+      # container image. The bundle is built here, before the credentials, so
+      # nothing in it is produced by a process holding this account's admin role.
       # `build:agents` runs codegen first, because `agents/index.ts` is generated
       # and the bundle is a single file that includes it.
       - run: npm run build:agents
@@ -92,75 +93,6 @@ jobs:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-infrastructure-deploy
           aws-region: us-west-2
 
-      # The first pass: hold the agent functions back so the ECR repository this
-      # stack creates exists before any image has to be pushed into it, and the
-      # functions are not created before their image does. Everything else in the
-      # stack applies here, which is safe: no agent function is in this pass.
-      #
-      # `--exclude` rather than `--target`, for the Pulumi engine race
-      # `deploy-workbench/deploy.sh` records at length (pulumi/pulumi#24359):
-      # a constraining `--target` intermittently fails with "Duplicate resource
-      # URN" naming a resource registered once. `--exclude` leaves the target
-      # set unconstrained and does not hit it.
-      - name: Create the image repository if the stack does not have it yet
-        working-directory: deploy-infrastructure
-        env:
-          # The patterns are derived from the discovered agents by
-          # `agents/agent-function-urns.ts`, which `deploy.sh` runs.
-          DEPLOY_EXCLUDE_AGENTS: "true"
-        run: ./deploy.sh
-
-      # Second hop into the account the image lives in, then log in to ECR. The
-      # role configured above is in the management account; the repository is in
-      # the infrastructure account, so this assumes `pulumi-deploy` the way
-      # `deploy.sh` does. `role-chaining` uses the session from the step above
-      # as the source; `role-skip-session-tagging` because the trust grants only
-      # `sts:AssumeRole` and the action tags by default.
-      - name: Configure AWS Credentials (infrastructure account, for the push)
-        uses: aws-actions/configure-aws-credentials@v5
-        with:
-          role-to-assume: arn:aws:iam::394495727159:role/pulumi-deploy
-          role-chaining: true
-          role-skip-session-tagging: true
-          aws-region: us-west-2
-
-      - name: Login to Amazon ECR
-        id: ecr-login
-        uses: aws-actions/amazon-ecr-login@v2
-
-      # Build and push the agent image, tagged with the same content digest the
-      # stack resolves. The digest comes from `agents/image-digest.ts`, which
-      # calls the stack's own `agentImageDigest`, so the two cannot drift.
-      - name: Build and push the agent image
-        env:
-          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-        run: |
-          set -euo pipefail
-          # One line each: the repository name and the content digest, both from
-          # the stack's own code (`agents/image-digest.ts`).
-          mapfile -t tag < <(npx --no-install tsx agents/image-digest.ts)
-          repository="${tag[0]}"
-          digest="${tag[1]}"
-          image_uri="${ECR_REGISTRY}/${repository}:${digest}"
-          # No attestations: a default buildx push wraps the image in an OCI
-          # index with provenance and SBOM manifests, and Lambda rejects that
-          # media type when the function is created. The push would succeed and
-          # the apply fail.
-          docker build --platform linux/amd64 --provenance=false --sbom=false \
-            -t "$image_uri" -f agents/Dockerfile .
-          docker push "$image_uri"
-
-      # The first-hop credentials again, deliberately: the image steps above
-      # replaced the job's AWS session with the infrastructure-account role, and
-      # `deploy.sh` needs the management-account role to read the Pulumi state
-      # passphrase from SSM before the provider makes its own hop.
-      - name: Configure AWS Credentials (first hop, for the apply)
-        uses: aws-actions/configure-aws-credentials@v5
-        with:
-          role-to-assume: arn:aws:iam::333022194791:role/github-actions-infrastructure-deploy
-          aws-region: us-west-2
-
-      # Only now: the image is in ECR, or the run stopped before this.
       - name: Deploy
         working-directory: deploy-infrastructure
         run: ./deploy.sh

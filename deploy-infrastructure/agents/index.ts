@@ -1,7 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
-import * as crypto from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import * as esbuild from "esbuild";
 import { join } from "node:path";
 
 // The internal agents, deployed into the infrastructure account.
@@ -12,66 +12,24 @@ import { join } from "node:path";
 // registry cannot disagree about what an agent is. What still brings a person
 // here is a new *set of permissions*: a source the account cannot already reach.
 //
-// The functions run from a container image rather than a zip archive. The shared
-// repo tools (`agents/tools/repo.ts`) shell out to `git` and `gh`, and the zip
-// Node runtime ships neither: `docker run --rm --entrypoint sh
-// public.ecr.aws/lambda/nodejs:22 -c 'git --version'` is command not found. An
-// image can install them, and `agents/Dockerfile` is what does.
+// The functions run from a zip archive of the bundle `npm run build:agents`
+// writes, built into the Pulumi asset the way `sheriff-lambda.ts` builds its
+// handler. The shared repo tools are pure JavaScript (`isomorphic-git`, `fs`), so
+// the stock Node runtime needs no `git` binary and there is no container image.
 //
 // Every resource takes `provider` explicitly, like the rest of this tree:
 // `deploy.sh` disables the default provider, so a resource that omits it fails
 // the apply rather than landing in the management account.
 
-/** The ECR repository the agent image is pushed into, in this account. */
-export const AGENT_IMAGE_REPOSITORY_NAME = "internal-agents";
+/** The one secret every agent shares: the Fireworks key the framework's model resolver reads. */
+export const AGENT_SHARED_SECRET_NAME = "agent-model-key";
 
-/** The secret the runtime loader reads, filled by hand. */
-export const AGENT_SECRET_NAME = "AGENT_SECRETS";
+/** The per-agent secret holding whatever that agent alone needs, named `agent-<id>`. */
+export const agentSecretName = (agentId: string) => `agent-${agentId}`;
 
 export const AGENT_RUNS_BUCKET = "goodparty-agent-runs";
 
 export const agentFunctionName = (agentId: string) => `agent-${agentId}`;
-
-/**
- * The image's content inputs, in hash order: the Dockerfile and the bundle
- * `npm run build:agents` writes.
- *
- * The image tag is a digest over these, the same scheme the three Bifrost
- * images use (`deploy-workbench/*-image.ts`): a tag names content rather than a
- * commit, so a deploy of an unchanged image is no change and a `pulumi preview`
- * of a PR that does not change the agent code shows no diff on the functions.
- * The workflow gets the same value from `agents/image-digest.ts`, which calls
- * this function, so the tag the push writes and the tag the function resolves
- * have one implementation.
- */
-export const AGENT_IMAGE_CONTENT_INPUTS = [
-  "agents/Dockerfile",
-  "dist/agent-lambda/handler.js",
-] as const;
-
-/**
- * The digest CI tags and pushes, and the tag the functions resolve.
- *
- * Read at deploy time rather than committed, so the build the workflow made
- * before the apply is the content this program hashes. A missing bundle is an
- * error with the command that makes it, not a different tag: an image that was
- * never built must not look like an unchanged deploy.
- */
-export const agentImageDigest = (
-  root: string = join(__dirname, "..", ".."),
-): string => {
-  const hash = crypto.createHash("sha256");
-  for (const relativePath of AGENT_IMAGE_CONTENT_INPUTS) {
-    const full = join(root, relativePath);
-    if (!existsSync(full)) {
-      throw new Error(
-        `${relativePath} is missing; run \`npm run build:agents\` before evaluating this stack`,
-      );
-    }
-    hash.update(readFileSync(full));
-  }
-  return hash.digest("hex").slice(0, 12);
-};
 
 // An agent is a directory holding an `agent.ts`, read from the checkout at deploy
 // time. Sorted so two deploys of the same tree create resources in the same order.
@@ -99,7 +57,11 @@ export const agentIds = (root: string): string[] => {
  * actions a browser tool would need. There is no browser tool, and a grant no
  * caller can exercise is permission for nothing.
  */
-export const agentLambdaPolicy = (bucketArn: string, secretArn: string) => ({
+export const agentLambdaPolicy = (
+  bucketArn: string,
+  sharedSecretArn: string,
+  agentSecretArn: string,
+) => ({
   Version: "2012-10-17",
   Statement: [
     {
@@ -115,52 +77,54 @@ export const agentLambdaPolicy = (bucketArn: string, secretArn: string) => ({
       Resource: [bucketArn],
     },
     {
+      // The shared model key, and this agent's own secret. Not another agent's:
+      // the resource list is two ARNs and nothing else.
       Sid: "ReadAgentSecrets",
       Effect: "Allow",
       Action: ["secretsmanager:GetSecretValue"],
-      Resource: [secretArn],
+      Resource: [sharedSecretArn, agentSecretArn],
     },
   ],
 });
 
 export interface CreateAgentsArgs {
   provider: aws.Provider;
-  // The repo root: the agents tree is `agents/` under it and the image digest
-  // is over files under it. A test passes its own tree.
+  // The bundled handler `npm run build:agents` writes. A zip the Lambda runs from.
+  code?: pulumi.asset.Archive;
+  // The repo root, for the bundle when `code` is not supplied. A test passes its own.
   root?: string;
 }
+
+// The agents' Lambda bundle, built from `dist/agent-lambda/handler.js` the way
+// `sheriff-lambda.ts` builds its handler into a Pulumi asset: no separate upload
+// step, and no container image. The file is what `npm run build:agents` writes.
+export const buildAgentsCode = (
+  root: string = join(__dirname, "..", ".."),
+): pulumi.asset.FileArchive => {
+  const bundle = join(root, "dist", "agent-lambda");
+  if (!existsSync(join(bundle, "handler.js"))) {
+    throw new Error(
+      "dist/agent-lambda/handler.js is missing; run `npm run build:agents` before evaluating this stack",
+    );
+  }
+  return new pulumi.asset.FileArchive(bundle);
+};
 
 export const createAgents = (args: CreateAgentsArgs) => {
   const { provider } = args;
   const root = args.root ?? join(__dirname, "..", "..");
   const ids = agentIds(join(root, "agents"));
-  const imageTag = agentImageDigest(root);
+  const code = args.code ?? buildAgentsCode(root);
 
-  const repository = new aws.ecr.Repository(
-    "agentImages",
+  // The one secret every agent shares: the model key the framework reads in
+  // `agents/providers.ts` before any agent code runs. Filled by hand, the way
+  // the swarm's secret is: Pulumi creates the name, a person sets the value.
+  const modelKey = new aws.secretsmanager.Secret(
+    "agentModelKey",
     {
-      name: AGENT_IMAGE_REPOSITORY_NAME,
-      // Mutable because CI pushes the image unconditionally: the tag is a
-      // content digest, so the same content pushed twice is the same image, and
-      // a skip path that read "already there" would be a push that did not
-      // happen on a run that still went on to apply.
-      imageTagMutability: "MUTABLE",
-      forceDelete: false,
-    },
-    { provider },
-  );
-
-  // The third-party credentials an agent needs, created here and filled by hand
-  // the way the swarm's secret is: Pulumi creates the name, a person sets the
-  // value. A require() on a stack config would make every preview of this stack
-  // fail until someone set it, which is not a state a shared stack should be in.
-  // Protected because the value is set out of band and a replace would lose it.
-  const secret = new aws.secretsmanager.Secret(
-    "agentSecrets",
-    {
-      name: AGENT_SECRET_NAME,
+      name: AGENT_SHARED_SECRET_NAME,
       description:
-        "Internal agent credentials: Grafana, Databricks, GitHub and ClickUp. Filled by hand as a JSON object of env var name to value.",
+        "The model key every agent shares: FIREWORKS_API_KEY. Filled by hand.",
     },
     { provider, protect: true },
   );
@@ -239,15 +203,24 @@ export const createAgents = (args: CreateAgentsArgs) => {
       { provider },
     );
 
+    const agentSecret = new aws.secretsmanager.Secret(
+      `agent-${agentId}-secret`,
+      {
+        name: agentSecretName(agentId),
+        description: `Secret only the ${agentId} agent reads. Filled by hand.`,
+      },
+      { provider, protect: true },
+    );
+
     const rolePolicy = new aws.iam.RolePolicy(
       `agent-${agentId}-policy`,
       {
         name: agentFunctionName(agentId),
         role: role.name,
         policy: pulumi
-          .all([runs.arn, secret.arn])
-          .apply(([bucketArn, secretArn]) =>
-            JSON.stringify(agentLambdaPolicy(bucketArn, secretArn)),
+          .all([runs.arn, modelKey.arn, agentSecret.arn])
+          .apply(([bucketArn, sharedSecretArn, agentSecretArn]) =>
+            JSON.stringify(agentLambdaPolicy(bucketArn, sharedSecretArn, agentSecretArn)),
           ),
       },
       { provider },
@@ -258,11 +231,9 @@ export const createAgents = (args: CreateAgentsArgs) => {
       {
         name: agentFunctionName(agentId),
         role: role.arn,
-        // The image is `agents/Dockerfile`, built and pushed by
-        // `deploy-infrastructure.yml` before the apply that names it here. The
-        // command comes from the image's CMD.
-        packageType: "Image",
-        imageUri: pulumi.interpolate`${repository.repositoryUrl}:${imageTag}`,
+        runtime: aws.lambda.Runtime.NodeJS22dX,
+        handler: "handler.handler",
+        code,
         // Lambda's maximum, fifteen minutes, and not a target: a run approaching
         // it is a run whose tools are looping.
         timeout: 900,
@@ -272,15 +243,14 @@ export const createAgents = (args: CreateAgentsArgs) => {
         ephemeralStorage: { size: 2048 },
         environment: {
           variables: {
-            // The container filesystem is read-only except /tmp, and git and gh
-            // both look at $HOME. Without this a tool that writes a dotfile
-            // fails under the runtime user rather than reporting its own error.
+            // The container filesystem is read-only except /tmp.
             HOME: "/tmp",
             AGENT_RUN_RECORD_DIR: "/tmp/agent-runs",
             AGENT_RUN_RECORD_BUCKET: runs.bucket,
-            // The runtime loader's `agents/secrets.ts` reads this secret and
-            // nothing else; unset is a no-op, so the name is the whole contract.
-            AGENT_SECRETS_ARN: secret.arn,
+            // The runtime loader reads the shared model key (FIREWORKS_API_KEY),
+            // and an agent's own secret if it fetches one in its tools factory.
+            AGENT_MODEL_KEY_SECRET_ARN: modelKey.arn,
+            AGENT_SECRET_ARN: agentSecret.arn,
           },
         },
       },
@@ -293,26 +263,22 @@ export const createAgents = (args: CreateAgentsArgs) => {
     new aws.lambda.FunctionEventInvokeConfig(
       `agent-${agentId}-async`,
       {
-        // The literal name, not `fn.name`: `deploy.sh` holds this and the
-        // function out of the first pass while the image repository is created,
-        // and an input read from an excluded resource is an unknown the apply
-        // cannot resolve.
+        // The literal name, not `fn.name`: a name read from the resource is an
+        // unknown to anything that excludes the function.
         functionName: agentFunctionName(agentId),
         // A retry would re-run a verdict that already spent money and may already
         // have reported. A failed invocation is a failed invocation.
         maximumRetryAttempts: 0,
         maximumEventAgeInSeconds: 3600,
       },
-      // The literal name gives Pulumi no dependency on the function, so on a
-      // first apply it could call PutFunctionEventInvokeConfig before
-      // CreateFunction finished and fail with ResourceNotFound. `fn` orders it,
-      // and is only read for the dependency (the name above is still the
-      // literal, so an excluded function is not an unknown here).
+      // The literal name gives Pulumi no dependency on the function, so
+      // `dependsOn` orders it. The name is still the literal so anything that
+      // excludes the function can resolve it.
       { provider, dependsOn: [fn] },
     );
 
     return { agentId, fn, role, logGroup };
   });
 
-  return { repository, runs, secret, lambdas };
+  return { modelKey, runs, lambdas };
 };

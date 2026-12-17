@@ -1,9 +1,6 @@
 #!/bin/sh
 set -e
 
-# Resolve the script's own directory so the agent exclude script can be found
-# whichever directory the workflow invokes this from.
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # See deploy/deploy.sh for why preview mode is an explicit variable and never
 # writes. This project has no image to resolve. The one preview-specific
@@ -14,33 +11,6 @@ PREVIEW=false
 if [ "$PULUMI_MODE" = "preview" ]; then
   PREVIEW=true
 fi
-
-# Restrict the apply to a subset of the stack, for `deploy-infrastructure.yml`.
-#
-# The agent Lambdas run from a container image in an ECR repository this stack
-# creates, so the image cannot be pushed until the repository exists and the
-# function cannot be created until the image is pushed. The workflow therefore
-# runs this script twice: once with the agent functions excluded, which creates
-# the repository and leaves everything else to update, then pushes the image,
-# then runs the full apply now that ECR has it.
-#
-# Two exclusions, both or neither: the functions, and the per-function async
-# invoke config. The invoke config names its function by a literal name rather
-# than taking the resource's output, so excluding only the function would leave
-# the config to be created against a function that does not exist yet. Excluding
-# the function alone is the silent failure mode this pair exists to prevent, so a
-# half-set pair is an error rather than a pass.
-#
-# The patterns come from `agents/agent-function-urns.ts`, which derives them from
-# the same discovery and the same names `agents/index.ts` declares, so the exclude
-# list cannot drift from the resources. Each names a resource *type and logical
-# name* with a glob over the stack and project, so renaming the stack does not
-# silently stop matching. None names a repository: an excluded repository would
-# leave the push with nowhere to go.
-#
-# Ignored in preview mode: a preview is not a write, and a constrained preview
-# would be a plan for something this script does not do.
-DEPLOY_EXCLUDE_AGENTS=${DEPLOY_EXCLUDE_AGENTS:-}
 
 # Mirrors deploy-workbench/deploy.sh, plus the role names below.
 #
@@ -131,27 +101,7 @@ if [ "$PREVIEW" = "true" ]; then
 fi
 
 if [ "$CI" = "true" ]; then
-  if [ "$DEPLOY_EXCLUDE_AGENTS" = "true" ]; then
-    # The patterns come out of a script, and a script that fails must stop the
-    # run rather than yield an empty list: an empty list is a full apply, which
-    # would create the functions before their image is pushed. So read the
-    # output into a variable under `set -e`, and treat only an empty *successful*
-    # output as "no agents in this tree yet".
-    patterns=$(npx --no-install tsx "$SCRIPT_DIR/../agents/agent-function-urns.ts")
-    excludes=""
-    for pattern in $patterns; do
-      excludes="$excludes --exclude $pattern"
-    done
-    if [ -z "$excludes" ]; then
-      echo "No agent functions discovered; running the full apply." >&2
-      pulumi up --diff --yes
-    else
-      # shellcheck disable=SC2086
-      pulumi up --diff --yes $excludes
-    fi
-  else
-    pulumi up --diff --yes
-  fi
+  pulumi up --diff --yes
 else
   pulumi preview --diff
 fi

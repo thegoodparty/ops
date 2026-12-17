@@ -4,7 +4,6 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { agentIds } from "./index";
-import { excludePatterns } from "../../agents/agent-function-urns";
 
 // Discovery is the whole contract: a directory under `agents/` holding an
 // `agent.ts` is an agent, and it gets a Lambda. A deploy that silently skips one
@@ -69,69 +68,41 @@ describe("agent deployment", () => {
     assert.match(source(), /timeout: 900/);
   });
 
-  it("runs from a container image, because the Node runtime ships no git or gh", () => {
-    // The shared repo tools shell out to `git` and `gh`; the zip Node runtime
-    // has neither. A function that went back to a zip would deploy green and
-    // fail at the first tool call.
-    assert.match(source(), /packageType: "Image"/);
-    assert.match(source(), /imageUri:/);
-    const dockerfile = readFileSync(join(repoRoot, "agents", "Dockerfile"), "utf8");
-    assert.match(dockerfile, /\bgit\b/);
-    assert.match(dockerfile, /\bgh_\b|cli\/cli/);
+  it("runs as a zip Lambda from the built bundle, with no container image", () => {
+    // The shared repo tools are pure JavaScript now, so the stock Node runtime
+    // runs the agent: no container image, no ECR repository, no Dockerfile.
+    assert.match(source(), /runtime: aws\.lambda\.Runtime\.NodeJS22dX/);
+    assert.match(source(), /handler: "handler\.handler"/);
+    assert.match(source(), /code,/);
+    assert.doesNotMatch(source(), /packageType: "Image"/);
+    assert.doesNotMatch(source(), /imageUri:/);
+    assert.doesNotMatch(source(), /ecr\.Repository/);
   });
 
-  it("tags the image with a digest over its content inputs", () => {
-    // A commit hash would redeploy an unchanged image; a fixed tag would make a
-    // second edit unpushable. The digest covers the Dockerfile and the bundle,
-    // and the workflow computes it in the same order.
-    assert.match(source(), /createHash\("sha256"\)/);
-    assert.match(source(), /"agents\/Dockerfile"/);
-    assert.match(source(), /"dist\/agent-lambda\/handler\.js"/);
+  it("builds the function code from the bundle, and fails when it is missing", () => {
+    // A missing bundle is an error with the command that makes it, not an empty
+    // zip that deploys an agent that cannot start.
+    assert.match(source(), /buildAgentsCode/);
+    assert.match(source(), /dist", "agent-lambda"/);
+    assert.match(source(), /npm run build:agents/);
   });
 
-  it("passes the secret to the runtime loader by its ARN", () => {
-    // `agents/secrets.ts` reads `AGENT_SECRETS_ARN`; without it the loader is a
-    // no-op and every tool that needs a credential fails with "not set".
-    assert.match(source(), /AGENT_SECRETS_ARN: secret\.arn/);
+  it("gives each agent its own secret, and shares only the model key", () => {
+    // One agent's credentials must not be readable by another: the role's read
+    // grant names the shared model key and that agent's own secret, nothing
+    // more. The shared one is the model key the framework reads before any
+    // agent code runs.
+    assert.match(source(), /AGENT_SHARED_SECRET_NAME/);
+    assert.match(source(), /agentSecretName = \(agentId: string\) => `agent-\$\{agentId\}`/);
+    assert.match(source(), /AGENT_MODEL_KEY_SECRET_ARN: modelKey\.arn/);
+    assert.match(source(), /AGENT_SECRET_ARN: agentSecret\.arn/);
+    assert.match(source(), /Resource: \[sharedSecretArn, agentSecretArn\]/);
   });
 
-  it("does not grant the browser permissions", () => {
-    // There is no browser tool, and a grant no caller can exercise is permission
-    // for nothing.
+  it("does not grant the browser permissions or Bedrock", () => {
+    // There is no browser tool and no Bedrock model, and a grant no caller can
+    // exercise is permission for nothing.
     assert.doesNotMatch(source(), /bedrock-agentcore|BrowserSession/);
-  });
-  it('derives one exclude pattern per function and per async config, and none for the repository', async () => {
-    // The first pass holds the agent functions back so the push has a
-    // repository. A pattern that missed a function leaves an apply naming an
-    // image that does not exist; one that caught the repository leaves the push
-    // with nowhere to go.
-    const patterns = excludePatterns(["example", "other"]);
-    assert.deepEqual(patterns, [
-      "urn:pulumi:*::*::aws:lambda/function:Function::agent-example",
-      "urn:pulumi:*::*::aws:lambda/function:Function::agent-other",
-      "urn:pulumi:*::*::aws:lambda/functionEventInvokeConfig:FunctionEventInvokeConfig::agent-example-async",
-      "urn:pulumi:*::*::aws:lambda/functionEventInvokeConfig:FunctionEventInvokeConfig::agent-other-async",
-    ]);
-    assert.equal(
-      patterns.some((pattern) => /Repository|ecr/i.test(pattern)),
-      false,
-      "no exclude may name the ECR repository",
-    );
-    assert.deepEqual(excludePatterns([]), []);
-  });
-
-  it('tags the image with a digest and repository the workflow reads from the stack', () => {
-    // One implementation each: the workflow runs `agents/image-digest.ts`, which
-    // prints the stack's own `AGENT_IMAGE_REPOSITORY_NAME` and `agentImageDigest`.
-    // A second copy of either in the workflow (a literal `internal-agents` or a
-    // `cat | sha256sum`) would be the thing that drifts.
-    const digestScript = readFileSync(
-      join(repoRoot, "agents", "image-digest.ts"),
-      "utf8",
-    );
-    assert.match(digestScript, /AGENT_IMAGE_REPOSITORY_NAME/);
-    assert.match(digestScript, /agentImageDigest/);
-    assert.match(source(), /export const agentImageDigest/);
-    assert.match(source(), /export const AGENT_IMAGE_REPOSITORY_NAME/);
+    assert.doesNotMatch(source(), /bedrock:InvokeModel/);
   });
 });

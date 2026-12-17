@@ -215,15 +215,13 @@ export const sheriffTableName = sheriff.table.name;
 const groupSync = createGroupSync({ provider });
 
 // The internal agents: one Lambda per directory under `agents/`, discovered at
-// deploy time, so an agent is added by adding its directory. They run from an
-// ECR image this stack creates the repository for, which `deploy-infrastructure.yml`
-// builds and pushes between the two passes `deploy.sh` makes on a CI apply. The
-// tags, numbers and grants are in `agents/index.ts`.
+// deploy time, so an agent is added by adding its directory. They run from a zip
+// of the bundle `npm run build:agents` writes, which CI builds before the apply.
+// The names, grants and per-agent secrets are in `agents/index.ts`.
 const agents = createAgents({ provider });
 
 export const agentRunsBucket = agents.runs.bucket;
-export const agentSecretsArn = agents.secret.arn;
-export const agentImageRepositoryUrl = agents.repository.repositoryUrl;
+export const agentModelKeySecretArn = agents.modelKey.arn;
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 
 export const groupSyncFunctionName = groupSync.fn.name;
