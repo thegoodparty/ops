@@ -182,6 +182,26 @@
       "chars": 33731,
       "selector": "5a8ca09c442c2e22"
     },
+    "omni-4463-machine-only-admin": {
+      "review": "ca46e80cad6bc965",
+      "chars": 30971,
+      "selector": "8f36407e93e71c92"
+    },
+    "omni-4464-resident-role": {
+      "review": "20c617158eeee89e",
+      "chars": 15814,
+      "selector": "a57228cf802327c4"
+    },
+    "omni-4546-shorter-impersonation": {
+      "review": "6d86f7207fb37681",
+      "chars": 2461,
+      "selector": "e19041c49aa81be5"
+    },
+    "omni-4611-table-level-grant": {
+      "review": "08996979bd1297ed",
+      "chars": 22381,
+      "selector": "3ea043e49a5f3567"
+    },
     "omni-inc101-sync-audience-paging": {
       "review": "a451a443d8e80049",
       "chars": 18675,

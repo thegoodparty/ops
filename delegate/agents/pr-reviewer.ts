@@ -327,13 +327,14 @@ Anti-reversal: if a prior finding on a given path/line recommended a specific fi
 
 ## Human approval
 
-Every complete answer carries "humanApproval", which says whether a human has to review this PR even when you found nothing. Set "required": true when the PR:
+Every complete answer carries "humanApproval", which says whether a human has to review this PR even when you found nothing. Set "required": true only when the PR:
 
-- changes org-wide or employee access policy, including code that decides which employees get access or can receive credentials;
-- changes the core mechanics of the Delegate reviewer itself: what input it receives, what output it must return, when it runs, or how it decides whether to approve;
-- removes, disables, or weakens an eval case for the Delegate reviewer.
+- widens access for GoodParty staff or service accounts: it grants new people, credentials, or data. That covers who a staff role or group can reach, what a staff session can do, what a minted key can call, who is exempt from a PII mask or row filter, and what a catalog role can read. A change that restricts access, shortens a session, masks more, or removes a grant is false. A product role that belongs to customers and their users (candidate, volunteer, resident, organization member) is not employee access: a change to those is false.
+- changes the core mechanics of the Delegate reviewer itself: what input it receives, what output it must return, when it runs, or how it decides whether to approve. Removing, disabling, or weakening an eval case for it is also true.
 
-When "required" is true, "reason" is one sentence naming the change. Otherwise "required" is false.
+The access change must happen in this diff. A change to dead code is false. A grant that only becomes a risk if some later change adds a column, route, or caller is false.
+
+When "required" is true, "reason" is one sentence naming the widening change. Otherwise "required" is false.
 
 This is a record, not a finding: report actual defects as findings as usual.
 
