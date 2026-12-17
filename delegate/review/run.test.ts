@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCallDecision, ToolCallHandler } from "../framework/types";
-import { acquireRunLock, agentEnv, alreadyReviewedReply, failureReport, gatingFor, isRefusalRecord, isRetryableFailure, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
+import { acquireRunLock, agentEnv, alreadyReviewedReply, failureReport, gatingFor, isRefusalRecord, isRetryableFailure, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord, statusOnSkip } from "./run";
 import { pathGuardHook } from "./guards";
 import { normalizeGuardPath } from "../framework/tool-paths";
 import { decide } from "./gates";
@@ -1463,4 +1463,24 @@ test("a stale retry lock for a failed run is reclaimed", async () => {
   assert.equal(claim.locked, true);
   assert.equal(claim.lockName, "lock-after-failed-failed-run-1");
   assert.ok(store.locks.has("lock-after-failed-failed-run-1"));
+});
+
+test("a skipped re-review does not restore a failure status while its retry may be in flight", () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  // The snapshot and the fresh read both show the failed record: the retry is
+  // still running, so leave the pending status alone rather than restoring an
+  // error over it.
+  assert.equal(statusOnSkip(failed, failed), undefined);
+  // The retry finished and wrote a result between the read and the restore:
+  // restore the new result, not the stale failure.
+  const done = completedRecord("approved", "retry-1", "2026-12-17T00:05:00Z");
+  assert.equal(statusOnSkip(failed, done)?.description, "Approved");
+  // A refusal is not retryable, so its error status is restored as before.
+  const refused = failedRecord("refused-run", "2026-12-17T00:00:00Z", { refused: true });
+  assert.equal(statusOnSkip(refused, refused)?.description, "Reviewer declined: a human must review");
+  // A completed run restores its outcome as before.
+  const approved = completedRecord("approved", "run-1", "2026-12-17T00:00:00Z");
+  assert.equal(statusOnSkip(approved, approved)?.description, "Approved");
+  // No record at all: nothing to restore.
+  assert.equal(statusOnSkip(undefined, undefined), undefined);
 });

@@ -199,6 +199,22 @@ export const statusForRecord = (
 export const latestCompletedRecord = (records: ReviewRecord[]): ReviewRecord | undefined =>
   [...records].reverse().find((r) => r.action === "approved" || r.action === "commented");
 
+// What status a skipped re-review comment restores. The lambda already set the
+// check to pending for this comment, so the restore has to use the newest record
+// (a retry may have finished between the lock read and now) and must not put a
+// failed status back while a same-sha retry of that very record is in flight.
+export const statusOnSkip = (
+  latestForSha: ReviewRecord | undefined,
+  newest: ReviewRecord | undefined,
+  targetUrl?: string,
+): ReturnType<typeof statusForRecord> | undefined => {
+  if (!newest) return undefined;
+  if (latestForSha && newest.runId === latestForSha.runId && isRetryableFailure(newest)) {
+    return undefined;
+  }
+  return statusForRecord(newest, targetUrl);
+};
+
 // The reply a re-review comment gets when no run can start. It has to say why,
 // because "push a new commit" is wrong for a refusal (a human must review) and
 // for a concurrent retry of an internal failure (one is already in flight).
@@ -856,15 +872,21 @@ export const runReview = async (args: {
     const latestForSha = claim.latestForSha;
     emit("review_skipped", { repo, pr_number: prNumber, head_sha: headSha, run_id: runId, reason: "locked" });
     if (trigger === "re-review") {
+      // Re-read before restoring: a same-sha retry may have finished since the
+      // lock read, and restoring the snapshot would overwrite its result.
+      const fresh = await store.listRecords(repo, prNumber).catch(() => undefined);
+      const newest = fresh?.filter((r) => r.headSha === headSha).at(-1) ?? latestForSha;
       // The lambda already flipped the check to pending for this comment;
-      // put back whatever the real run concluded so it does not sit there.
-      if (latestForSha) {
+      // put back whatever the real run concluded so it does not sit there,
+      // unless a same-sha retry of that record is still in flight.
+      const restore = statusOnSkip(latestForSha, newest, args.logsUrl);
+      if (restore) {
         await github
-          .postStatus(repo, headSha, statusForRecord(latestForSha, args.logsUrl))
+          .postStatus(repo, headSha, restore)
           .catch((err: unknown) => console.error("status restore failed:", err));
       }
       await github
-        .postIssueComment(repo, prNumber, alreadyReviewedReply(headSha, latestForSha))
+        .postIssueComment(repo, prNumber, alreadyReviewedReply(headSha, newest))
         .catch((err: unknown) => console.error("already-reviewed comment failed:", err));
     }
     return undefined;
