@@ -291,6 +291,16 @@ export const ReviewRecordSchema = z.object({
   reviewId: z.number().int().optional(),
   tipMovedTo: z.string().optional(),
   error: z.string().optional(),
+  // A failed run where the model deliberately declined to review
+  // (`error_refused`). Unlike an internal failure, a refusal is not retried on
+  // the same sha. Optional so records written before this field still parse.
+  refused: z.boolean().optional(),
+  // Whether a failed run may be retried on the same sha. False when the
+  // failure happened after GitHub may already hold a review from this run (a
+  // `postReview` failure), so a retry cannot land a second, contradictory
+  // verdict. Optional: absent on older records, which fall back to the error
+  // text check in `isRetryableFailure`.
+  retryable: z.boolean().optional(),
 });
 export type ReviewRecord = z.infer<typeof ReviewRecordSchema>;
 
@@ -300,4 +310,4 @@ export const recordKey = (repo: string, prNumber: number, headSha: string, runId
 export const lockKey = (repo: string, prNumber: number, headSha: string, name = "lock") =>
   `reviews/${repo}/${prNumber}/${headSha}/${name}`;
 
-export const isLockKey = (key: string) => /\/lock(-after-\d+)?$/.test(key);
+export const isLockKey = (key: string) => /\/lock(-after-\d+|-after-failed-[0-9a-f-]+)?$/.test(key);

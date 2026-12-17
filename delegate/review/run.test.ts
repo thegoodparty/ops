@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync, readF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCallDecision, ToolCallHandler } from "../framework/types";
-import { agentEnv, failureReport, gatingFor, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord } from "./run";
+import { acquireRunLock, agentEnv, alreadyReviewedReply, failureReport, gatingFor, isRefusalRecord, isRetryableFailure, latestCompletedRecord, parseReviewOutput, reviewPass, statusForRecord, statusOnSkip } from "./run";
 import { pathGuardHook } from "./guards";
 import { normalizeGuardPath } from "../framework/tool-paths";
 import { decide } from "./gates";
@@ -1249,4 +1249,238 @@ test("any other failure keeps its text as the event reason and the generic body"
   assert.match(report.body, /Review failed/);
   assert.equal(report.statusDescription, "Reviewer failed: no verdict");
   assert.equal(report.eventReason, "agent error (error_agent): boom");
+});
+
+// --- failed reviews can be retried on the same sha ---
+
+const failedRecord = (runId: string, finishedAt: string, extra: Partial<ReviewRecord> = {}): ReviewRecord =>
+  ({
+    runId,
+    repo: "thegoodparty/ops",
+    prNumber: 42,
+    headSha: "bbbbbb",
+    finishedAt,
+    action: "failed",
+    verdict: "failed",
+    gates: [],
+    findings: [],
+    error: "agent error (error_agent): boom",
+    ...extra,
+  }) as unknown as ReviewRecord;
+
+const completedRecord = (
+  action: "approved" | "commented",
+  runId: string,
+  finishedAt: string,
+): ReviewRecord =>
+  ({
+    runId,
+    repo: "thegoodparty/ops",
+    prNumber: 42,
+    headSha: "bbbbbb",
+    finishedAt,
+    action,
+    verdict: action === "approved" ? "approve" : "comment",
+    reviewId: 77,
+    gates: [],
+    findings: [],
+  }) as unknown as ReviewRecord;
+
+// An in-memory S3 lock/record store with conditional-put semantics, so the
+// concurrency property (two comments racing for the same retry) is exercised
+// against the same acquire-if-absent operation the real store sends.
+const fakeStore = (records: ReviewRecord[], initialLocks: string[] = []) => {
+  const locks = new Map<string, Date>(initialLocks.map((name) => [name, new Date()]));
+  return {
+    locks,
+    acquireLock: async (_repo: string, _pr: number, _sha: string, name = "lock") => {
+      if (locks.has(name)) return false;
+      locks.set(name, new Date());
+      return true;
+    },
+    releaseLock: async (_repo: string, _pr: number, _sha: string, name = "lock") => {
+      locks.delete(name);
+    },
+    lockAcquiredAt: async (_repo: string, _pr: number, _sha: string, name = "lock") => locks.get(name),
+    listRecords: async () => [...records].sort((a, b) => a.finishedAt.localeCompare(b.finishedAt)),
+  };
+};
+
+const fakeGitHub = (state: string = "COMMENTED") => ({
+  getReviewState: async () => state,
+});
+
+const lockArgs = (store: ReturnType<typeof fakeStore>, trigger: "re-review" | "webhook" = "re-review") => ({
+  store,
+  github: fakeGitHub(),
+  repo: "thegoodparty/ops",
+  prNumber: 42,
+  headSha: "bbbbbb",
+  trigger,
+  runId: "run-retry",
+});
+
+test("an internal failed run can be retried on the same sha via a named lock", async () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const store = fakeStore([failed], ["lock"]);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, true);
+  assert.equal(claim.lockName, "lock-after-failed-failed-run-1");
+  assert.equal(claim.latestForSha?.runId, "failed-run-1");
+  // The main lock is still held: only the named retry lock was taken, so a
+  // third comment cannot bypass the one-retry-per-failure rule.
+  assert.equal(store.locks.has("lock"), true);
+});
+
+test("a deliberate refusal is not retried on the same sha", async () => {
+  const refused = failedRecord("refused-run", "2026-12-17T00:00:00Z", {
+    refused: true,
+    error: "agent error (error_refused): declined",
+  });
+  const store = fakeStore([refused], ["lock"]);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, false);
+  assert.equal(claim.lockName, undefined);
+  assert.equal(claim.latestForSha?.runId, "refused-run");
+});
+
+test("a refusal record written before the refused field is still not retryable", async () => {
+  // Records written before `refused` landed carry the reason only.
+  const oldRefusal = failedRecord("old-refusal", "2026-12-17T00:00:00Z", {
+    error: "agent error (error_refused): Agent error: No output generated.",
+  });
+  const store = fakeStore([oldRefusal], ["lock"]);
+  assert.equal((await acquireRunLock(lockArgs(store))).locked, false);
+  assert.equal(isRefusalRecord(oldRefusal), true);
+});
+
+test("a retry that fails again can itself be retried again", async () => {
+  const first = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const retry = failedRecord("failed-run-2", "2026-12-17T00:05:00Z");
+  const store = fakeStore([first, retry], ["lock", "lock-after-failed-failed-run-1"]);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, true);
+  assert.equal(claim.lockName, "lock-after-failed-failed-run-2");
+  assert.equal(claim.latestForSha?.runId, "failed-run-2");
+});
+
+test("concurrent retry comments on the same failed sha result in at most one retry", async () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const store = fakeStore([failed], ["lock"]);
+  const [a, b] = await Promise.all([
+    acquireRunLock({ ...lockArgs(store), runId: "retry-a" }),
+    acquireRunLock({ ...lockArgs(store), runId: "retry-b" }),
+  ]);
+  assert.equal([a, b].filter((c) => c.locked).length, 1);
+  assert.equal(store.locks.has("lock-after-failed-failed-run-1"), true);
+});
+
+test("existing approved and commented runs are still not rerun", async () => {
+  for (const action of ["approved", "commented"] as const) {
+    const record = completedRecord(action, "run-1", "2026-12-17T00:00:00Z");
+    const store = fakeStore([record], ["lock"]);
+    const claim = await acquireRunLock(lockArgs(store));
+    assert.equal(claim.locked, false, `${action} should not rerun`);
+    assert.equal(claim.lockName, undefined);
+  }
+});
+
+test("a failed run only earns a retry on re-review, not on a webhook trigger", async () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const store = fakeStore([failed], ["lock"]);
+  const claim = await acquireRunLock(lockArgs(store, "webhook"));
+  assert.equal(claim.locked, false);
+});
+
+test("the skip reply is accurate for a retry in progress, a refusal, and a completed run", () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const retryReply = alreadyReviewedReply("bbbbbb1234", failed);
+  assert.match(retryReply, /retry in progress/);
+  assert.ok(!retryReply.includes("Each commit is reviewed once"));
+
+  const refused = failedRecord("refused-run", "2026-12-17T00:00:00Z", { refused: true });
+  const refusalReply = alreadyReviewedReply("bbbbbb1234", refused);
+  assert.match(refusalReply, /declined/);
+  assert.match(refusalReply, /human needs to review/);
+  assert.ok(!refusalReply.includes("Each commit is reviewed once"));
+
+  const approved = completedRecord("approved", "run-1", "2026-12-17T00:00:00Z");
+  assert.match(alreadyReviewedReply("bbbbbb1234", approved), /Each commit is reviewed once/);
+  assert.equal(alreadyReviewedReply("bbbbbb1234", undefined), "`bbbbbb1` has a review run in progress.");
+});
+
+test("a failed record's status distinguishes a refusal from an internal failure", () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  assert.equal(statusForRecord(failed).description, "Reviewer failed: no verdict");
+  const refused = failedRecord("refused-run", "2026-12-17T00:00:00Z", { refused: true });
+  assert.equal(statusForRecord(refused).description, "Reviewer declined: a human must review");
+});
+
+test("the failure body says to retry on the same commit, not to push", () => {
+  const report = failureReport({
+    reason: "agent error (error_agent): boom",
+    refused: false,
+    runId: "r1",
+    headSha: "abc1234567",
+  });
+  assert.match(report.body, /comment `delegate review` to retry on the same commit/);
+  assert.ok(!report.body.includes("Push a new commit"));
+});
+
+test("a failure while posting the review is not retryable on the same sha", async () => {
+  // `postReview` creates the review before reading comments back, so a failure
+  // there may leave an APPROVE on GitHub. A retry could post a second verdict.
+  const postFailure = failedRecord("post-failed", "2026-12-17T00:00:00Z", {
+    error: "posting the review failed: GET /comments → 500",
+    retryable: false,
+  });
+  assert.equal(isRetryableFailure(postFailure), false);
+  assert.equal(isRetryableFailure({ ...postFailure, retryable: undefined }), false);
+  assert.equal(isRetryableFailure(failedRecord("internal", "2026-12-17T00:00:00Z", { retryable: true })), true);
+  const store = fakeStore([postFailure], ["lock"]);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, false);
+  assert.match(alreadyReviewedReply("bbbbbb1234", postFailure), /Push a new commit/);
+});
+
+test("a failure body for a non-retryable failure still asks for a new commit", () => {
+  const report = failureReport({
+    reason: "posting the review failed: boom",
+    refused: false,
+    retryable: false,
+    runId: "r1",
+    headSha: "abc1234567",
+  });
+  assert.match(report.body, /Push a new commit, then comment `delegate review`/);
+});
+
+test("a stale retry lock for a failed run is reclaimed", async () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  const stale = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const store = fakeStore([failed], ["lock"]);
+  store.locks.set("lock-after-failed-failed-run-1", stale);
+  const claim = await acquireRunLock(lockArgs(store));
+  assert.equal(claim.locked, true);
+  assert.equal(claim.lockName, "lock-after-failed-failed-run-1");
+  assert.ok(store.locks.has("lock-after-failed-failed-run-1"));
+});
+
+test("a skipped re-review does not restore a failure status while its retry may be in flight", () => {
+  const failed = failedRecord("failed-run-1", "2026-12-17T00:00:00Z");
+  // The snapshot and the fresh read both show the failed record: the retry is
+  // still running, so leave the pending status alone rather than restoring an
+  // error over it.
+  assert.equal(statusOnSkip(failed, failed), undefined);
+  // The retry finished and wrote a result between the read and the restore:
+  // restore the new result, not the stale failure.
+  const done = completedRecord("approved", "retry-1", "2026-12-17T00:05:00Z");
+  assert.equal(statusOnSkip(failed, done)?.description, "Approved");
+  // A refusal is not retryable, so its error status is restored as before.
+  const refused = failedRecord("refused-run", "2026-12-17T00:00:00Z", { refused: true });
+  assert.equal(statusOnSkip(refused, refused)?.description, "Reviewer declined: a human must review");
+  // A completed run restores its outcome as before.
+  const approved = completedRecord("approved", "run-1", "2026-12-17T00:00:00Z");
+  assert.equal(statusOnSkip(approved, approved)?.description, "Approved");
+  // No record at all: nothing to restore.
+  assert.equal(statusOnSkip(undefined, undefined), undefined);
 });

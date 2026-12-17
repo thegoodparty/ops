@@ -418,7 +418,8 @@ describe("renderFailureBody", () => {
     assert.ok(body.startsWith("**Review failed.**"));
     assert.ok(body.includes("reviewer failure"));
     assert.ok(body.includes("not an approval"));
-    assert.ok(body.includes("Push a new commit, then comment `delegate review`"));
+    assert.ok(body.includes("comment `delegate review` to retry on the same commit"));
+    assert.ok(!body.includes("Push a new commit"));
     assert.ok(body.endsWith("_run r1 · abc1234_"));
   });
 

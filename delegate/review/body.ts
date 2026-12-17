@@ -213,15 +213,21 @@ export const renderFailureBody = (args: {
   runId: string;
   headSha: string;
   logsUrl?: string;
+  /** False when a same-sha retry is unsafe (the failure happened while posting). */
+  retryable?: boolean;
 }): string => {
   const sha7 = args.headSha.slice(0, 7);
   const footer = `_run ${args.runId} · ${sha7}_`;
   const logs = args.logsUrl
     ? ` The full validation error is in the [run logs](${args.logsUrl}).`
     : " The full validation error is in the run logs.";
+  const retry =
+    args.retryable === false
+      ? `Push a new commit, then comment \`delegate review\` to retry.${logs}`
+      : `You can comment \`delegate review\` to retry on the same commit; no new commit is needed.${logs}`;
   return [
     `**Review failed.** The reviewer hit an internal error on \`${sha7}\` and did not produce a verdict. This is a reviewer failure, not an approval or a clean result; the \`pr-reviewer\` check is marked as an error.`,
-    `Push a new commit, then comment \`delegate review\` to retry.${logs}`,
+    retry,
     footer,
   ].join("\n\n");
 };
