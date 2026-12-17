@@ -2,11 +2,10 @@ import * as pulumi from "@pulumi/pulumi";
 import * as gcp from "@pulumi/gcp";
 
 /**
- * Service account Databricks uses to read TechSpeed's candidate Google Sheets
- * from Drive (DATA-2855). It holds no project role and no Pulumi-managed key:
- * its reach is what is shared with it in Drive, and a human mints the key for
- * the Databricks Google Drive connection. The Drive API is already declared by
- * `databricks-ddhq.ts`.
+ * Drive-shared identity for TechSpeed candidate Sheets (DATA-2855). No project
+ * role or Pulumi-managed key: the Databricks connector uses a human-minted key,
+ * and Drive sharing is the account's whole reach. The Drive API is declared
+ * once by `databricks-ddhq.ts`.
  */
 export interface DatabricksTechspeedArgs {
   provider: gcp.Provider;
