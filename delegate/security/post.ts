@@ -7,9 +7,9 @@ const TIMEOUT_MS = 20_000;
 export const MAX_TEXT_LENGTH = 3000;
 
 const SECRET_PATTERNS = [
-  /xox[abeoprs]-/,
+  /xox[a-z]-/,
   /xapp-/,
-  /gh[pous]_[A-Za-z0-9]/,
+  /gh[pousr]_[A-Za-z0-9]/,
   /github_pat_/,
   /AKIA[0-9A-Z]{16}/,
   /ASIA[0-9A-Z]{16}/,
