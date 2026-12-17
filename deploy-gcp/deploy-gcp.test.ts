@@ -365,7 +365,7 @@ describe("deploy-gcp.yml is the workflow both credentials name", () => {
   });
 });
 
-describe("step 4's resources are the DDHQ identity and nothing more", () => {
+describe("the ingest identities are service accounts and nothing more", () => {
   const DDHQ_CODE = codeOnlyTs(read("deploy-gcp/databricks-ddhq.ts"));
 
   // Resources live in component files; index.ts wires them through the one
@@ -375,9 +375,13 @@ describe("step 4's resources are the DDHQ identity and nothing more", () => {
     assert.deepEqual(resources, ["new gcp.Provider"]);
   });
 
-  it("exports the provider and the ingest account's email", () => {
+  it("exports the provider and the ingest account emails", () => {
     const exports = [...INDEX_CODE.matchAll(/^export const (\w+)/gm)].map((m) => m[1]);
-    assert.deepEqual(exports, ["provider", "databricksDdhqIngestEmail"]);
+    assert.deepEqual(exports, [
+      "provider",
+      "databricksDdhqIngestEmail",
+      "databricksTechspeedIngestEmail",
+    ]);
   });
 
   it("creates the Drive API enablement and one service account", () => {
