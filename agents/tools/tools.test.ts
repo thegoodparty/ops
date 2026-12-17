@@ -1,9 +1,21 @@
 import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, chmod, rm, access } from 'node:fs/promises'
+import { writeFile, access, mkdtemp, mkdir } from 'node:fs/promises'
+import * as git from 'isomorphic-git'
+import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { commitSha, gitRef, checkoutAt, MAX_CHECKOUTS } from './repo'
+import {
+  commitSha,
+  gitRef,
+  checkoutAt,
+  MAX_CHECKOUTS,
+  readFileTool,
+  grepTool,
+  globTool,
+  blameTool,
+} from './repo'
+import type { Checkouts } from './repo'
 
 const sha = (n: number) => n.toString(16).padStart(40, '0')
 
@@ -28,17 +40,13 @@ describe('repo input schemas', () => {
   })
 })
 
-// checkoutAt only shells `git`; a stub on PATH lets us exercise the cache without
-// touching the network. Every git subcommand succeeds, so a checkout is just the
-// mkdtemp directory checkoutAt made.
+// The cache is exercised with a fetch that materialises files on disk instead of
+// hitting GitHub, so these run offline and in milliseconds.
 describe('checkout cache and eviction', () => {
-  let binDir = ''
-  const fakeGit = async () => {
-    binDir = await mkdtemp(join(tmpdir(), 'fake-git-'))
-    const script = join(binDir, 'git')
-    await writeFile(script, '#!/bin/sh\nexit 0\n')
-    await chmod(script, 0o755)
-    return { ...process.env, PATH: `${binDir}:${process.env.PATH}` }
+  const fetched: { dir: string; repo: string; sha: string }[] = []
+  const noFetch = async (dir: string, repo: string, sha: string) => {
+    fetched.push({ dir, repo, sha })
+    await writeFile(join(dir, 'FILE'), `${repo}@${sha}`)
   }
   const exists = async (path: string) => {
     try {
@@ -56,55 +64,123 @@ describe('checkout cache and eviction', () => {
     return false
   }
 
-  after(async () => {
-    if (binDir) await rm(binDir, { recursive: true, force: true })
-  })
-
   it('dedupes the same repo@sha', async () => {
-    const env = await fakeGit()
-    const a = await checkoutAt('o/r', sha(1), env)
-    const b = await checkoutAt('o/r', sha(1), env)
+    const a = await checkoutAt('o/r', sha(1), {}, noFetch)
+    const b = await checkoutAt('o/r', sha(1), {}, noFetch)
     assert.equal(a.dir, b.dir)
     assert.equal(await exists(a.dir), true)
   })
 
   it('does not cache a failed checkout, so a retry can succeed', async () => {
-    const env = await fakeGit()
-    const marker = join(binDir, 'failed-once')
-    const script = join(binDir, 'git')
-    await writeFile(script, `#!/bin/sh\nif [ "$1" = fetch ] && [ ! -f '${marker}' ]; then touch '${marker}'; exit 1; fi\nexit 0\n`)
-    await chmod(script, 0o755)
-    await assert.rejects(() => checkoutAt('o/r', sha(999), env))
-    const retry = await checkoutAt('o/r', sha(999), env)
+    let fail = true
+    const flaky = async (dir: string, repo: string, sha: string) => {
+      if (fail) {
+        fail = false
+        throw new Error('transient fetch failure')
+      }
+      await writeFile(join(dir, 'FILE'), `${repo}@${sha}`)
+    }
+    await assert.rejects(() => checkoutAt('o/r', sha(999), {}, flaky))
+    const retry = await checkoutAt('o/r', sha(999), {}, flaky)
     assert.equal(await exists(retry.dir), true)
   })
 
   it('evicts and removes the oldest checkout past the cap', async () => {
-    const env = await fakeGit()
-    const first = await checkoutAt('o/r', sha(100), env)
+    // A fresh sha so this test's entries are not already in the batch cache.
+    const first = await checkoutAt('o/r', sha(100), {}, noFetch)
     assert.equal(await exists(first.dir), true)
     for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
-      await checkoutAt('o/r', sha(100 + i), env)
+      await checkoutAt('o/r', sha(100 + i), {}, noFetch)
     }
     assert.equal(await waitGone(first.dir), true, 'evicted checkout directory should be removed')
-    const newest = await checkoutAt('o/r', sha(100 + MAX_CHECKOUTS + 1), env)
+    const newest = await checkoutAt('o/r', sha(100 + MAX_CHECKOUTS + 1), {}, noFetch)
     assert.equal(await exists(newest.dir), true)
   })
 
   it('does not evict a checkout a run has just asked for', async () => {
     // A run holds several repos at once. Evicting by pure insertion order would
     // delete the directory of the repo it named first, and every later tool
-    // call on that repo would run git in a directory that no longer exists.
-    const env = await fakeGit()
-    const inUse = await checkoutAt('o/r', sha(500), env)
-    // Fill the cache to the cap with other entries.
+    // call on that repo would read a directory that no longer exists.
+    const inUse = await checkoutAt('o/r', sha(500), {}, noFetch)
     for (let i = 1; i < MAX_CHECKOUTS; i++) {
-      await checkoutAt('o/r', sha(500 + i), env)
+      await checkoutAt('o/r', sha(500 + i), {}, noFetch)
     }
     // Ask for the oldest again: a hit, so it is the most recently used.
-    await checkoutAt('o/r', sha(500), env)
+    await checkoutAt('o/r', sha(500), {}, noFetch)
     // Adding one more evicts something other than the in-use checkout.
-    await checkoutAt('o/r', sha(500 + MAX_CHECKOUTS), env)
+    await checkoutAt('o/r', sha(500 + MAX_CHECKOUTS), {}, noFetch)
     assert.equal(await exists(inUse.dir), true, 'the in-use checkout must survive')
+  })
+})
+
+// The tools read the checkout with plain Node, so a local directory is a
+// checkout and nothing here touches the network.
+describe('the repo tools over a local directory', () => {
+  const sha = 'a'.repeat(40)
+  const repo = 'o/r'
+
+  const fixture = async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-tools-'))
+    await mkdir(join(dir, 'src'))
+    await writeFile(join(dir, 'README.md'), '# hi\nthe needle is here\n')
+    await writeFile(join(dir, 'src', 'a.ts'), 'export const thing = 1\n// needle too\n')
+    await writeFile(join(dir, '.nvmrc'), '22.23.4\n')
+    return { [repo]: { repo, dir, sha } } as Checkouts
+  }
+
+  it('reads a file and can page it', async () => {
+    const c = await fixture()
+    const out = await readFileTool(c).execute!({ repo, path: '.nvmrc' } as never, {} as never)
+    assert.equal(String(out).trim(), '22.23.4')
+  })
+
+  it('refuses a path that escapes the checkout', async () => {
+    const c = await fixture()
+    await assert.rejects(
+      async () => readFileTool(c).execute!({ repo, path: '../../etc/passwd' } as never, {} as never),
+      /outside the checkout/,
+    )
+  })
+
+  it('greps with path and line, and honours a path prefix', async () => {
+    const c = await fixture()
+    const all = String(await grepTool(c).execute!({ repo, pattern: 'needle' } as never, {} as never))
+    assert.match(all, /README\.md:2:/)
+    assert.match(all, /src\/a\.ts:2:/)
+    const only = String(await grepTool(c).execute!({ repo, pattern: 'needle', path: 'src' } as never, {} as never))
+    assert.match(only, /src\/a\.ts:2:/)
+    assert.doesNotMatch(only, /README/)
+  })
+
+  it('globs the tracked files', async () => {
+    const c = await fixture()
+    const out = await globTool(c).execute!({ repo, pattern: '**/*.ts' } as never, {} as never)
+    assert.deepEqual(out, ['src/a.ts'])
+  })
+
+  it('blames a file it can see, over a real commit history', async () => {
+    // blame walks commits, so this fixture is a real (tiny) repo rather than a
+    // plain directory.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-blame-'))
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await writeFile(join(dir, '.nvmrc'), '22.23.4\n')
+    await git.add({ fs, dir, filepath: '.nvmrc' })
+    const sha = await git.commit({ fs, dir, message: 'add nvmrc', author: { name: 't', email: 't@t' } })
+    const c = { [repo]: { repo, dir, sha } } as Checkouts
+    const out = String(await blameTool(c).execute!({ repo, path: '.nvmrc' } as never, {} as never))
+    assert.match(out, /22\.23\.4/)
+    assert.match(out, new RegExp(sha.slice(0, 12)))
+  })
+
+  it('names the repos a run holds when asked for one it does not', async () => {
+    const c = await fixture()
+    await assert.rejects(
+      async () => readFileTool(c).execute!({ repo: 'other/one', path: 'x' } as never, {} as never),
+      /no checkout for repo "other\/one"/,
+    )
+  })
+
+  after(async () => {
+    // Temp dirs are in the OS temp dir; let the runner clean them up.
   })
 })
