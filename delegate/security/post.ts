@@ -7,7 +7,8 @@ const TIMEOUT_MS = 20_000;
 export const MAX_TEXT_LENGTH = 3000;
 
 const SECRET_PATTERNS = [
-  /xox[abpors]-/,
+  /xox[abeoprs]-/,
+  /xapp-/,
   /gh[pous]_[A-Za-z0-9]/,
   /github_pat_/,
   /AKIA[0-9A-Z]{16}/,
@@ -67,7 +68,11 @@ export const postSecurityFinding = async (
         authorization: `Bearer ${token}`,
         "content-type": "application/json; charset=utf-8",
       },
-      body: JSON.stringify(finding),
+      body: JSON.stringify({
+        channel: finding.channel,
+        text: finding.text,
+        blocks: finding.blocks,
+      }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch {

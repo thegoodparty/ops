@@ -43,6 +43,13 @@ describe("postSecurityFinding", () => {
     assert.match(headers["content-type"], /application\/json/);
   });
 
+  it("sends only channel, text and blocks", async () => {
+    const { calls, deps } = harness();
+    const extra = { ...FINDING, note: "xoxb-1234-abcd" };
+    await postSecurityFinding(extra, deps);
+    assert.deepEqual(Object.keys(JSON.parse(String(calls[0].init?.body))).sort(), ["channel", "text"]);
+  });
+
   it("passes a timeout signal", async () => {
     const { calls, deps } = harness();
     await postSecurityFinding(FINDING, deps);
@@ -131,6 +138,8 @@ describe("postSecurityFinding", () => {
 
   const secrets: [string, string][] = [
     ["slack", "leaked xoxb-1234-abcd in config"],
+    ["slack app-level", "leaked xapp-1-A0123-456-abcdef in config"],
+    ["slack refresh", "leaked xoxe-1-abcdef in config"],
     ["github pat", "token ghp_abcdef1234567890 found"],
     ["github fine-grained", "github_pat_11ABCDEFG0abc"],
     ["aws access key", "key AKIAABCDEFGHIJKLMNOP here"],
