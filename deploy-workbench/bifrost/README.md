@@ -218,6 +218,19 @@ a later tag. It holds:
 - **`source_of_truth: "config.json"`** for the sections above, so a redeploy
   converges to the repo instead of preserving UI drift. An omitted section is
   left alone; an empty one prunes.
+- **The opt-in complexity-routing pilot.** Top-level `model_routers` declares
+  one router, `complexity-pilot`, classified by the Azure `Microsoft-Decision-1.1`
+  decision model (`decision-1-1` on the wire), sending SIMPLE to
+  `fireworks/worker-default` (DeepSeek, uncapped), MEDIUM to
+  `bedrock/global.openai.gpt-6.2-sol`, and COMPLEX to
+  `bedrock/global.anthropic.claude-opus-5-5`. Its routing is `global`, priority
+  `0`, enabled, with `cel_expression: 'model == "router-default"'`, and
+  `router-default` is a Fireworks alias of the same US-only wire id and catalog
+  `model_name` as the other served names, so a harness opts in by selecting it
+  and fail-open requests stay on DeepSeek. Existing model names are unchanged.
+  Bifrost applies `model_routers` at boot only and the reconciler has no route
+  for it, so it is on the boot-only side of the digest and a router edit rolls
+  the task. `config.test.ts` pins the router, its targets and the alias.
 
 **What is injected by env.** No secret is in the file. Every credential is an
 `env.NAME` reference, and the names come from two places: the eight keys in
@@ -428,9 +441,11 @@ the account's `aws/ssm` key — either a wildcard key resource or a deploy-time
 **Advanced** tier, which holds 8 KiB, since step 1 of
 [`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md) moved
 it there: the standard tier's 4 KiB did not hold the Azure provider block that
-plan adds. The file is **4,932 bytes**, so there are **3,260 bytes** left rather
+plan adds. The file is **6,138 bytes**, so there are **2,054 bytes** left rather
 than the 407 the standard tier gave — and rather than the room one earlier
-version of this paragraph claimed. The 4 KiB room was recovered rather than
+version of this paragraph claimed (the opt-in complexity-routing pilot's
+`model_routers` block and `router-default` alias added 1,186 bytes on
+2026-12-17). The 4 KiB room was recovered rather than
 always there: the file sat at 4,085 bytes, 11 under that ceiling, until the
 three Fireworks alias descriptions moved into
 [`docs/bifrost-fireworks-model-metadata.md`](../../docs/bifrost-fireworks-model-metadata.md)
@@ -454,8 +469,10 @@ file**: step 1 of [`docs/bifrost-reconciler.md`](../../docs/bifrost-reconciler.m
 narrowed it to the boot-only subset, computed from the parsed JSON against a
 committed allowlist of leaf paths (`BIFROST_BOOT_ONLY_PATHS` in `ecs.ts`). What
 is boot-only is the two store connection blocks, `encryption_key`, `setup_token`,
-`source_of_truth`, `providers.*.keys[].value` and — since step 5 of the Foundry
-plan — `providers.*.keys[].azure_key_config`; a change to any of those still
+`source_of_truth`, `providers.*.keys[].value`, `model_routers` (applied only at
+boot by `syncModelRoutersFromFile`, and not converged by the reconciler) and —
+since step 5 of the Foundry plan — `providers.*.keys[].azure_key_config`; a
+change to any of those still
 registers a new task-definition revision and the service's stop-before-start
 rollout picks it up. The Azure block is boot-only because every leaf of it is
 read when the provider is constructed, and the reconciler cannot create a

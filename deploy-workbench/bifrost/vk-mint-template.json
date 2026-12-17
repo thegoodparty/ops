@@ -22,7 +22,8 @@
       "allowed_models": [
         "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
         "worker-default",
-        "coordinator-default"
+        "coordinator-default",
+        "router-default"
       ],
       "key_ids": ["*"]
     },

@@ -65,9 +65,9 @@
  * truthiness is the test, so a genuinely free model (a price of `0`) is not
  * something this loop would fight forever.
  *
- * The grouping is the load-bearing part. `config.json` serves three Fireworks
- * rows for one wire id — the catalog-named `models/...-us` id and the two role
- * aliases `worker-default` and `coordinator-default` — and only the catalog-named
+ * The grouping is the load-bearing part. `config.json` serves four Fireworks
+ * rows for one wire id — the catalog-named `models/...-us` id and the three role
+ * aliases `worker-default`, `coordinator-default` and `router-default` — and only the catalog-named
  * one has a datasheet row; the other two are bare **by design** and gp-pi copies
  * the window and price across from the sibling sharing their alias target
  * (`docs/bifrost-fireworks-model-metadata.md`, "The bug", and decision 9 of
@@ -112,8 +112,8 @@
  * fetches once; two fetches in one run would be paying for the same bytes twice.
  *
  * **One deadline for the half, not one per call.** The pull is bounded at 60s and
- * so is each catalog read, but a tick makes twelve of those calls — one sync,
- * then one `GET /api/models/details` per served model — and twelve bounds add up
+ * so is each catalog read, but a tick makes fifteen of those calls — one sync,
+ * then one `GET /api/models/details` per served model — and fifteen bounds add up
  * past the function's 120s timeout. The run then dies at the platform's kill,
  * which counts toward the three-in-a-row `Errors` alarm with no `failed` line to
  * read. So `refreshPricing` takes the run's `AbortSignal` for the half (the

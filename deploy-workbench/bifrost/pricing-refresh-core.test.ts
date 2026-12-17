@@ -208,6 +208,22 @@ describe("the models the file serves", () => {
     // Everything managed is there: the loop covers every provider in config.json.
     assert.ok(served.some((entry) => entry.provider === "bedrock"));
     assert.ok(served.some((entry) => entry.provider === "fireworks"));
+
+    // The opt-in complexity-routing alias inherits the catalog-named row the
+    // other Fireworks names use, so its bare listing is grouped rather than
+    // reported as a fault, and its fail-open requests price from that row.
+    const routerEntry = served.find(
+      (entry) => entry.provider === "fireworks" && entry.id === "router-default",
+    );
+    assert.ok(
+      routerEntry,
+      "config.json's fireworks key must serve router-default, the pilot's opt-in name",
+    );
+    assert.equal(
+      routerEntry.source,
+      "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+      "router-default's model_name must be the catalog-named Fireworks model so the freshness check groups it with its enriched sibling",
+    );
   });
 });
 

@@ -54,6 +54,35 @@
       "pricing_sync_interval": 3600
     }
   },
+  "model_routers": [
+    {
+      "id": "complexity-pilot",
+      "name": "Complexity Pilot",
+      "classifier": "decision",
+      "decision": {
+        "provider": "azure",
+        "model": "Microsoft-Decision-1.1",
+        "previous_message_count": 1,
+        "timeout": "2s"
+      },
+      "keywords": {
+        "simple_keywords": ["simple"],
+        "medium_keywords": ["medium"],
+        "complex_keywords": ["complex"]
+      },
+      "targets": [
+        { "tier": "SIMPLE", "provider": "fireworks", "model": "worker-default", "weight": 1 },
+        { "tier": "MEDIUM", "provider": "bedrock", "model": "global.openai.gpt-6.2-sol", "weight": 1 },
+        { "tier": "COMPLEX", "provider": "bedrock", "model": "global.anthropic.claude-opus-5-5", "weight": 1 }
+      ],
+      "routing": {
+        "enabled": true,
+        "scope": "global",
+        "cel_expression": "model == \"router-default\"",
+        "priority": 0
+      }
+    }
+  ],
   "providers": {
     "azure": {
       "keys": [
@@ -97,7 +126,8 @@
           "models": [
             "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
             "worker-default",
-            "coordinator-default"
+            "coordinator-default",
+            "router-default"
           ],
           "aliases": {
             "accounts/fireworks/models/deepseek-v4p1-flash-1214-us": {
@@ -109,6 +139,10 @@
               "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us"
             },
             "coordinator-default": {
+              "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
+              "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us"
+            },
+            "router-default": {
               "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
               "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us"
             }
