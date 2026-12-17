@@ -22,7 +22,7 @@
     "review:arms": "tsx delegate/review/eval/arms.ts",
     "review:rejudge": "tsx delegate/review/eval/rejudge.ts",
     "pretest": "npm run agent:codegen --silent",
-    "build:agents": "npm run agent:codegen --silent && esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agent-lambda/handler.js --external:@aws-sdk/*"
+    "build:agents": "npm run agent:codegen --silent && esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agent-lambda/handler.js --external:@aws-sdk/* && node scripts/copy-agent-prompts.mjs"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "4.0.221",

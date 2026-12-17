@@ -5,9 +5,11 @@ import { join } from 'node:path'
 // reviewable as prose and diffable as prose.
 //
 // Two layouts have to work. Under `tsx` the file is `agents/<id>/prompt.md`. In the
-// Lambda bundle the directory is flat and the build copies each agent's prompt
-// under its own name, so it is `<bundle>/<id>/prompt.md`. Reading both means no
-// build step can silently ship an agent whose prompt is missing.
+// Lambda bundle esbuild writes one flat file and `build:agents` copies each
+// agent's `prompt.md` to `<bundle>/<id>/prompt.md`, so the bundle sits at
+// `dist/agent-lambda/` and the prompts beside it at `dist/agent-lambda/<id>/`.
+// Reading both means no build step can silently ship an agent whose prompt is
+// missing, and a missing one throws at load rather than at the first model call.
 export const loadPrompt = (agentId: string, dir: string): string => {
   const beside = join(dir, 'prompt.md')
   const bundled = join(dir, agentId, 'prompt.md')
