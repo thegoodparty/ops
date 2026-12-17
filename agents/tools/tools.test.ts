@@ -90,4 +90,21 @@ describe('checkout cache and eviction', () => {
     const newest = await checkoutAt('o/r', sha(100 + MAX_CHECKOUTS + 1), env)
     assert.equal(await exists(newest.dir), true)
   })
+
+  it('does not evict a checkout a run has just asked for', async () => {
+    // A run holds several repos at once. Evicting by pure insertion order would
+    // delete the directory of the repo it named first, and every later tool
+    // call on that repo would run git in a directory that no longer exists.
+    const env = await fakeGit()
+    const inUse = await checkoutAt('o/r', sha(500), env)
+    // Fill the cache to the cap with other entries.
+    for (let i = 1; i < MAX_CHECKOUTS; i++) {
+      await checkoutAt('o/r', sha(500 + i), env)
+    }
+    // Ask for the oldest again: a hit, so it is the most recently used.
+    await checkoutAt('o/r', sha(500), env)
+    // Adding one more evicts something other than the in-use checkout.
+    await checkoutAt('o/r', sha(500 + MAX_CHECKOUTS), env)
+    assert.equal(await exists(inUse.dir), true, 'the in-use checkout must survive')
+  })
 })

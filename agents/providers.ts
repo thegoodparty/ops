@@ -36,11 +36,23 @@ const baseProviders = {
 // registry at import time. Production has two providers and a laptop sometimes has
 // a third, and keeping the extra out of this file means the deployed provider list
 // is exactly what is written above.
+//
+// The module name is held in a variable so esbuild cannot resolve it. A literal
+// `require('./providers.local')` is a fixed string, so a build on a laptop that
+// has the file would inline it — and whatever endpoint or key it holds — into
+// the deployed bundle.
+const LOCAL_PROVIDERS_MODULE = './providers.local'
+
 const local = (): Record<string, unknown> => {
   try {
-    return (require('./providers.local') as { providers: Record<string, unknown> }).providers
-  } catch {
-    return {}
+    const mod = require(LOCAL_PROVIDERS_MODULE) as { providers?: Record<string, unknown> }
+    return mod.providers ?? {}
+  } catch (error) {
+    // Only a missing local file is expected. A syntax error or a throw inside a
+    // present one is a real failure and must not silently fall back to the two
+    // base providers.
+    if ((error as { code?: string }).code === 'MODULE_NOT_FOUND') return {}
+    throw error
   }
 }
 

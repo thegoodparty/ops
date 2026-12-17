@@ -90,11 +90,27 @@ const forget = (key: string) => {
   )
 }
 
+// Every entry here is a settled directory (an in-flight one is being fetched).
+// Kept apart from `checkouts` so eviction never picks a fetch that has not landed:
+// `forget` on a pending entry would delete a directory a run is about to read.
+const settled = new Map<string, Checkout>()
+
+// Move a key to the back of the insertion order. A cache hit is a use, so an
+// entry a run just asked for must not be the one eviction takes next.
+const touch = (key: string) => {
+  const pending = checkouts.get(key)
+  if (pending === undefined) return
+  checkouts.delete(key)
+  checkouts.set(key, pending)
+}
+
 const evictOldest = () => {
   while (checkouts.size >= MAX_CHECKOUTS) {
-    const oldest = checkouts.keys().next().value
-    if (oldest === undefined) return
-    forget(oldest)
+    // Evict a settled entry in insertion order, skipping any still in flight.
+    const victim = [...checkouts.keys()].find((key) => settled.has(key))
+    if (victim === undefined) return
+    settled.delete(victim)
+    forget(victim)
   }
 }
 
@@ -154,7 +170,10 @@ export const checkoutAt = async (
 ): Promise<Checkout> => {
   const key = `${repo}@${sha}`
   const cached = checkouts.get(key)
-  if (cached) return cached
+  if (cached) {
+    touch(key)
+    return cached
+  }
 
   evictOldest()
 
@@ -171,8 +190,10 @@ export const checkoutAt = async (
       await execFileAsync('git', ['checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD'], { cwd: dir, env })
     } catch (error) {
       // A transient failure must not poison this repo@sha for the life of the
-      // process; drop the rejected promise so the next call retries.
-      checkouts.delete(key)
+      // process; drop the rejected promise so the next call retries. No delete
+      // here: the guarded handler below already removes this attempt's entry,
+      // and an unguarded delete could remove a later attempt's entry under the
+      // same key.
       await rm(dir, { recursive: true, force: true })
       throw new Error(
         `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
@@ -182,8 +203,13 @@ export const checkoutAt = async (
   })()
 
   checkouts.set(key, pending)
+  pending.then(
+    (checkout) => settled.set(key, checkout),
+    () => {},
+  )
   pending.catch(() => {
     if (checkouts.get(key) === pending) checkouts.delete(key)
+    settled.delete(key)
   })
   return pending
 }
