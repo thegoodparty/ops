@@ -104,6 +104,5 @@ export const provider = new gcp.Provider("gcp", {
 // with, and the account whose JSON key goes into the Databricks connection.
 export const databricksDdhqIngestEmail = databricksDdhq({ provider }).email;
 
-// The address to share the TechSpeed candidate Google Sheets with, and the
-// account whose JSON key goes into the Databricks Google Drive connection.
+// Address for Drive sharing; the human-minted key goes into Databricks.
 export const databricksTechspeedIngestEmail = databricksTechspeed({ provider }).email;

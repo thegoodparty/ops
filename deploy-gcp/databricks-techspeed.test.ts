@@ -6,19 +6,13 @@ import { databricksTechspeed } from "./databricks-techspeed";
 
 it("returns the mocked email from the stack provider without creating a key or IAM", async () => {
   const accountEmail = "service-account@example.test";
-  const resources: Array<{
-    type: string;
-    name: string;
-    inputs: Record<string, unknown>;
-    provider?: string;
-  }> = [];
+  const resources: Array<{ type: string; provider?: string }> = [];
   await pulumi.runtime.setMocks({
     newResource: ({ type, name, inputs, provider }) => {
-      resources.push({ type, name, inputs, provider });
-      if (type === "gcp:serviceaccount/account:Account") {
-        return { id: "service-account", state: { ...inputs, email: accountEmail } };
-      }
-      return { id: name, state: inputs };
+      resources.push({ type, provider });
+      return type === "gcp:serviceaccount/account:Account"
+        ? { id: "service-account", state: { ...inputs, email: accountEmail } }
+        : { id: name, state: inputs };
     },
     call: ({ inputs }) => inputs,
   });

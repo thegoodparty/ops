@@ -2,10 +2,9 @@ import * as pulumi from "@pulumi/pulumi";
 import * as gcp from "@pulumi/gcp";
 
 /**
- * Drive-shared identity for TechSpeed candidate Sheets (DATA-2855). No project
- * role or Pulumi-managed key: the Databricks connector uses a human-minted key,
- * and Drive sharing is the account's whole reach. The Drive API is declared
- * once by `databricks-ddhq.ts`.
+ * Drive-shared identity for TechSpeed candidate Sheets (DATA-2855). It has no
+ * project role or Pulumi-managed key; the Databricks connector uses a key minted
+ * by hand. The Drive API is already declared by `databricks-ddhq.ts`.
  */
 export interface DatabricksTechspeedArgs {
   provider: gcp.Provider;
