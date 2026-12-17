@@ -221,7 +221,7 @@ export const renderFailureBody = (args: {
     : " The full validation error is in the run logs.";
   return [
     `**Review failed.** The reviewer hit an internal error on \`${sha7}\` and did not produce a verdict. This is a reviewer failure, not an approval or a clean result; the \`pr-reviewer\` check is marked as an error.`,
-    `Push a new commit, then comment \`delegate review\` to retry.${logs}`,
+    `You can comment \`delegate review\` to retry on the same commit; no new commit is needed.${logs}`,
     footer,
   ].join("\n\n");
 };

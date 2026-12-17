@@ -317,6 +317,7 @@ describe("listRecords", () => {
             Contents: [
               { Key: "reviews/thegoodparty/ops/42/bbbbbb/lock" },
               { Key: "reviews/thegoodparty/ops/42/bbbbbb/lock-after-77" },
+              { Key: "reviews/thegoodparty/ops/42/bbbbbb/lock-after-failed-a0000000-0000-4000-8000-000000000001" },
             ],
             NextContinuationToken: undefined,
           };
