@@ -10,14 +10,17 @@ import './index'
 // Lambda handler builds and calls the same `runAgent`.
 //
 //   npm run agent -- list
-//   npm run agent -- describe inspector
-//   npm run agent -- run inspector --input 'some bug description'
+//   npm run agent -- describe example
+//   npm run agent -- run example --input '{"prompt":"where is the license?"}'
 
 const USAGE = `usage: npm run agent -- <command>
 
   list                              every agent in agents/
   describe <agent>                  what it decides, and what request it accepts
-  run <agent> --input <text|json>   run it against the live world
+  run <agent> --input <text|json>   run it against the live world. A string is
+                                    passed through as text; anything else is
+                                    parsed as JSON and checked against the
+                                    agent's input schema.
 `
 
 const main = async (argv: string[]) => {
@@ -48,8 +51,8 @@ const main = async (argv: string[]) => {
       const runId = crypto.randomUUID()
       const record = recorderFor(id, runId)
       // A string input is passed through as text; anything else is parsed as
-      // JSON. That keeps `--input 'a bug description'` usable without quoting
-      // gymnastics.
+      // JSON. An agent whose input schema is a string can take it bare; one with
+      // an object schema rejects it with the schema's own message.
       const input = parseInput(raw)
       const log = runLogger(id, runId)
       log.info('run start')

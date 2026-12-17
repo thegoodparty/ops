@@ -16,7 +16,7 @@ import './index'
 
 export type InvokePayload = {
   agent: string
-  // The agent's intake shape, whatever that agent declares.
+  // The agent's input shape, whatever that agent declares.
   request: unknown
   // Optional. Live runs default to now; a replay of an old invocation passes the
   // instant it ran so its world is reproduced.
