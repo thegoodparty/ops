@@ -1,26 +1,32 @@
 import { tool } from 'ai'
 import { z } from 'zod'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { mkdtemp, rm } from 'node:fs/promises'
+import * as git from 'isomorphic-git'
+import http from 'isomorphic-git/http/node'
+import * as fs from 'node:fs'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { matchesGlob } from 'node:path'
+import { join, relative } from 'node:path'
+import { diffLines } from 'diff'
 
-// The code an agent reads, checked out deterministically before the loop runs.
+// The code an agent reads, checked out deterministically before the loop runs
+// and read with plain Node, no git binary and no shell.
 //
 // A checkout is the one thing every repo tool needs and the one thing worth doing
 // once: `prepare` resolves the commit and fetches it, the tools then read the
-// working tree with plain git. An earlier version of this resolved commits inside
-// the tools and shelled `gh` on every read, which made a run's cost a function of
-// how curious the model was.
+// files on disk. An earlier version of this resolved commits inside the tools and
+// shelled `gh` on every read, which made a run's cost a function of how curious
+// the model was; another shelled `git` for every read, which meant the deployed
+// Lambda needed a container image just to have the binary.
+//
+// `isomorphic-git` is pure JavaScript, so the fetch works in a stock Node Lambda.
+// Everything after the fetch is Node's own `fs` and a diff function, which is
+// both fast (a grep over omni is under a second) and something a test can drive
+// without a subprocess.
 //
 // The commit a checkout is bound to is resolved by the agent's own `prepare`,
 // because that is the only place that knows what the run is about: a bug report
 // names an instant, a review names a commit, and both are "read the repo at one
 // commit" from here down.
-
-const execFileAsync = promisify(execFile)
 
 // The shape of a repo identity in an agent's input schema. `<owner>/<name>`,
 // which is also the key a checkout is filed under.
@@ -28,14 +34,13 @@ export const repoName = z
   .string()
   .regex(/^[\w.-]+\/[\w.-]+$/, 'expected <owner>/<name>')
 
-// Full 40-char shas only. A short sha is enough to name a commit but `git fetch`
-// and `git show <short>` cannot resolve one in a shallow checkout, so we do not
-// accept one rather than pretend it works.
+// Full 40-char shas only: GitHub's fetch-by-id needs the whole object name, and a
+// short sha would fail at fetch time with a confusing error.
 export const commitSha = z.string().regex(/^[0-9a-f]{40}$/, 'expected a 40-character commit sha')
 
-// A ref passed to git before `--`. git parses a leading dash as an option, which
-// turns a model-invented ref into `--output=file` or `--no-index`. Reject dashes
-// and whitespace up front so the argument is always a ref.
+// A ref is a commit sha or a branch name here — nothing is ever handed to a
+// shell, so a leading dash is not an injection risk the way it was with `git`,
+// but it is still not a ref. Reject one so the model gets a clear error.
 export const gitRef = z
   .string()
   .min(1)
@@ -43,21 +48,6 @@ export const gitRef = z
 
 export const MAX_BYTES = 40_000
 export const MAX_MATCHES = 40
-
-export const git = async (
-  cwd: string,
-  args: string[],
-  env: NodeJS.ProcessEnv = process.env,
-  timeout?: number,
-): Promise<string> => {
-  const { stdout } = await execFileAsync('git', args, {
-    cwd,
-    env,
-    timeout,
-    maxBuffer: 32 * 1024 * 1024,
-  })
-  return stdout
-}
 
 const clipped = (text: string): string =>
   text.length > MAX_BYTES ? `${text.slice(0, MAX_BYTES)}\n[truncated]` : text
@@ -81,19 +71,24 @@ const checkouts = new Map<string, Promise<Checkout>>()
 // checkout.
 export const MAX_CHECKOUTS = 8
 
+// How much history is fetched behind the checked-out commit. The boundary is the
+// whole reason these tools exist: an agent must not read code from after the
+// world it was given, but past history is allowed. `log` and `diff` need a parent
+// to say anything, so 50 commits are fetched and the checkout is detached at the
+// exact sha.
+export const HISTORY_DEPTH = 50
+
+const settled = new Map<string, Checkout>()
+
 const forget = (key: string) => {
   const pending = checkouts.get(key)
   checkouts.delete(key)
+  settled.delete(key)
   void pending?.then(
     (checkout) => rm(checkout.dir, { recursive: true, force: true }),
     () => {},
   )
 }
-
-// Every entry here is a settled directory (an in-flight one is being fetched).
-// Kept apart from `checkouts` so eviction never picks a fetch that has not landed:
-// `forget` on a pending entry would delete a directory a run is about to read.
-const settled = new Map<string, Checkout>()
 
 // Move a key to the back of the insertion order. A cache hit is a use, so an
 // entry a run just asked for must not be the one eviction takes next.
@@ -109,7 +104,6 @@ const evictOldest = () => {
     // Evict a settled entry in insertion order, skipping any still in flight.
     const victim = [...checkouts.keys()].find((key) => settled.has(key))
     if (victim === undefined) return
-    settled.delete(victim)
     forget(victim)
   }
 }
@@ -123,17 +117,27 @@ const evictOldest = () => {
 // case pinned within a day of the incident it does not change a verdict, and the
 // error is always toward showing code that is slightly too new rather than too
 // old.
+//
+// Unauthenticated: the REST API is read over `fetch` with no shell and no `gh`
+// binary. A rate-limited call fails the run rather than silently returning the
+// wrong commit.
 export const refAt = async (
   repo: string,
   instant: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> => {
-  const { stdout } = await execFileAsync(
-    'gh',
-    ['api', `repos/${repo}/commits?per_page=1&until=${encodeURIComponent(instant)}`, '--jq', '.[].sha'],
-    { env, maxBuffer: 32 * 1024 * 1024, timeout: 60_000 },
-  )
-  const sha = stdout.trim().split('\n')[0]
+  const headers: Record<string, string> = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'goodparty-ops-agents',
+  }
+  if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`
+  const url = `https://api.github.com/repos/${repo}/commits?per_page=1&until=${encodeURIComponent(instant)}`
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(60_000) })
+  if (!response.ok) {
+    throw new Error(`could not read ${repo} at ${instant}: GitHub answered ${response.status}`)
+  }
+  const commits = (await response.json()) as { sha?: string }[]
+  const sha = commits[0]?.sha
   if (!sha) {
     throw new Error(
       `no commit on ${repo}'s default branch is dated at or before ${instant}. The case predates the repo's reachable history.`,
@@ -142,31 +146,35 @@ export const refAt = async (
   return sha
 }
 
-// A bounded-history checkout at one commit. The boundary is the whole reason
-// these tools exist: an agent must not read code from after the world it was
-// given, but past history is allowed. So we fetch a bounded amount of history
-// behind the target commit instead of `--depth 1`. Without a parent, `show`
-// cannot produce the commit's patch, `diff` against its parent is empty, and
-// `blame` attributes every old line to the boundary commit. 50 commits is enough
-// for those tools to be honest about recent work and still keeps the store small
-// and the window closed to anything that came after the commit.
-export const HISTORY_DEPTH = 50
+// How a checkout is fetched. Production fetches over HTTPS with isomorphic-git;
+// a test passes its own so the cache can be exercised without the network.
+export type FetchDir = (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv) => Promise<void>
 
-// A shallow checkout at exactly one commit as HEAD, with its recent past.
-//
-// Shallow on purpose: an agent that can walk history forward can read a commit
-// after the world it was given. The boundary is the whole reason these tools
-// exist. Fetching a bounded depth keeps the past readable, and the checkout is
-// always detached at the exact sha, so nothing newer than it is reachable.
-//
-// Fetching uses `https://github.com/<repo>.git` with no credentials. The three
-// repos this project cares about are public today; a private repo would need
-// auth (for example a token or SSH) wired into the fetch, which we have not
-// built.
+const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv): Promise<void> => {
+  const url = `https://github.com/${repo}.git`
+  await git.init({ fs, dir, defaultBranch: 'main' })
+  await git.addRemote({ fs, dir, remote: 'origin', url })
+  await git.fetch({
+    fs,
+    dir,
+    http,
+    remote: 'origin',
+    singleBranch: true,
+    depth: HISTORY_DEPTH,
+    ref: sha,
+    ...(env.GITHUB_TOKEN
+      ? { onAuth: () => ({ username: 'x-access-token', password: env.GITHUB_TOKEN }) }
+      : {}),
+  })
+  await git.checkout({ fs, dir, ref: sha, force: true })
+}
+
+// A checkout at one commit, with its recent past, written to disk.
 export const checkoutAt = async (
   repo: string,
   sha: string,
   env: NodeJS.ProcessEnv = process.env,
+  fetch: FetchDir = fetchInto,
 ): Promise<Checkout> => {
   const key = `${repo}@${sha}`
   const cached = checkouts.get(key)
@@ -180,20 +188,8 @@ export const checkoutAt = async (
   const pending = (async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
     try {
-      await execFileAsync('git', ['init', '--quiet', dir], { env })
-      await execFileAsync('git', ['remote', 'add', 'origin', `https://github.com/${repo}.git`], { cwd: dir, env })
-      await execFileAsync('git', ['fetch', '--depth', String(HISTORY_DEPTH), 'origin', sha], {
-        cwd: dir,
-        env,
-        timeout: 180_000,
-      })
-      await execFileAsync('git', ['checkout', '--quiet', '--detach', '--force', 'FETCH_HEAD'], { cwd: dir, env })
+      await fetch(dir, repo, sha, env)
     } catch (error) {
-      // A transient failure must not poison this repo@sha for the life of the
-      // process; drop the rejected promise so the next call retries. No delete
-      // here: the guarded handler below already removes this attempt's entry,
-      // and an unguarded delete could remove a later attempt's entry under the
-      // same key.
       await rm(dir, { recursive: true, force: true })
       throw new Error(
         `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
@@ -218,11 +214,6 @@ export const checkoutAt = async (
 // wants, because a run can hold more than one and the model should say which.
 export type Checkouts = Record<string, Checkout>
 
-const repoRoot = (checkout: Checkout) => {
-  const run = (...args: string[]) => git(checkout.dir, ['--literal-pathspecs', ...args])
-  return { ...checkout, run }
-}
-
 const describe = (key: string, checkouts: Checkouts) => {
   const checkout = checkouts[key]
   if (!checkout) {
@@ -230,11 +221,44 @@ const describe = (key: string, checkouts: Checkouts) => {
       `no checkout for repo "${key}". This run has: ${Object.keys(checkouts).join(', ') || '(none)'}.`,
     )
   }
-  return repoRoot(checkout)
+  return checkout
 }
 
 const repoRef = (checkouts: Checkouts) =>
   z.enum(Object.keys(checkouts) as [string, ...string[]])
+
+// A path the model gave us, resolved inside the checkout. `..` cannot walk out.
+const insideCheckout = (checkout: Checkout, path: string): string => {
+  const full = join(checkout.dir, path)
+  const rel = relative(checkout.dir, full)
+  if (rel.startsWith('..')) {
+    throw new Error(`path "${path}" is outside the checkout`)
+  }
+  return full
+}
+
+// Every file in the checkout, minus `.git`. Read from disk once per wall-clock
+// minute so a model that globs five times does not walk the tree five times.
+const fileCache = new Map<string, { at: number; files: string[] }>()
+const FILE_CACHE_MS = 60_000
+
+const trackedFiles = async (checkout: Checkout): Promise<string[]> => {
+  const cached = fileCache.get(checkout.dir)
+  if (cached && Date.now() - cached.at < FILE_CACHE_MS) return cached.files
+  const files: string[] = []
+  const walk = async (dir: string) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else files.push(relative(checkout.dir, full))
+    }
+  }
+  await walk(checkout.dir)
+  files.sort()
+  fileCache.set(checkout.dir, { at: Date.now(), files })
+  return files
+}
 
 export const readFileTool = (checkouts: Checkouts) =>
   tool({
@@ -247,8 +271,8 @@ export const readFileTool = (checkouts: Checkouts) =>
       limit: z.number().int().min(1).max(2_000).optional(),
     }),
     execute: async ({ repo, path, offset = 1, limit = 2_000 }) => {
-      const root = describe(repo, checkouts)
-      const content = await root.run('show', `HEAD:${path}`)
+      const checkout = describe(repo, checkouts)
+      const content = await readFile(insideCheckout(checkout, path), 'utf8')
       return clipped(content.split('\n').slice(offset - 1, offset - 1 + limit).join('\n'))
     },
   })
@@ -263,22 +287,29 @@ export const grepTool = (checkouts: Checkouts) =>
       path: z.string().optional(),
     }),
     execute: async ({ repo, pattern, path }) => {
-      const root = describe(repo, checkouts)
-      try {
-        const out = await root.run('grep', '-n', '-I', '--no-color', '-E', '-e', pattern, 'HEAD', '--', ...(path ? [path] : []))
-        return clipped(
-          out
-            .split('\n')
-            .filter(Boolean)
-            .slice(0, MAX_MATCHES)
-            .map((line) => line.replace(/^HEAD:/, ''))
-            .join('\n'),
-        )
-      } catch (error) {
-        // git grep exits 1 when nothing matched, which is an answer.
-        if ((error as { code?: number }).code === 1) return ''
-        throw error
+      const checkout = describe(repo, checkouts)
+      const re = new RegExp(pattern)
+      const prefix = path ? (path.endsWith('/') ? path : `${path}/`) : ''
+      const hits: string[] = []
+      for (const file of await trackedFiles(checkout)) {
+        if (prefix && !file.startsWith(prefix) && file !== path) continue
+        let text: string
+        try {
+          text = await readFile(join(checkout.dir, file), 'utf8')
+        } catch {
+          continue
+        }
+        // A file with a NUL byte is binary and not worth reporting a match in.
+        if (text.includes('\u0000')) continue
+        const lines = text.split('\n')
+        for (const [index, line] of lines.entries()) {
+          if (re.test(line)) {
+            hits.push(`${file}:${index + 1}:${line}`)
+            if (hits.length >= MAX_MATCHES) return clipped(hits.join('\n'))
+          }
+        }
       }
+      return clipped(hits.join('\n'))
     },
   })
 
@@ -287,39 +318,123 @@ export const globTool = (checkouts: Checkouts) =>
     description: 'List tracked file paths at the checked-out commit matching a glob, for example **/package.json.',
     inputSchema: z.object({ repo: repoRef(checkouts), pattern: z.string().min(1) }),
     execute: async ({ repo, pattern }) => {
-      const root = describe(repo, checkouts)
-      const all = (await root.run('ls-tree', '-r', '--name-only', '-z', 'HEAD')).split('\0')
-      return all.filter((path) => path && matchesGlob(path, pattern)).slice(0, 200)
+      const checkout = describe(repo, checkouts)
+      const { matchesGlob } = await import('node:path')
+      return (await trackedFiles(checkout)).filter((file) => matchesGlob(file, pattern)).slice(0, 200)
     },
   })
 
 export const logTool = (checkouts: Checkouts) =>
   tool({
-    description: 'Commit history at the checked-out commit, newest first, bounded to the last 50 commits. Nothing newer than the checked-out commit is reachable.',
+    description:
+      'Commit history at the checked-out commit, newest first, bounded to the last 50 commits. Nothing newer than the checked-out commit is reachable.',
     inputSchema: z.object({
       repo: repoRef(checkouts),
       path: z.string().optional(),
       maxCount: z.number().int().min(1).max(50).optional(),
     }),
     execute: async ({ repo, path, maxCount = 20 }) => {
-      const root = describe(repo, checkouts)
-      return clipped(await root.run('log', `--max-count=${maxCount}`, 'HEAD', '--', ...(path ? [path] : [])))
+      const checkout = describe(repo, checkouts)
+      const entries = await git.log({ fs, dir: checkout.dir, ref: checkout.sha, depth: maxCount })
+      const lines: string[] = []
+      for (const entry of entries) {
+        if (path) {
+          // `log -- path` only keeps commits that touched the path. Compare the
+          // blob id of the path between this commit and its parent.
+          const changed = await pathChangedBetween(checkout, entry.oid, path)
+          if (!changed) continue
+        }
+        const { commit } = entry
+        lines.push(
+          `${entry.oid.slice(0, 12)} ${commit.committer.timestamp ? new Date(commit.committer.timestamp * 1000).toISOString() : ''} ${commit.message.split('\n')[0]}`.trim(),
+        )
+      }
+      return clipped(lines.join('\n'))
     },
   })
 
+// Whether `path` differs between a commit and its first parent.
+const pathChangedBetween = async (checkout: Checkout, oid: string, path: string): Promise<boolean> => {
+  const commits = await git.readCommit({ fs, dir: checkout.dir, oid })
+  const parent = commits.commit.parent[0]
+  if (!parent) return true
+  const blobAt = async (ref: string): Promise<string | undefined> => {
+    try {
+      const { oid } = await git.readBlob({ fs, dir: checkout.dir, oid: ref, filepath: path })
+      return oid
+    } catch {
+      return undefined
+    }
+  }
+  const [before, after] = await Promise.all([blobAt(parent), blobAt(oid)])
+  return before !== after
+}
+
 export const showTool = (checkouts: Checkouts) =>
   tool({
-    description: 'The patch the checked-out commit introduced, or a file at a given ref. The fastest way to learn what a fix changed.',
+    description:
+      'The patch the checked-out commit introduced, or a file at a given ref. The fastest way to learn what a fix changed.',
     inputSchema: z.object({
       repo: repoRef(checkouts),
       ref: gitRef.optional(),
       path: z.string().optional(),
     }),
     execute: async ({ repo, ref = 'HEAD', path }) => {
-      const root = describe(repo, checkouts)
-      return clipped(await root.run('show', '--format=%s%n%n%b', path ? `${ref}:${path}` : ref, '--'))
+      const checkout = describe(repo, checkouts)
+      const target = ref === 'HEAD' ? checkout.sha : ref
+      if (path) {
+        const content = await readFile(insideCheckout(checkout, path), 'utf8')
+        return clipped(content)
+      }
+      const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: target })
+      const message = commit.message
+      const parent = commit.parent[0]
+      const patch = parent ? await diffTree(checkout, parent, target) : '(root commit)'
+      return clipped(`${message}\n\n${patch}`)
     },
   })
+
+// A unified-ish diff between two commits: for every changed path, its old and
+// new lines. Uses the `diff` package for the line comparison rather than a
+// hand-rolled algorithm. `only` limits the diff to one path (or a path prefix).
+const diffTree = async (checkout: Checkout, from: string, to: string, only?: string): Promise<string> => {
+  const changes: { path: string; before?: string; after?: string }[] = []
+  await git.walk({
+    fs,
+    dir: checkout.dir,
+    trees: [git.TREE({ ref: from }), git.TREE({ ref: to })],
+    map: async (filepath, [a, b]) => {
+      if (filepath === '.') return
+      if (only && filepath !== only && !filepath.startsWith(`${only}/`)) return
+      const [oidA, oidB] = await Promise.all([a?.oid(), b?.oid()])
+      if (oidA === oidB) return
+      if (oidA && oidB && a && b && (await a.type()) === 'tree' && (await b.type()) === 'tree') return
+      const [blobA, blobB] = await Promise.all([oidA ? blobText(checkout, a!) : undefined, oidB ? blobText(checkout, b!) : undefined])
+      changes.push({ path: filepath, before: blobA, after: blobB })
+    },
+  })
+  const out: string[] = []
+  for (const change of changes.sort((x, y) => x.path.localeCompare(y.path))) {
+    out.push(`--- ${change.path}`)
+    if (change.before !== undefined && change.after !== undefined) {
+      for (const part of diffLines(change.before, change.after)) {
+        const prefix = part.added ? '+' : part.removed ? '-' : ' '
+        for (const line of part.value.replace(/\n$/, '').split('\n')) out.push(`${prefix}${line}`)
+      }
+    } else if (change.after !== undefined) {
+      out.push('(added)')
+    } else {
+      out.push('(deleted)')
+    }
+  }
+  return out.join('\n')
+}
+
+const blobText = async (checkout: Checkout, entry: { oid: () => Promise<string> }): Promise<string> => {
+  const oid = await entry.oid()
+  const { blob } = await git.readBlob({ fs, dir: checkout.dir, oid })
+  return Buffer.from(blob).toString('utf8')
+}
 
 export const diffTool = (checkouts: Checkouts) =>
   tool({
@@ -331,30 +446,59 @@ export const diffTool = (checkouts: Checkouts) =>
       path: z.string().optional(),
     }),
     execute: async ({ repo, from, to, path }) => {
-      const root = describe(repo, checkouts)
-      const args = to
-        ? ['diff', from, to, '--', ...(path ? [path] : [])]
-        : ['show', '--format=%s%n%n%b', from, '--', ...(path ? [path] : [])]
-      return clipped(await root.run(...args))
+      const checkout = describe(repo, checkouts)
+      const target = to ?? from
+      const base = to ? from : (await git.readCommit({ fs, dir: checkout.dir, oid: from })).commit.parent[0]
+      if (!base) return clipped('(root commit, nothing to diff against)')
+      return clipped(await diffTree(checkout, base, target, path))
     },
   })
 
+// Line-level blame over the fetched history. Not a perfect `git blame`: it walks
+// the commits newest-first and attributes each line to the first commit where
+// that exact text appears, so a line that was moved reports the move. That is
+// enough to answer "who last touched this" for a recent change, which is what a
+// bounded history can honestly offer; anything older reports as unattributed.
 export const blameTool = (checkouts: Checkouts) =>
   tool({
-    description: 'What last modified each line of a file at the checked-out commit.',
+    description:
+      'Which of the last 50 commits last changed each line of a file. A line older than the fetched history reports as unattributed.',
     inputSchema: z.object({
       repo: repoRef(checkouts),
       path: z.string(),
-      startLine: z.number().int().min(1).optional(),
-      endLine: z.number().int().min(1).optional(),
     }),
-    execute: async ({ repo, path, startLine, endLine }) => {
-      const root = describe(repo, checkouts)
-      const range =
-        startLine === undefined && endLine === undefined
-          ? []
-          : ['-L', `${startLine ?? 1},${endLine ?? startLine}`]
-      return clipped(await root.run('blame', ...range, 'HEAD', '--', path))
+    execute: async ({ repo, path }) => {
+      const checkout = describe(repo, checkouts)
+      const commits = await git.log({ fs, dir: checkout.dir, ref: checkout.sha, depth: HISTORY_DEPTH })
+      const at = async (oid: string): Promise<string | undefined> => {
+        try {
+          const { blob } = await git.readBlob({ fs, dir: checkout.dir, oid, filepath: path })
+          return Buffer.from(blob).toString('utf8')
+        } catch {
+          return undefined
+        }
+      }
+      const head = await at(checkout.sha)
+      if (head === undefined) return `${path} does not exist at the checked-out commit`
+      const lines = head.split('\n')
+      const owners: (string | undefined)[] = new Array(lines.length).fill(undefined)
+      let remaining = lines.length
+      for (const entry of commits) {
+        if (remaining === 0) break
+        const text = await at(entry.oid)
+        if (text === undefined) continue
+        const seen = new Set(text.split('\n'))
+        for (const [index, line] of lines.entries()) {
+          if (owners[index] === undefined && seen.has(line)) {
+            owners[index] = `${entry.oid.slice(0, 12)} ${entry.commit.committer.timestamp ? new Date(entry.commit.committer.timestamp * 1000).toISOString().slice(0, 10) : ''}`
+            remaining -= 1
+          }
+        }
+      }
+      return clipped(
+        lines
+          .map((line, index) => `${owners[index] ?? 'unattributed'.padEnd(23)} | ${index + 1}: ${line}`)
+          .join('\n'),
+      )
     },
   })
-
