@@ -73,6 +73,14 @@ describe("postSecurityFinding", () => {
     assert.equal(msg, "Slack chat.postMessage failed: 503");
   });
 
+  it("throws a fixed message, not the body, on a 2xx non-JSON response", async () => {
+    const { deps } = harness(
+      () => new Response(`secret body ${TOKEN}`, { status: 200 }),
+    );
+    const msg = await rejection(postSecurityFinding(FINDING, deps));
+    assert.equal(msg, "Slack chat.postMessage response invalid");
+  });
+
   it("hides the underlying error when fetch rejects", async () => {
     const deps = {
       env: ENV,

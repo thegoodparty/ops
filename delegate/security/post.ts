@@ -74,8 +74,11 @@ export const postSecurityFinding = async (
     throw new Error("Slack chat.postMessage request failed");
   }
   if (!res.ok) throw new Error(`Slack chat.postMessage failed: ${res.status}`);
-  const parsed = slackResponse.safeParse(await res.json());
-  if (!parsed.success) throw new Error("Slack chat.postMessage response invalid");
+  const parsed = await res.json().then(
+    (body) => slackResponse.safeParse(body),
+    () => null,
+  );
+  if (!parsed?.success) throw new Error("Slack chat.postMessage response invalid");
   const { ok, error, ts, channel } = parsed.data;
   if (!ok) throw new Error(`Slack chat.postMessage failed: ${error ?? "unknown"}`);
   if (!ts || !channel) throw new Error("Slack chat.postMessage response invalid");
