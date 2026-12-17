@@ -130,7 +130,8 @@ export const GOVERNANCE_INHERIT = "inherit";
  * (carrying `Microsoft-Decision-1.1`, aliased to the `decision-1-1` deployment,
  * with a $100/month cap), so the entry was
  * removed. On 2026-12-16 `gpt-6-luna` joined the same `azure` entry's
- * `allowed_models` (budget unchanged). The mechanism and its refusals below are kept: the list is the one
+ * `allowed_models` as `gpt-6-luna-decisions` (a name pi's catalogue knows only
+ * as a classifier; budget unchanged). The mechanism and its refusals below are kept: the list is the one
  * place a provider is declared unreachable by a managed key, and re-adding a
  * name is a reviewed entry with the document that decided it.
  *

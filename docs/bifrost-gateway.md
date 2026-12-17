@@ -1294,7 +1294,10 @@ knows itself, from a committed file, and retires them when upstream carries them
   to be; the state today is one entry, for the Fireworks 1214 model the datasheet
   does not carry yet (`docs/bifrost-fireworks-model-metadata.md`, last section).
   `azure/gpt-6-luna`, added 2026-12-16, carries a `chat` datasheet row and a
-  decision lookup retries that row, so it needs no override.
+  decision lookup retries that row, so it needs no override; it is served as
+  `azure/gpt-6-luna-decisions`, a name pi's catalogue knows only as a
+  classifier, with `gpt-6-luna` as its alias `model_name` so pricing still
+  resolves to that row.
 - **When it is applied.** On every deploy-workbench convergence and on every
   five-minute janitor tick, by `deploy-workbench/bifrost/model-metadata.ts`
   over the datasheet override routes below. A deploy is the moment a model enters

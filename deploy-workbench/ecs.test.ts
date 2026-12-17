@@ -1976,7 +1976,8 @@ describe("bifrost ecs", () => {
     // Decision-1.1 deployment swap on 2026-12-15: 4,609 bytes, 3,583 of headroom;
     // the decision-1-1 rename and its alias: 4,794 bytes, 3,398 of headroom; the
     // GPT-6 Luna Decisions deployment and its alias on 2026-12-16: 4,932 bytes,
-    // 3,260 of headroom. The
+    // 3,260 of headroom; the rename of its served name to the classifier-only
+    // `gpt-6-luna-decisions`: 4,952 bytes, 3,240 of headroom. The
     // number is asserted rather than left to a comment, because the failure
     // mode of getting it wrong is a rejected `PutParameter` in an apply that
     // has already merged. The step-5 block is the cheapest form it can take —
@@ -2000,8 +2001,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      3260,
-      "the 3,260-byte headroom in the ecs.ts comment block must be the measured one",
+      3240,
+      "the 3,240-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

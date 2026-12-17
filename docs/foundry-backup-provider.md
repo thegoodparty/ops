@@ -25,9 +25,11 @@
 > **Amended 2026-12-16:** a second specialised decisions deployment joins
 > `decision-1-1`: **GPT-6 Luna (`gpt-6-luna`, version `2026-09-22`, format
 > `OpenAI`)**, the only model Microsoft's Decisions API supports, deployed as
-> `gpt-6-luna`, served on the same gateway `/v1/decisions` route → Azure's
-> `/openai/v1/decisions`, and reachable by any managed key through the `azure`
-> entry's `allowed_models`. Budget unchanged: `$100/month` per managed key. The
+> `gpt-6-luna`, listed on the gateway as `gpt-6-luna-decisions` (a name pi's
+> catalogue knows only as a classifier, so pi registers it as a classifier), served
+> on the same gateway `/v1/decisions` route → Azure's `/openai/v1/decisions`, and
+> reachable by any managed key through the `azure` entry's `allowed_models`.
+> Budget unchanged: `$100/month` per managed key. The
 > 250,000 TPM `GlobalStandard` allocation for `gpt-6-luna` (per model and
 > version, §3.2b/§5.4) is **confirmed in Foundry**; standard-tier deployments
 > assume that allocation going forward, so both deployments are ungated and
@@ -154,7 +156,7 @@ A key reaches a provider **only** if that provider is in the key's own list, so
 whole of the access control (§2).
 
 **Amended 2026-12-15, extended 2026-12-16:** the template now carries an
-`azure` entry as well — `allowed_models: ["Microsoft-Decision-1.1", "gpt-6-luna"]`,
+`azure` entry as well — `allowed_models: ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"]`,
 `key_ids: ["*"]`, `budgets: [{ "max_limit": 100, "reset_duration": "1M" }]` — so
 every managed key can reach Azure up to $100 per calendar month. The
 enforcement trace in §2 is what still makes that safe: a key reaches the gateway's Azure provider only
@@ -1273,9 +1275,10 @@ its smoke test should be written with the prefix rather than discovered without
 it. The check that settles a row is `config.json`: where a Foundry deployment
 name and a Bedrock class both appear, the bare name is not addressable and the
 prefix is required. **`gpt-6-luna` is not such a collision:** `config.json`'s
-Azure key lists `gpt-6-luna` and the Bedrock key lists `global.*` profiles (no
-`gpt-6-luna`), so the bare name has one provider, but the smoke test still sends
-`azure/gpt-6-luna` by the same prefix convention the others follow.
+Azure key lists `gpt-6-luna-decisions` and the Bedrock key lists `global.*`
+profiles (no `gpt-6-luna-decisions`), so the bare name has one provider, but the
+smoke test still sends `azure/gpt-6-luna-decisions` by the same prefix
+convention the others follow.
 
 ### 5.3 "Equivalent" means nearby capability, not the same weights
 
@@ -2756,9 +2759,10 @@ counted bytes):
 | + Azure block with an API key instead of the triplet, one deployment | 3,933 | 163 |
 
 **Superseded for the current state:** the parameter is on the Advanced tier
-since step 1, and the file is 4,932 bytes on 2026-12-16 (3,260 bytes of headroom
+since step 1, and the file is 4,952 bytes on 2026-12-16 (3,240 bytes of headroom
 under 8 KiB) with two specialised decisions deployments in the Azure key
-(`decision-1-1` and `gpt-6-luna`). The table above is the measurement that
+(`decision-1-1` and `gpt-6-luna-decisions`, the latter aliased to the
+`gpt-6-luna` deployment). The table above is the measurement that
 drove step 1; it is kept as the reason the tier changed.
 
 So "fit by a hair" is available only for a *single* deployment. The model set
@@ -2771,7 +2775,7 @@ destination, so a one-deployment Azure entry buys almost nothing.
 | Blob | Where | Size / limit | Shares the problem? |
 |---|---|---|---|
 | `/bifrost/config` | `ecs.ts:756`, standard tier | 3,604 / 4,096 | **Yes** — this is the one |
-| `/bifrost/vk-mint-template` | [`governance-parameters.ts:60`](../deploy-workbench/governance-parameters.ts) | 1,037 on disk, **778 published**, / 4,096 | **No, but not for the obvious reason.** It is published *minified and comment-stripped* by `parameterValue` (`:103-125`), so the number that matters is 778. The azure entry landed 2026-12-15 and pushed it from 628 to 765; the `gpt-6-luna` entry on 2026-12-16 pushed it to 778. Nowhere near |
+| `/bifrost/vk-mint-template` | [`governance-parameters.ts:60`](../deploy-workbench/governance-parameters.ts) | 1,047 on disk, **788 published**, / 4,096 | **No, but not for the obvious reason.** It is published *minified and comment-stripped* by `parameterValue` (`:103-125`), so the number that matters is 788. The azure entry landed 2026-12-15 and pushed it from 628 to 765; the `gpt-6-luna` entry on 2026-12-16 pushed it to 778, and the rename of its served name to `gpt-6-luna-decisions` pushed it to 788. Nowhere near |
 | `/bifrost/governance-overrides` | `governance-parameters.ts:63-64` | 3,620 on disk, **2 bytes published** (only a `$comment`), / 4,096 | **No.** The published form of the empty document is `{}`; the 3,620 bytes are the explanatory comment, stripped at publish (`:88-111`). Real pressure here is per-person overrides, which is a separate budget with its own working figure of 3 KiB (`governance-parameters.test.ts:706-716`) |
 | `pulumi-state-config-passphrase`, `/group-sync/pairs` | `deploy-workbench/deploy.sh:100`, `deploy-infrastructure/group-sync-lambda.ts:227` | tiny | No |
 

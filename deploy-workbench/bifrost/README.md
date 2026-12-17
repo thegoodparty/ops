@@ -46,7 +46,9 @@ files that belong in review:
   model metadata"). One entry as of 2026-12-16: the Fireworks 1214 model, which
   the datasheet has no row for. (`azure/gpt-6-luna` carries a `chat` datasheet
   row and a `decisions` call retries that row, so no override is needed for the
-  2026-12-16 decisions deployment.) Published as its own SSM `String`,
+  2026-12-16 decisions deployment; it is served as `azure/gpt-6-luna-decisions`
+  with `gpt-6-luna` as its alias `model_name`, so pricing still hits that row.)
+  Published as its own SSM `String`,
   `/bifrost/model-metadata-overrides`, by `model-metadata-parameters.ts`.
 - `model-metadata.ts` — the document's validation and the reconcile
   loop, with no AWS SDK and no `fetch` in it. It applies each entry with
@@ -242,9 +244,12 @@ Azure rejects `Microsoft` as a reserved word in a deployment resource name,
 not `gpt-6.2-sol`, and since 2026-12-16 the specialised **`gpt-6-luna`** model
 (version `2026-09-22`, format `OpenAI`, Microsoft's only Decisions API model,
 served on `/v1/decisions` via Azure's `/openai/v1/decisions`), deployed as
-**`gpt-6-luna`**. Like the Fireworks key, `models` lists the catalogue names
-(`Microsoft-Decision-1.1`, `gpt-6-luna`) and the key's aliases map them to the
-deployment wire ids (`decision-1-1`, and `gpt-6-luna` for itself), so
+**`gpt-6-luna`** and listed under **`gpt-6-luna-decisions`** — a name pi's
+catalogue knows only as a classifier, so pi registers it as a classifier rather
+than a chat model. Like the Fireworks key, `models` lists the served names
+(`Microsoft-Decision-1.1`, `gpt-6-luna-decisions`) and the key's aliases map
+them to the deployment wire ids (`decision-1-1`, and `gpt-6-luna`) with the
+catalogue name as `model_name` (`Microsoft-Decision-1.1`, `gpt-6-luna`), so
 `/v1/models` keeps the model's datasheet row while requests reach the valid
 Azure deployment. The credential is the sentinel
 `PLACEHOLDER-not-a-credential` in `bifrost/gateway` until the plan's step 6
@@ -256,7 +261,7 @@ did. On 2026-12-15 the engineer made it managed: `vk-mint-template.json` now
 carries an `azure` entry (`allowed_models: ["Microsoft-Decision-1.1"]`,
 `key_ids: ["*"]`, `budgets: [{ "max_limit": 100, "reset_duration": "1M" }]`),
 extended on 2026-12-16 to
-`allowed_models: ["Microsoft-Decision-1.1", "gpt-6-luna"]` (budget unchanged),
+`allowed_models: ["Microsoft-Decision-1.1", "gpt-6-luna-decisions"]` (budget unchanged),
 and `UNMANAGED_PROVIDERS` is empty. The template parity test, the override
 validator and `composeGovernanceDesiredState` still enforce
 `UNMANAGED_PROVIDERS`, so a future unmanaged provider is added there as before.
