@@ -88,36 +88,21 @@ export const agentIds = (root: string): string[] => {
 /**
  * The function role's whole inline policy.
  *
- * The Bedrock invoke grant is the inference-profile namespace rather than a
- * model list, because an agent names its own model in its own file and the
- * `global.` profiles it resolves to are account-owned and change with each
- * release. The profiles are scoped to this account; the foundation models are
- * not, because a cross-region profile routes to whichever region the model
- * lives in and AWS may add regions. No agent invokes Bedrock today, so this is
- * the ceiling for a Bedrock agent to be reviewed against, not a grant anything
- * exercises.
+ * No Bedrock grant. The agents run on Fireworks (`agents/example/agent.ts`), and
+ * a wildcard grant over the inference-profile namespace would match Delegate's
+ * tagged production profiles, letting any agent — including one added later by
+ * dropping in a directory — spend on them and bypass their cost attribution and
+ * prod/eval split. A Bedrock agent gets a grant conditioned on its own profiles,
+ * the way `deploy-infrastructure/delegate-bedrock.ts` scopes its roles, and that
+ * is a change a reviewer sees rather than an Allow sitting in the ceiling.
  *
- * Deliberately absent: the Bedrock AgentCore browser-session actions a browser
- * tool would need. There is no browser tool, and a grant no caller can exercise
- * is permission for nothing (`docs/internal-agent-framework.md`, "Deliberately
- * not in this plan").
+ * Deliberately absent for the same reason: the Bedrock AgentCore browser-session
+ * actions a browser tool would need. There is no browser tool, and a grant no
+ * caller can exercise is permission for nothing.
  */
 export const agentLambdaPolicy = (bucketArn: string, secretArn: string) => ({
   Version: "2012-10-17",
   Statement: [
-    {
-      Sid: "InvokeBedrockModels",
-      Effect: "Allow",
-      Action: [
-        "bedrock:InvokeModel",
-        "bedrock:InvokeModelWithResponseStream",
-      ],
-      Resource: [
-        "arn:aws:bedrock:*::foundation-model/*",
-        `arn:aws:bedrock:*:${INFRASTRUCTURE_ACCOUNT_ID}:inference-profile/*`,
-        `arn:aws:bedrock:*:${INFRASTRUCTURE_ACCOUNT_ID}:application-inference-profile/*`,
-      ],
-    },
     {
       Sid: "ReadWriteRunRecords",
       Effect: "Allow",
