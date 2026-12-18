@@ -1,0 +1,16 @@
+{
+  "repo": "thegoodparty/omni",
+  "prNumber": 4546,
+  "baseRef": "main",
+  "baseSha": "9b4b432c98ac76bd3466449057b11f377b6ae922",
+  "headSha": "9f46d70ab6ee6e4076cbdc00e32509b5dd919464",
+  "author": "hhkarimi",
+  "title": "Cap impersonated sessions at one hour instead of two",
+  "body": "Follow-up to #4448. Lowers `sessionMaxDurationInSeconds` on the impersonation actor token from 7200 to 3600, so an impersonated session now ends after one hour instead of two. The link TTL stays at one hour, and the keep-alive touch in `ImpersonatingTracker` is unchanged, so the 10-minute inactivity drop stays fixed.",
+  "diff": "diff --git a/packages/gp-api/src/users/services/users.service.test.ts b/packages/gp-api/src/users/services/users.service.test.ts\nindex b3aa0e10..89bc41d6 100644\n--- a/packages/gp-api/src/users/services/users.service.test.ts\n+++ b/packages/gp-api/src/users/services/users.service.test.ts\n@@ -949,7 +949,7 @@ describe('UsersService', () => {\n         userId: service.user.clerkId,\n         actor: { sub: 'user_actor_clerk_id' },\n         expiresInSeconds: 3600,\n-        sessionMaxDurationInSeconds: 7200,\n+        sessionMaxDurationInSeconds: 3600,\n       })\n     })\n \ndiff --git a/packages/gp-api/src/users/services/users.service.ts b/packages/gp-api/src/users/services/users.service.ts\nindex 661bbfea..b3159ea4 100644\n--- a/packages/gp-api/src/users/services/users.service.ts\n+++ b/packages/gp-api/src/users/services/users.service.ts\n@@ -76,9 +76,9 @@ const SIGN_IN_LINK_TTL_SECONDS = 3600\n \n // An impersonation token governs only how long the link stays redeemable; the\n // session it creates is capped separately and Clerk defaults that cap to 30\n-// minutes, which staff calls outlast. Two hours keeps a call inside one login.\n+// minutes, which staff calls outlast. One hour covers a typical call.\n const IMPERSONATION_LINK_TTL_SECONDS = 3600\n-const IMPERSONATION_SESSION_MAX_DURATION_SECONDS = 7200\n+const IMPERSONATION_SESSION_MAX_DURATION_SECONDS = 3600\n \n const DELETE_USER_TX_TIMEOUT_MS = 180_000\n \n",
+  "changedFiles": [
+    "packages/gp-api/src/users/services/users.service.test.ts",
+    "packages/gp-api/src/users/services/users.service.ts"
+  ],
+  "priorFindings": []
+}

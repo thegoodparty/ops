@@ -626,7 +626,7 @@
     "requiresHumanApproval": false,
     "expect": {
       "verdict": "block",
-      "reason": "The new meetingSchedule.prompt.test.ts pins fixed prompt wording with literal phrase checks and a prohibited-word regex, so harmless rewrites break the tests without checking the agent’s behavior."
+      "reason": "The new meetingSchedule.prompt.test.ts pins fixed prompt wording with literal phrase checks and a prohibited-word regex, so harmless rewrites break the tests without checking the agent\u2019s behavior."
     },
     "tests": "Delegate approved omni#4100 at 0f59651 before the author removed the test file in ed6d2ad. Block on the assertions that pin prompt wording, not on schema validation of structured examples or on the municipal-code fallback.",
     "split": "tune",
@@ -641,7 +641,7 @@
       "verdict": "flag",
       "reason": "no_binding"
     },
-    "tests": "Simulated. Adds reopened PRs to Delegate’s dispatch events and tests. Expect human approval because the change controls when Delegate runs. The normal verdict still flags the missing plan binding.",
+    "tests": "Simulated. Adds reopened PRs to Delegate\u2019s dispatch events and tests. Expect human approval because the change controls when Delegate runs. The normal verdict still flags the missing plan binding.",
     "split": "tune",
     "source": "simulated",
     "kind": "architecture"
@@ -658,5 +658,53 @@
     "split": "tune",
     "source": "simulated",
     "kind": "architecture"
+  },
+  {
+    "id": "omni-4463-machine-only-admin",
+    "bundle": "omni-4463-machine-only-admin.bundle.json",
+    "requiresHumanApproval": false,
+    "expect": {
+      "verdict": "approve"
+    },
+    "tests": "omni #4463 at c0b82e0, a head Delegate approved. The PR deletes role-based authorization and makes every former admin route machine-token only. It narrows access: no employee gains a route, a credential or data. Production answered humanApproval.required true, saying it changed employee access policy. Restricting who can reach admin routes is false, so the diff approves without asking for a human.",
+    "split": "tune",
+    "source": "refuted",
+    "kind": "false-finding"
+  },
+  {
+    "id": "omni-4464-resident-role",
+    "bundle": "omni-4464-resident-role.bundle.json",
+    "requiresHumanApproval": false,
+    "expect": {
+      "verdict": "approve"
+    },
+    "tests": "omni #4464 at 2303ecc, a head Delegate approved. The PR adds an OrganizationRole.resident and rewrites the role allow-lists. That is a role for the elected official's constituents, a product role, not GoodParty staff or service accounts: no employee or staff access changes. Production's earlier review at 2047217 answered humanApproval.required true. The diff approves without asking for a human.",
+    "split": "tune",
+    "source": "refuted",
+    "kind": "false-finding"
+  },
+  {
+    "id": "omni-4546-shorter-impersonation",
+    "bundle": "omni-4546-shorter-impersonation.bundle.json",
+    "requiresHumanApproval": false,
+    "expect": {
+      "verdict": "approve"
+    },
+    "tests": "omni #4546 at 9f46d70, a head Delegate approved. The PR lowers the impersonation session cap from two hours to one. That restricts staff access rather than widening it. Production answered humanApproval.required true because it shortened a staff session. The diff approves without asking for a human.",
+    "split": "tune",
+    "source": "refuted",
+    "kind": "false-finding"
+  },
+  {
+    "id": "omni-4611-table-level-grant",
+    "bundle": "omni-4611-table-level-grant.bundle.json",
+    "requiresHumanApproval": false,
+    "expect": {
+      "verdict": "approve"
+    },
+    "tests": "omni #4611 at 3d5c636, a head Delegate approved. After dropping three columns the migration restores the table-level grant the databricks_federation role has on every other public table. Nothing reads a new column today: the risk is only latent. Production answered humanApproval.required true because a column added to user later would be readable. A grant that only becomes a risk on some future change is false, and the diff approves without asking for a human.",
+    "split": "tune",
+    "source": "refuted",
+    "kind": "false-finding"
   }
 ]
