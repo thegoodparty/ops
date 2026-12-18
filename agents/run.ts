@@ -2,6 +2,7 @@ import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { PROVIDER_OPTIONS } from './providers'
+import { withRunCheckouts } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -57,6 +58,16 @@ const contextFor = <Input>(
 ): RunContext<Input> => ({ runId, instant: world.instant, input, world, log })
 
 export const runAgent = async <Input, Prompt, Output>(
+  agent: Agent<Input, Prompt, Output>,
+  request: Input,
+  log: RunContext['log'],
+  options: RunOptions<Prompt>,
+): Promise<RunResult<Output>> =>
+  // One scope per run: the checkouts it asks for are pinned until it ends, so
+  // eviction cannot delete a directory its tools are still reading.
+  withRunCheckouts(() => runAgentWithinScope(agent, request, log, options))
+
+const runAgentWithinScope = async <Input, Prompt, Output>(
   agent: Agent<Input, Prompt, Output>,
   request: Input,
   log: RunContext['log'],

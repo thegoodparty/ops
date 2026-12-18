@@ -10,6 +10,7 @@ import {
   gitRef,
   checkoutAt,
   MAX_CHECKOUTS,
+  withRunCheckouts,
   readFileTool,
   grepTool,
   globTool,
@@ -115,6 +116,19 @@ describe('checkout cache and eviction', () => {
     ])
     assert.equal(fetches, 1)
     assert.equal(a.dir, b.dir)
+  })
+
+  it('does not evict a checkout a run holds, even when a later fetch exceeds the cap', async () => {
+    // A run that fetches several repos can push the total over MAX_CHECKOUT_BYTES
+    // with its own earlier checkout still listed; eviction must skip a pinned one.
+    const fetched = await withRunCheckouts(async () => {
+      const held = await checkoutAt('o/r', sha(900), {}, noFetch)
+      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
+        await checkoutAt('o/r', sha(900 + i), {}, noFetch)
+      }
+      return held
+    })
+    assert.equal(await exists(fetched.dir), true, 'the held checkout survives while its run holds it')
   })
 
   it('does not evict a checkout a run has just asked for', async () => {
@@ -308,6 +322,24 @@ describe('refs, symlinks and diffs', () => {
     )
     const ok = await readFileTool(c).execute!({ repo, path: 'ok.txt' } as never, {} as never)
     assert.equal(String(ok).trim(), 'fine')
+  })
+
+  it('diffs a directory path written with a trailing slash', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-slash-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await writeFile(join(dir, 'a.txt'), 'a\n')
+    await git.add({ fs, dir, filepath: 'a.txt' })
+    const first = await git.commit({ fs, dir, message: 'first', author })
+    await mkdir(join(dir, 'sub'))
+    await writeFile(join(dir, 'sub', 'b.txt'), 'b\n')
+    await git.add({ fs, dir, filepath: 'sub/b.txt' })
+    const second = await git.commit({ fs, dir, message: 'add sub', author })
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(
+      await diffTool(c).execute!({ repo, from: first, to: second, path: 'sub/' } as never, {} as never),
+    )
+    assert.match(out, /sub\/b\.txt/, 'a trailing slash must not silently match nothing')
   })
 
   it('diffs a commit that adds a directory', async () => {

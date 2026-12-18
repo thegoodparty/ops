@@ -7,7 +7,8 @@ import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { diffLines } from 'diff'
-import { grepInWorker } from './regex-runner'
+import vm from 'node:vm'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 // The code an agent reads, checked out deterministically before the loop runs
 // and read with plain Node, no git binary and no shell.
@@ -62,6 +63,11 @@ export type Checkout = {
   dir: string
   // The commit the working tree is at. Every tool answers as of this.
   sha: string
+  // isomorphic-git's own cache, kept for the life of the checkout. Without it
+  // every read re-reads the pack index and reloads the pack, which on a
+  // monorepo is a few hundred MB per call. Optional so a hand-built test
+  // checkout need not make one.
+  cache?: object
 }
 
 const checkouts = new Map<string, Promise<Checkout>>()
@@ -96,6 +102,36 @@ export const HISTORY_DEPTH = 50
 
 const settled = new Map<string, Checkout>()
 
+// Checkouts a live run is holding. A run that fetches A, B and C can push the
+// total over the byte cap while fetching C — and evicting A would leave every
+// later tool call reading a deleted directory. So each run has a scope: the
+// checkouts it asks for while inside it are pinned, eviction skips pinned ones,
+// and the pin is dropped when the scope ends.
+//
+// AsyncLocalStorage rather than an explicit list because `prepare` fetches its
+// checkouts and the loop reads them in different places; the scope is the one
+// thing that covers both without threading a handle through every call.
+const runScopes = new AsyncLocalStorage<Set<string>>()
+const pins = new Map<string, number>()
+
+export const withRunCheckouts = async <T>(body: () => Promise<T>): Promise<T> => {
+  const pinned = new Set<string>()
+  try {
+    return await runScopes.run(pinned, body)
+  } finally {
+    for (const key of pinned) pins.delete(key)
+  }
+}
+
+const pin = (key: string) => {
+  const scope = runScopes.getStore()
+  if (!scope || scope.has(key)) return
+  scope.add(key)
+  pins.set(key, (pins.get(key) ?? 0) + 1)
+}
+
+const evictable = (key: string): boolean => settled.has(key) && !pins.has(key)
+
 // Drop an entry and delete its directory. Awaited so a caller that evicts to
 // free space waits for the space; the fire-and-forget version left the bytes on
 // disk while the next fetch already needed the room.
@@ -122,8 +158,9 @@ const touch = (key: string) => {
 
 const evictOldest = async () => {
   while (checkouts.size > MAX_CHECKOUTS) {
-    // Evict a settled entry in insertion order, skipping any still in flight.
-    const victim = [...checkouts.keys()].find((key) => settled.has(key))
+    // Evict a settled, unpinned entry in insertion order, skipping any still in
+    // flight and any a live run holds.
+    const victim = [...checkouts.keys()].find(evictable)
     if (victim === undefined) return
     await forget(victim)
   }
@@ -134,7 +171,7 @@ const evictToBytes = async () => {
   let total = 0
   for (const checkout of settled.values()) total += await dirBytes(checkout.dir)
   while (total > MAX_CHECKOUT_BYTES) {
-    const victim = [...checkouts.keys()].find((key) => settled.has(key))
+    const victim = [...checkouts.keys()].find(evictable)
     if (victim === undefined) return
     const entry = settled.get(victim)
     if (entry) total -= await dirBytes(entry.dir)
@@ -244,10 +281,13 @@ export const checkoutAt = async (
         `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
-    return { repo, dir, sha }
+    return { repo, dir, sha, cache: {} }
   })()
 
   checkouts.set(key, pending)
+  // A checkout this run asks for is pinned for the run's lifetime, so eviction
+  // cannot delete it while the run is still reading it.
+  pin(key)
   pending.then(
     (checkout) => settled.set(key, checkout),
     () => {},
@@ -291,7 +331,7 @@ export const resolveCommit = async (checkout: Checkout, ref: string): Promise<st
   // A full sha or an unambiguous prefix resolves by oid; a branch or tag name
   // resolves as a ref. Both are only looked up, never handed to a shell.
   let resolved: string | undefined = await git
-    .expandOid({ fs, dir: checkout.dir, oid: base })
+    .expandOid({ fs, dir: checkout.dir, cache: checkout.cache, oid: base })
     .catch(() => undefined)
   if (!resolved) {
     resolved = await git.resolveRef({ fs, dir: checkout.dir, ref: base }).catch(() => undefined)
@@ -300,7 +340,7 @@ export const resolveCommit = async (checkout: Checkout, ref: string): Promise<st
     throw new Error(`could not resolve "${ref}" in ${checkout.repo} at ${checkout.sha.slice(0, 12)}`)
   }
   for (let i = 0; i < steps; i++) {
-    const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: resolved })
+    const { commit } = await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: resolved })
     const parent = commit.parent[0]
     if (!parent) throw new Error(`"${ref}" walks past the root commit`)
     resolved = parent
@@ -374,6 +414,20 @@ export const readFileTool = (checkouts: Checkouts) =>
     },
   })
 
+// One budget for the whole grep, not one per file: a pattern that backtracks on
+// every file would otherwise cost that budget per file.
+export const GREP_BUDGET_MS = 5_000
+
+const matchLines = (re: RegExp, lines: string[], budgetMs: number): number[] => {
+  const context = vm.createContext({ re, lines, hits: [] as number[] })
+  vm.runInContext(
+    'for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) hits.push(i)',
+    context,
+    { timeout: budgetMs },
+  )
+  return vm.runInContext('hits', context) as number[]
+}
+
 export const grepTool = (checkouts: Checkouts) =>
   tool({
     description:
@@ -385,26 +439,40 @@ export const grepTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, pattern, path }) => {
       const checkout = describe(repo, checkouts)
-      // Compile once here so a malformed pattern is a clear error rather than a
-      // worker failure.
-      new RegExp(pattern)
+      const re = new RegExp(pattern)
       const prefix = path ? (path.endsWith('/') ? path : `${path}/`) : ''
-      const files = (await trackedFiles(checkout)).filter(
-        (file) => !prefix || file.startsWith(prefix) || file === path,
-      )
-      // Run in a worker with a budget: a catastrophically backtracking pattern
-      // would otherwise block the event loop, and the run's abort signal cannot
-      // fire while it is blocked.
-      const { hits, timedOut } = await grepInWorker({
-        dir: checkout.dir,
-        files,
-        pattern,
-        maxMatches: MAX_MATCHES,
-      })
-      if (timedOut) {
-        return `the pattern did not finish within the time budget; simplify it (avoid nested quantifiers like (a+)+)`
+      const hits: string[] = []
+      const deadline = Date.now() + GREP_BUDGET_MS
+      for (const file of await trackedFiles(checkout)) {
+        if (prefix && !file.startsWith(prefix) && file !== path) continue
+        let text: string
+        try {
+          text = await readFile(join(checkout.dir, file), 'utf8')
+        } catch {
+          continue
+        }
+        // A file with a NUL byte is binary and not worth reporting a match in.
+        if (text.includes('\u0000')) continue
+        const lines = text.split('\n')
+        // The match runs through `vm.runInContext` with a timeout. JavaScript's
+        // regex engine backtracks, so `^(a+)+$` blocks the event loop and the
+        // run's abort signal cannot fire while it is blocked. The host context
+        // interrupts a script that exceeds its timeout, in the same thread.
+        let matched: number[]
+        try {
+          matched = matchLines(re, lines, Math.max(deadline - Date.now(), 1))
+        } catch (error) {
+          if ((error as { code?: string }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
+            return `the pattern did not finish within the time budget; simplify it (avoid nested quantifiers like (a+)+)`
+          }
+          throw error
+        }
+        for (const index of matched) {
+          hits.push(`${file}:${index + 1}:${lines[index]}`)
+          if (hits.length >= MAX_MATCHES) return clipped(hits.join('\n'))
+        }
       }
-      return clipped(hits.map((hit) => `${hit.file}:${hit.line}:${hit.text}`).join('\n'))
+      return clipped(hits.join('\n'))
     },
   })
 
@@ -437,6 +505,7 @@ export const logTool = (checkouts: Checkouts) =>
       const entries = await git.log({
         fs,
         dir: checkout.dir,
+        cache: checkout.cache,
         ref: checkout.sha,
         depth: path ? HISTORY_DEPTH : maxCount,
       })
@@ -462,7 +531,7 @@ export const logTool = (checkouts: Checkouts) =>
 // compared by the list of its files, since `readBlob` only reads files and would
 // otherwise report "unchanged" for every commit that touched something in it.
 const pathChangedBetween = async (checkout: Checkout, oid: string, path: string): Promise<boolean> => {
-  const commits = await git.readCommit({ fs, dir: checkout.dir, oid })
+  const commits = await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid })
   const parent = commits.commit.parent[0]
   if (!parent) return true
   // The parent may be older than the fetched window (a depth-50 fetch stops
@@ -470,13 +539,13 @@ const pathChangedBetween = async (checkout: Checkout, oid: string, path: string)
   // boundary commit as touching every path, so treat its parent as unknown and
   // report "unchanged" — the commit is not in the fetched history's changes.
   const parentKnown = await git
-    .readCommit({ fs, dir: checkout.dir, oid: parent })
+    .readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: parent })
     .then(() => true, () => false)
   if (!parentKnown) return false
   const prefix = path.endsWith('/') ? path : `${path}/`
   const stateAt = async (ref: string): Promise<string> => {
     try {
-      const { oid } = await git.readBlob({ fs, dir: checkout.dir, oid: ref, filepath: path })
+      const { oid } = await git.readBlob({ fs, dir: checkout.dir, cache: checkout.cache, oid: ref, filepath: path })
       return `file:${oid}`
     } catch {
       // Not a file: list what is under it, as a directory.
@@ -485,6 +554,7 @@ const pathChangedBetween = async (checkout: Checkout, oid: string, path: string)
         await git.walk({
           fs,
           dir: checkout.dir,
+          cache: checkout.cache,
           trees: [git.TREE({ ref })],
           map: async (filepath, [entry]) => {
             if (!filepath.startsWith(prefix)) return
@@ -526,7 +596,7 @@ export const showTool = (checkouts: Checkouts) =>
         })
         return clipped(Buffer.from(blob).toString('utf8'))
       }
-      const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: target })
+      const { commit } = await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: target })
       const message = commit.message
       const parent = commit.parent[0]
       const patch = parent ? await diffTree(checkout, parent, target) : '(root commit)'
@@ -542,10 +612,15 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
   await git.walk({
     fs,
     dir: checkout.dir,
+    cache: checkout.cache,
     trees: [git.TREE({ ref: from }), git.TREE({ ref: to })],
     map: async (filepath, [a, b]) => {
       if (filepath === '.') return
-      if (only && filepath !== only && !filepath.startsWith(`${only}/`)) return
+      // Normalise a trailing slash: `path: 'agents/tools/'` would otherwise
+      // become `agents/tools//`, no file matches, and the diff reads as "no
+      // changes" for a directory that did change.
+      const dir = only?.replace(/\/+$/, '')
+      if (dir && filepath !== dir && !filepath.startsWith(`${dir}/`)) return
       const [oidA, oidB] = await Promise.all([a?.oid(), b?.oid()])
       if (oidA === oidB) return
       const [typeA, typeB] = await Promise.all([a?.type(), b?.type()])
@@ -580,7 +655,7 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
 
 const blobText = async (checkout: Checkout, entry: { oid: () => Promise<string> }): Promise<string> => {
   const oid = await entry.oid()
-  const { blob } = await git.readBlob({ fs, dir: checkout.dir, oid })
+  const { blob } = await git.readBlob({ fs, dir: checkout.dir, cache: checkout.cache, oid })
   return Buffer.from(blob).toString('utf8')
 }
 
@@ -598,7 +673,7 @@ export const diffTool = (checkouts: Checkouts) =>
       const target = await resolveCommit(checkout, to ?? from)
       const base = to
         ? await resolveCommit(checkout, from)
-        : (await git.readCommit({ fs, dir: checkout.dir, oid: target })).commit.parent[0]
+        : (await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: target })).commit.parent[0]
       if (!base) return clipped('(root commit, nothing to diff against)')
       return clipped(await diffTree(checkout, base, target, path))
     },
@@ -619,10 +694,10 @@ export const blameTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, path }) => {
       const checkout = describe(repo, checkouts)
-      const commits = await git.log({ fs, dir: checkout.dir, ref: checkout.sha, depth: HISTORY_DEPTH })
+      const commits = await git.log({ fs, dir: checkout.dir, cache: checkout.cache, ref: checkout.sha, depth: HISTORY_DEPTH })
       const at = async (oid: string): Promise<string | undefined> => {
         try {
-          const { blob } = await git.readBlob({ fs, dir: checkout.dir, oid, filepath: path })
+          const { blob } = await git.readBlob({ fs, dir: checkout.dir, cache: checkout.cache, oid, filepath: path })
           return Buffer.from(blob).toString('utf8')
         } catch {
           return undefined
@@ -658,7 +733,7 @@ export const blameTool = (checkouts: Checkouts) =>
       // truncated.
       const oldest = commits[commits.length - 1]
       if (oldest) {
-        const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: oldest.oid })
+        const { commit } = await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: oldest.oid })
         if (commit.parent.length > 0) {
           for (const [index, still] of alive.entries()) {
             if (still) owners[index] = undefined
