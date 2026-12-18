@@ -1256,13 +1256,42 @@ export const createConfigGateway = (args: {
     },
 
     listRoutingRules: async () => {
-      // `GET /api/routing/rules` answers `{ rules: [...], count }`. The legacy
-      // `/api/governance/routing-rules` path is the same handler; the canonical
-      // path is the one the pinned tag documents for new integrations.
+      // `GET /api/routing/rules` without `limit`, `offset` or `search` takes the
+      // non-paginated branch (`getRoutingRules` in
+      // `transports/bifrost-http/handlers/routing.go` at v2.9.1) and returns
+      // every rule with `total_count` equal to its length. A response whose
+      // `total_count` says there are more rules than it returned is completed
+      // page by page with `limit`/`offset` rather than read as the whole set:
+      // treating a partial page as all rules would try to recreate every
+      // declared rule (or skip pruning undeclared ones) on every deploy. A body
+      // with no `rules` array is a refusal, not an empty list, for the same
+      // reason.
       const { status, json: payload } = await call("GET", "/api/routing/rules");
       if (status !== 200) throw new GatewayFailure(status);
-      const rules = record(payload).rules;
-      return Array.isArray(rules) ? rules.map(record) : [];
+      const body = record(payload);
+      if (!Array.isArray(body.rules)) throw new GatewayFailure(status);
+      const rules = body.rules.map(record);
+      const total =
+        typeof body.total_count === "number" ? body.total_count : rules.length;
+      if (rules.length >= total) return rules;
+      const all = [...rules];
+      while (all.length < total) {
+        const query = new URLSearchParams({
+          limit: "100",
+          offset: String(all.length),
+        });
+        const page = await call(
+          "GET",
+          `/api/routing/rules?${query.toString()}`,
+        );
+        if (page.status !== 200) throw new GatewayFailure(page.status);
+        const pageRules = record(page.json).rules;
+        if (!Array.isArray(pageRules) || pageRules.length === 0) {
+          throw new GatewayFailure(page.status);
+        }
+        all.push(...pageRules.map(record));
+      }
+      return all;
     },
 
     createRoutingRule: async (body) => {
