@@ -7,6 +7,7 @@ import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { diffLines } from 'diff'
+import { grepInWorker } from './regex-runner'
 
 // The code an agent reads, checked out deterministically before the loop runs
 // and read with plain Node, no git binary and no shell.
@@ -120,7 +121,7 @@ const touch = (key: string) => {
 }
 
 const evictOldest = async () => {
-  while (checkouts.size >= MAX_CHECKOUTS) {
+  while (checkouts.size > MAX_CHECKOUTS) {
     // Evict a settled entry in insertion order, skipping any still in flight.
     const victim = [...checkouts.keys()].find((key) => settled.has(key))
     if (victim === undefined) return
@@ -229,9 +230,10 @@ export const checkoutAt = async (
     return cached
   }
 
-  await evictOldest()
-  await evictToBytes()
-
+  // Register the fetch before any await, so a concurrent call for the same key
+  // finds this promise and dedupes instead of starting a second fetch whose
+  // directory nothing would ever evict. Eviction runs after, and only touches
+  // settled entries, so it cannot evict this one.
   const pending = (async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
     try {
@@ -254,6 +256,8 @@ export const checkoutAt = async (
     if (checkouts.get(key) === pending) checkouts.delete(key)
     settled.delete(key)
   })
+  await evictOldest()
+  await evictToBytes()
   return pending
 }
 
@@ -381,28 +385,26 @@ export const grepTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, pattern, path }) => {
       const checkout = describe(repo, checkouts)
-      const re = new RegExp(pattern)
+      // Compile once here so a malformed pattern is a clear error rather than a
+      // worker failure.
+      new RegExp(pattern)
       const prefix = path ? (path.endsWith('/') ? path : `${path}/`) : ''
-      const hits: string[] = []
-      for (const file of await trackedFiles(checkout)) {
-        if (prefix && !file.startsWith(prefix) && file !== path) continue
-        let text: string
-        try {
-          text = await readFile(join(checkout.dir, file), 'utf8')
-        } catch {
-          continue
-        }
-        // A file with a NUL byte is binary and not worth reporting a match in.
-        if (text.includes('\u0000')) continue
-        const lines = text.split('\n')
-        for (const [index, line] of lines.entries()) {
-          if (re.test(line)) {
-            hits.push(`${file}:${index + 1}:${line}`)
-            if (hits.length >= MAX_MATCHES) return clipped(hits.join('\n'))
-          }
-        }
+      const files = (await trackedFiles(checkout)).filter(
+        (file) => !prefix || file.startsWith(prefix) || file === path,
+      )
+      // Run in a worker with a budget: a catastrophically backtracking pattern
+      // would otherwise block the event loop, and the run's abort signal cannot
+      // fire while it is blocked.
+      const { hits, timedOut } = await grepInWorker({
+        dir: checkout.dir,
+        files,
+        pattern,
+        maxMatches: MAX_MATCHES,
+      })
+      if (timedOut) {
+        return `the pattern did not finish within the time budget; simplify it (avoid nested quantifiers like (a+)+)`
       }
-      return clipped(hits.join('\n'))
+      return clipped(hits.map((hit) => `${hit.file}:${hit.line}:${hit.text}`).join('\n'))
     },
   })
 
