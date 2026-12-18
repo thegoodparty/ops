@@ -2,6 +2,7 @@ import { tool } from 'ai'
 import { z } from 'zod'
 import * as git from 'isomorphic-git'
 import http from 'isomorphic-git/http/node'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import * as fs from 'node:fs'
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -111,10 +112,10 @@ export const refAt = async (
 export type FetchDir = (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv) => Promise<void>
 
 // Bounded because a stalled fetch would hang `prepare` until the Lambda kills
-// the invocation, leaving no failure record. `git.fetch` has no signal of its
-// own, so the http client is wrapped: every request it makes carries the
-// timeout, and the abort surfaces as a rejected fetch, which `prepare` reports
-// as a failed run.
+// the invocation, leaving no failure record. The guarantee is the race in
+// `withTimeout`: it bounds the whole `git.fetch` call, not a single request, so a
+// body that stalls after the headers are covered too. The http wrapper is kept
+// as well so a stuck request can still be aborted at the socket.
 export const FETCH_TIMEOUT_MS = 180_000
 
 const httpWithTimeout = (ms: number) => ({
@@ -122,22 +123,44 @@ const httpWithTimeout = (ms: number) => ({
     http.request({ ...req, signal: AbortSignal.timeout(ms) }),
 })
 
+// Rejects with `message` if `promise` has not settled in `ms`. The timer is
+// cleared on settle, so it neither fires after the promise has answered nor
+// keeps the process alive beyond the bound it was given.
+export const withTimeout = <T>(promise: Promise<T>, ms: number, message: string): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+
 const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv): Promise<void> => {
   const url = `https://github.com/${repo}.git`
   await git.init({ fs, dir, defaultBranch: 'main' })
   await git.addRemote({ fs, dir, remote: 'origin', url })
-  await git.fetch({
-    fs,
-    dir,
-    http: httpWithTimeout(FETCH_TIMEOUT_MS),
-    remote: 'origin',
-    singleBranch: true,
-    depth: HISTORY_DEPTH,
-    ref: sha,
-    ...((env.GITHUB_TOKEN ?? env.GH_TOKEN)
-      ? { onAuth: () => ({ username: 'x-access-token', password: (env.GITHUB_TOKEN ?? env.GH_TOKEN)! }) }
-      : {}),
-  })
+  await withTimeout(
+    git.fetch({
+      fs,
+      dir,
+      http: httpWithTimeout(FETCH_TIMEOUT_MS),
+      remote: 'origin',
+      singleBranch: true,
+      depth: HISTORY_DEPTH,
+      ref: sha,
+      ...((env.GITHUB_TOKEN ?? env.GH_TOKEN)
+        ? { onAuth: () => ({ username: 'x-access-token', password: (env.GITHUB_TOKEN ?? env.GH_TOKEN)! }) }
+        : {}),
+    }),
+    FETCH_TIMEOUT_MS,
+    `fetching ${repo} timed out after ${FETCH_TIMEOUT_MS}ms`,
+  )
   await git.checkout({ fs, dir, ref: sha, force: true })
 }
 
@@ -149,6 +172,29 @@ const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.Pro
 // pinning. What that costs is a second fetch of the same commit when an eval's
 // three attempts run together, which is a few seconds against a process-wide
 // cache that had to be told which directories were still in use.
+// Every directory a run's `checkoutAt` calls made, so a run that fails between
+// `prepare` and its `finally` — a `prepare` that checks out one repo and then
+// throws on the next — still removes what it made. Ambient rather than passed
+// through, because `prepare` is ordinary agent code that calls `checkoutAt`
+// with no cleanup hook of its own, and concurrent runs must not see each
+// other's directories.
+const runCheckouts = new AsyncLocalStorage<Set<string>>()
+
+// Runs `fn` with a scoped list of the directories `checkoutAt` creates inside
+// it, and removes them if `fn` throws. A successful call leaves them in place:
+// the run that owns them deletes them when it ends.
+export const withCheckoutCleanup = async <T>(fn: () => Promise<T> | T): Promise<T> => {
+  const dirs = new Set<string>()
+  try {
+    return await runCheckouts.run(dirs, async () => fn())
+  } catch (error) {
+    for (const dir of dirs) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+    throw error
+  }
+}
+
 export const checkoutAt = async (
   repo: string,
   sha: string,
@@ -156,6 +202,7 @@ export const checkoutAt = async (
   fetch: FetchDir = fetchInto,
 ): Promise<Checkout> => {
   const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
+  runCheckouts.getStore()?.add(dir)
   try {
     await fetch(dir, repo, sha, env)
   } catch (error) {
@@ -321,12 +368,47 @@ export const grepTool = (checkouts: Checkouts) =>
         spent += Date.now() - started
         for (const index of matched) {
           hits.push(`${file}:${index + 1}:${lines[index]}`)
-          if (hits.length >= MAX_MATCHES) return clipped(hits.join('\n'))
+          if (hits.length > MAX_MATCHES) {
+            const note = `[truncated: matched more than ${MAX_MATCHES} lines; narrow the pattern or path]`
+            return clipped([...hits.slice(0, MAX_MATCHES), note].join('\n'))
+          }
         }
       }
       return clipped(hits.join('\n'))
     },
   })
+
+// A small glob matcher rather than `node:path`'s, whose wildcards skip any path
+// segment that starts with a dot: `**/*.yml` would omit `.github/workflows/x.yml`
+// even though the file is tracked. `*` and `?` match anything but a separator,
+// `**/` matches any number of segments (zero included), and a trailing `**`
+// matches the rest.
+const globToRegExp = (pattern: string): RegExp => {
+  let source = ''
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        if (pattern[i + 2] === '/') {
+          source += '(?:[^/]+/)*'
+          i += 2
+          continue
+        }
+        source += '.*'
+        i += 1
+        continue
+      }
+      source += '[^/]*'
+      continue
+    }
+    if (ch === '?') {
+      source += '[^/]'
+      continue
+    }
+    source += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${source}$`)
+}
 
 export const globTool = (checkouts: Checkouts) =>
   tool({
@@ -334,8 +416,13 @@ export const globTool = (checkouts: Checkouts) =>
     inputSchema: z.object({ repo: repoRef(checkouts), pattern: z.string().min(1) }),
     execute: async ({ repo, pattern }) => {
       const checkout = describe(repo, checkouts)
-      const { matchesGlob } = await import('node:path')
-      return (await trackedFiles(checkout)).filter((file) => matchesGlob(file, pattern)).slice(0, 200)
+      const re = globToRegExp(pattern)
+      const matches = (await trackedFiles(checkout)).filter((file) => re.test(file))
+      const shown = matches.slice(0, 200)
+      if (matches.length > shown.length) {
+        shown.push(`[truncated: showed 200 of ${matches.length} paths]`)
+      }
+      return shown
     },
   })
 

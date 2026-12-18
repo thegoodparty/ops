@@ -13,6 +13,8 @@ import {
   grepTool,
   globTool,
   logTool,
+  withCheckoutCleanup,
+  withTimeout,
 } from './repo'
 import type { Checkouts } from './repo'
 
@@ -64,6 +66,26 @@ describe('checkout', () => {
     assert.notEqual(fetchedInto, '', 'the fetch was given a directory')
     assert.equal(await exists(fetchedInto), false, 'a failed fetch leaves no directory behind')
   })
+
+  it('removes checkouts made by a prepare phase that then throws', async () => {
+    let made = ''
+    await assert.rejects(
+      () =>
+        withCheckoutCleanup(async () => {
+          const checkout = await checkoutAt('o/r', sha(3), {}, noFetch)
+          made = checkout.dir
+          throw new Error('the second checkout failed')
+        }),
+      /the second checkout failed/,
+    )
+    assert.notEqual(made, '')
+    assert.equal(await exists(made), false, 'a failed prepare leaves no directory behind')
+  })
+
+  it('times out a promise that never settles, and clears the timer when it does', async () => {
+    await assert.rejects(() => withTimeout(new Promise(() => {}), 10, 'fetch timed out'), /fetch timed out/)
+    assert.equal(await withTimeout(Promise.resolve('done'), 50, 'fetch timed out'), 'done')
+  })
 })
 
 // The tools read the checkout with plain Node, so a local directory is a
@@ -78,6 +100,8 @@ describe('the repo tools over a local directory', () => {
     await writeFile(join(dir, 'README.md'), '# hi\nthe needle is here\n')
     await writeFile(join(dir, 'src', 'a.ts'), 'export const thing = 1\n// needle too\n')
     await writeFile(join(dir, '.nvmrc'), '22.23.4\n')
+    await mkdir(join(dir, '.github', 'workflows'), { recursive: true })
+    await writeFile(join(dir, '.github', 'workflows', 'x.yml'), 'name: x\n')
     return { [repo]: { repo, dir, sha } } as Checkouts
   }
 
@@ -146,6 +170,33 @@ describe('the repo tools over a local directory', () => {
     const c = await fixture()
     const out = await globTool(c).execute!({ repo, pattern: '**/*.ts' } as never, {} as never)
     assert.deepEqual(out, ['src/a.ts'])
+  })
+
+  it('globs dotfiles and dot directories, which node:path would skip', async () => {
+    const c = await fixture()
+    const out = (await globTool(c).execute!({ repo, pattern: '**/*.yml' } as never, {} as never)) as string[]
+    assert.deepEqual(out, ['.github/workflows/x.yml'])
+    const all = (await globTool(c).execute!({ repo, pattern: '**/*' } as never, {} as never)) as string[]
+    assert.equal(all.includes('.nvmrc'), true)
+  })
+
+  it('notes a glob result that was capped', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-glob-cap-'))
+    for (let i = 0; i < 205; i++) {
+      await writeFile(join(dir, `f${String(i).padStart(3, '0')}.txt`), 'x\n')
+    }
+    const c = { [repo]: { repo, dir, sha: 'a'.repeat(40) } } as Checkouts
+    const out = (await globTool(c).execute!({ repo, pattern: '**/*.txt' } as never, {} as never)) as string[]
+    assert.equal(out.length, 201)
+    assert.equal(out[200], '[truncated: showed 200 of 205 paths]')
+  })
+
+  it('notes a grep result that was capped', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-grep-cap-'))
+    await writeFile(join(dir, 'many.txt'), `${'needle\n'.repeat(60)}`)
+    const c = { [repo]: { repo, dir, sha: 'a'.repeat(40) } } as Checkouts
+    const out = String(await grepTool(c).execute!({ repo, pattern: 'needle' } as never, {} as never))
+    assert.match(out, /\[truncated: matched more than 40 lines/)
   })
 
   it('names the repos a run holds when asked for one it does not', async () => {

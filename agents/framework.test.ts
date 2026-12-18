@@ -188,6 +188,42 @@ describe('the world a run builds', () => {
 })
 
 describe('onComplete', () => {
+  it('sees the run\'s checkouts before they are removed', async () => {
+    // `onComplete` acts on the same world as the loop and may read the checkout
+    // while reporting, so the directories must outlive it and still be removed.
+    const dir = mkdtempSync(join(tmpdir(), 'world-on-complete-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    let seenInHandler = false
+    let seenAfter = true
+    const agent = fakeAgent('on-complete-checkout', {
+      prepare: () => ({ input: { body: 'prepared' }, world: { checkouts: { 'x/y': checkout } } }),
+      onComplete: () => {
+        seenInHandler = existsSync(dir)
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => ({
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+            content: [{ type: 'text', text: '{"resolved":true}' }],
+            warnings: [],
+          }),
+          doStream: async () => {
+            throw new Error('not streamed')
+          },
+        }) as never,
+    })
+    seenAfter = existsSync(dir)
+    assert.equal(seenInHandler, true, 'onComplete runs before the checkout is removed')
+    assert.equal(seenAfter, false, 'the run removes the checkout afterwards')
+  })
+
   it('is skipped when the agent has none', async () => {
     // Optional because a shadow run reports to a human and a caller polling a run
     // route reads the result, so the run must complete without one rather than
