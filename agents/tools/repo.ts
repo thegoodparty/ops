@@ -181,6 +181,10 @@ const evictToBytes = async () => {
     if (victim === undefined) return
     const entry = settled.get(victim)
     if (entry) total -= await dirBytes(entry.dir)
+    // `dirBytes` is a recursive walk that yields; a concurrent run can have
+    // pinned this checkout in the meantime. Re-check before deleting, or the pin
+    // is for nothing.
+    if (!evictable(victim)) continue
     await forget(victim)
   }
 }
@@ -421,8 +425,11 @@ export const readFileTool = (checkouts: Checkouts) =>
     },
   })
 
-// One budget for the whole grep, not one per file: a pattern that backtracks on
-// every file would otherwise cost that budget per file.
+// One budget for the regex work in a whole grep, not one per file: a pattern that
+// backtracks on every file would otherwise cost that budget per file. Only the
+// time spent inside `matchLines` is charged — file reads and VM setup are not
+// the regex, and a large checkout would otherwise spend the budget on I/O and
+// then fail a harmless pattern on a one-millisecond timeout.
 export const GREP_BUDGET_MS = 5_000
 
 const matchLines = (re: RegExp, lines: string[], budgetMs: number): number[] => {
@@ -449,9 +456,13 @@ export const grepTool = (checkouts: Checkouts) =>
       const re = new RegExp(pattern)
       const prefix = path ? (path.endsWith('/') ? path : `${path}/`) : ''
       const hits: string[] = []
-      const deadline = Date.now() + GREP_BUDGET_MS
+      let spent = 0
       for (const file of await trackedFiles(checkout)) {
         if (prefix && !file.startsWith(prefix) && file !== path) continue
+        const remaining = GREP_BUDGET_MS - spent
+        if (remaining <= 0) {
+          return clipped(`${hits.join('\n')}\n[stopped: the regex used its ${GREP_BUDGET_MS}ms budget]`.trim())
+        }
         let text: string
         try {
           text = await readFile(join(checkout.dir, file), 'utf8')
@@ -466,14 +477,18 @@ export const grepTool = (checkouts: Checkouts) =>
         // run's abort signal cannot fire while it is blocked. The host context
         // interrupts a script that exceeds its timeout, in the same thread.
         let matched: number[]
+        const started = Date.now()
         try {
-          matched = matchLines(re, lines, Math.max(deadline - Date.now(), 1))
+          matched = matchLines(re, lines, remaining)
         } catch (error) {
           if ((error as { code?: string }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
-            return `the pattern did not finish within the time budget; simplify it (avoid nested quantifiers like (a+)+)`
+            // Keep what was already found: the earlier files did match.
+            const note = `the pattern did not finish within the time budget; simplify it (avoid nested quantifiers like (a+)+)`
+            return clipped([...hits, note].join('\n'))
           }
           throw error
         }
+        spent += Date.now() - started
         for (const index of matched) {
           hits.push(`${file}:${index + 1}:${lines[index]}`)
           if (hits.length >= MAX_MATCHES) return clipped(hits.join('\n'))
