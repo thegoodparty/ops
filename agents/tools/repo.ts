@@ -163,7 +163,8 @@ export const refAt = async (
     accept: 'application/vnd.github+json',
     'user-agent': 'goodparty-ops-agents',
   }
-  if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`
+  const token = env.GITHUB_TOKEN ?? env.GH_TOKEN
+  if (token) headers.authorization = `Bearer ${token}`
   const url = `https://api.github.com/repos/${repo}/commits?per_page=1&until=${encodeURIComponent(instant)}`
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(60_000) })
   if (!response.ok) {
@@ -183,6 +184,18 @@ export const refAt = async (
 // a test passes its own so the cache can be exercised without the network.
 export type FetchDir = (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv) => Promise<void>
 
+// Bounded because a stalled fetch would hang `prepare` until the Lambda kills
+// the invocation, leaving no failure record. `git.fetch` has no signal of its
+// own, so the http client is wrapped: every request it makes carries the
+// timeout, and the abort surfaces as a rejected fetch, which `prepare` reports
+// as a failed run.
+export const FETCH_TIMEOUT_MS = 180_000
+
+const httpWithTimeout = (ms: number) => ({
+  request: (req: Parameters<typeof http.request>[0]) =>
+    http.request({ ...req, signal: AbortSignal.timeout(ms) }),
+})
+
 const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv): Promise<void> => {
   const url = `https://github.com/${repo}.git`
   await git.init({ fs, dir, defaultBranch: 'main' })
@@ -190,13 +203,13 @@ const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.Pro
   await git.fetch({
     fs,
     dir,
-    http,
+    http: httpWithTimeout(FETCH_TIMEOUT_MS),
     remote: 'origin',
     singleBranch: true,
     depth: HISTORY_DEPTH,
     ref: sha,
-    ...(env.GITHUB_TOKEN
-      ? { onAuth: () => ({ username: 'x-access-token', password: env.GITHUB_TOKEN }) }
+    ...((env.GITHUB_TOKEN ?? env.GH_TOKEN)
+      ? { onAuth: () => ({ username: 'x-access-token', password: (env.GITHUB_TOKEN ?? env.GH_TOKEN)! }) }
       : {}),
   })
   await git.checkout({ fs, dir, ref: sha, force: true })
@@ -325,8 +338,13 @@ const trackedFiles = async (checkout: Checkout): Promise<string[]> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (entry.name === '.git' || entry.name === 'node_modules') continue
       const full = join(dir, entry.name)
-      if (entry.isDirectory()) await walk(full)
-      else files.push(relative(checkout.dir, full))
+      if (entry.isDirectory()) {
+        await walk(full)
+        continue
+      }
+      // Only regular files. A committed symlink is listed as a file by the
+      // dirent and followed by `readFile`, so grep/glob must not see it.
+      if (entry.isFile()) files.push(relative(checkout.dir, full))
     }
   }
   await walk(checkout.dir)
@@ -445,6 +463,14 @@ const pathChangedBetween = async (checkout: Checkout, oid: string, path: string)
   const commits = await git.readCommit({ fs, dir: checkout.dir, oid })
   const parent = commits.commit.parent[0]
   if (!parent) return true
+  // The parent may be older than the fetched window (a depth-50 fetch stops
+  // mid-history). Compare against an object we do not have would report the
+  // boundary commit as touching every path, so treat its parent as unknown and
+  // report "unchanged" — the commit is not in the fetched history's changes.
+  const parentKnown = await git
+    .readCommit({ fs, dir: checkout.dir, oid: parent })
+    .then(() => true, () => false)
+  if (!parentKnown) return false
   const prefix = path.endsWith('/') ? path : `${path}/`
   const stateAt = async (ref: string): Promise<string> => {
     try {
@@ -520,8 +546,16 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
       if (only && filepath !== only && !filepath.startsWith(`${only}/`)) return
       const [oidA, oidB] = await Promise.all([a?.oid(), b?.oid()])
       if (oidA === oidB) return
-      if (oidA && oidB && a && b && (await a.type()) === 'tree' && (await b.type()) === 'tree') return
-      const [blobA, blobB] = await Promise.all([oidA ? blobText(checkout, a!) : undefined, oidB ? blobText(checkout, b!) : undefined])
+      const [typeA, typeB] = await Promise.all([a?.type(), b?.type()])
+      // A directory is not a change of its own: its files are walked separately.
+      // A tree that exists on only one side (an added or removed directory)
+      // would otherwise be handed to `readBlob` and throw, so skip it too — its
+      // files appear as added or deleted entries of their own.
+      if (typeA === 'tree' || typeB === 'tree') return
+      const [blobA, blobB] = await Promise.all([
+        typeA ? blobText(checkout, a!) : undefined,
+        typeB ? blobText(checkout, b!) : undefined,
+      ])
       changes.push({ path: filepath, before: blobA, after: blobB })
     },
   })
@@ -613,6 +647,20 @@ export const blameTool = (checkouts: Checkouts) =>
             continue
           }
           owners[index] = label
+        }
+      }
+      // A line still alive at the oldest fetched commit was there before the
+      // window: the commit that introduced it is not in the history we have, so
+      // it is unattributed rather than owned by the boundary commit. That
+      // commit is the shallow root, so it exists only when the window is
+      // truncated.
+      const oldest = commits[commits.length - 1]
+      if (oldest) {
+        const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: oldest.oid })
+        if (commit.parent.length > 0) {
+          for (const [index, still] of alive.entries()) {
+            if (still) owners[index] = undefined
+          }
         }
       }
       return clipped(

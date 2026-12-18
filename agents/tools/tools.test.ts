@@ -280,19 +280,43 @@ describe('refs, symlinks and diffs', () => {
     assert.equal(String(ok).trim(), 'fine')
   })
 
+  it('diffs a commit that adds a directory', async () => {
+    // A tree present on only one side must not be read as a blob.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-adddir-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await writeFile(join(dir, 'a.txt'), 'a\n')
+    await git.add({ fs, dir, filepath: 'a.txt' })
+    const first = await git.commit({ fs, dir, message: 'first', author })
+    await mkdir(join(dir, 'sub'))
+    await writeFile(join(dir, 'sub', 'b.txt'), 'b\n')
+    await git.add({ fs, dir, filepath: 'sub/b.txt' })
+    const second = await git.commit({ fs, dir, message: 'add dir', author })
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never))
+    assert.match(out, /sub\/b\.txt/)
+  })
+
   it('logs commits that touched a directory, not only a file', async () => {
+    // A non-root commit edits a file under pkg/, so the directory-listing branch
+    // is what finds it; a following commit touches something else. `add pkg` is
+    // a root commit and would match without the branch at all.
     const dir = await mkdtemp(join(tmpdir(), 'repo-dir-'))
     const author = { name: 't', email: 't@t' }
     await git.init({ fs, dir, defaultBranch: 'main' })
+    await writeFile(join(dir, 'readme.md'), 'r\n')
+    await git.add({ fs, dir, filepath: 'readme.md' })
+    await git.commit({ fs, dir, message: 'init', author })
     await mkdir(join(dir, 'pkg'))
     await writeFile(join(dir, 'pkg', 'a.txt'), 'a\n')
     await git.add({ fs, dir, filepath: 'pkg/a.txt' })
-    await git.commit({ fs, dir, message: 'add pkg', author })
+    await git.commit({ fs, dir, message: 'edit pkg', author })
     await writeFile(join(dir, 'other.txt'), 'x\n')
     await git.add({ fs, dir, filepath: 'other.txt' })
-    const second = await git.commit({ fs, dir, message: 'touch other', author })
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const head = await git.commit({ fs, dir, message: 'touch other', author })
+    const c = { [repo]: { repo, dir, sha: head } } as Checkouts
     const out = String(await logTool(c).execute!({ repo, path: 'pkg', maxCount: 5 } as never, {} as never))
-    assert.match(out, /add pkg/)
+    assert.match(out, /edit pkg/)
+    assert.doesNotMatch(out, /touch other/)
   })
 })
