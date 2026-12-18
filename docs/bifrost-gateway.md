@@ -876,7 +876,9 @@ they diverged rather than averaging them:
   `config.test.ts` and `vk-mint-template.test.ts` keep enforcing it from both
   sides: every served Fireworks name must resolve on the wire to
   `accounts/fireworks/routers/<model>-us`, every alias target too, and the
-  endpoint must be the US host.
+  endpoint must be the US host. The only Spot wire id allowed is
+  `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` (Amended
+  2026-12-18 below).
 
   **Amended 2026-12-15: the pinned dated release is now `1214`.**
   `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us` replaced `1017` one
@@ -907,6 +909,22 @@ they diverged rather than averaging them:
   where this gateway asserts 1 048 576 / 393 216 for the same release. Nothing
   in the repo says the swarm's pair was chosen; it came from the `1017` row
   that also carried it, and it is left alone in this change.
+
+  **Amended 2026-12-18: the role defaults prefer the US-only Spot router.**
+  `worker-default` and `coordinator-default` now resolve to
+  `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` with the served
+  catalog-named Spot alias
+  `accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot` as their
+  `model_name` and metadata sibling. A `governance.routing_rules` entry matching
+  the two role names targets `fireworks` (keeping the incoming name, so its key
+  alias resolves to Spot) with a fallback naming
+  `fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us`; the
+  complexity-pilot router's SIMPLE target (`worker-default`) carries the same
+  fallback chain because a router target's fallbacks replace the rule's. The US
+  Spot router is a US-only router on the same US endpoint and is priced at 50%
+  of Standard; capacity is best-effort and returns 429 or 503, which Bifrost
+  classifies as retryable and falls over after the provider retry budget
+  (`max_retries: 2`).
 
 - **Bedrock moved to `global.` profiles on 2026-11-04, reversing the earlier
   US-geo convention.** Every entry in the list is a `global.` cross-region
@@ -1248,12 +1266,14 @@ the catalog says. A bare group is bounded by the thirty-minute
 unconditional cadence is accepted because the alternative is the gateway's own
 hourly sync worker, which is up to a day of $0 requests.
 
-Names that inherit their metadata are one group. `config.json` serves three
-Fireworks rows for one wire id — the catalog-named `models/...-us` id and the two
-role aliases `worker-default` and `coordinator-default` — and only the
-catalog-named one has a datasheet row; the other two are bare by design and
-`gp-pi` copies the window and price across from the sibling sharing their alias
-target ([`bifrost-fireworks-model-metadata.md`](./bifrost-fireworks-model-metadata.md),
+Names that inherit their metadata are one group. `config.json` serves four
+Fireworks catalog-named rows for two wire ids — the standard US id
+`models/...-1214-us` (with `router-default` sharing its wire id) and the US Spot
+id `models/...-1214-us-spot` (with the two role aliases `worker-default` and
+`coordinator-default` sharing its wire id) — and only the catalog-named row of
+each wire id is enriched; the role aliases are bare by design and `gp-pi`
+copies the window and price across from the sibling sharing their alias target
+([`bifrost-fireworks-model-metadata.md`](./bifrost-fireworks-model-metadata.md),
 decision 9 of [`bifrost-model-aliases.md`](./bifrost-model-aliases.md)). So the
 check groups ids by the row they are expected to inherit (an alias's
 `model_name`, which is also what `resolvePricing` uses for cost) and calls a group
@@ -1291,8 +1311,9 @@ knows itself, from a committed file, and retires them when upstream carries them
   has no row for this model), a `reason` for the reviewer, and a `pricing_patch`
   of the fields asserted: `context_length`, `max_input_tokens`,
   `max_output_tokens` and the cost fields. Empty is where the deployment wants
-  to be; the state today is one entry, for the Fireworks 1214 model the datasheet
-  does not carry yet (`docs/bifrost-fireworks-model-metadata.md`, last section).
+  to be; the state today is two entries, for the Fireworks 1214 standard and US
+  Spot catalog names, neither of which the datasheet carries under the served
+  `models/...` name (`docs/bifrost-fireworks-model-metadata.md`, last section).
   `azure/gpt-6-luna`, added 2026-12-16, carries a `chat` datasheet row and a
   decision lookup retries that row, so it needs no override; it is served as
   `azure/gpt-6-luna-decisions`, a name pi's catalogue knows only as a

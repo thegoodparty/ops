@@ -157,14 +157,16 @@ aliases: models/deepseek-v4p1-flash-1017-us ->
 The router id is no longer served under its own name. That is the shape of the
 change this document records. The key also serves the two role aliases
 `worker-default` and `coordinator-default`, added on top of it by the plan in
-[`bifrost-model-aliases.md`](./bifrost-model-aliases.md). Both have the same
-`model_id` and `model_name`, so `/v1/models` lists three Fireworks rows for one
-wire id. Only the catalog-named row is enriched, as below. The two role rows
-come back **without metadata** (no row exists for them in the datasheet, and
-the lookup is by listed name, then by the alias's wire id), so on their own they
-show as 128K / $0 in pi. They are safe only because `gp-pi` copies the context
-window and price from the catalog-named sibling that shares their `alias` value
-(decision 9 and item I of that plan). Run on the v2.3.0 code
+[`bifrost-model-aliases.md`](./bifrost-model-aliases.md). Since the Spot
+amendment below they resolve to the US Spot router
+(`accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot` is their catalog
+sibling) and `router-default` stays on the standard US wire id. Only the
+catalog-named row of each wire id is enriched, as below. The role rows come back
+**without metadata** (no row exists for them in the datasheet, and the lookup is
+by listed name, then by the alias's wire id), so on their own they show as 128K /
+$0 in pi. They are safe only because `gp-pi` copies the context window and price
+from the catalog-named sibling that shares their `alias` value (decision 9 and
+item I of that plan). Run on the v2.3.0 code
 (`listModelsByKey`, then the lookup and `ApplyModelInfo` the handler uses, over
 the 2026-10-30 datasheet), the entry is:
 
@@ -387,7 +389,10 @@ any fireworks id: `https://getbifrost.ai/datasheet` on 2026-12-15 had
 So the new model is exactly the case this document describes: one entry in
 `deploy-workbench/bifrost/model-metadata-overrides.json` with
 `is_custom: true`, asserting context and `max_input_tokens` 1,048,576, output
-393,216, $0.225/M input, $0.90/M output and $0.0045/M cached input. The base
+393,216, $0.225/M input, $0.90/M output and $0.0045/M cached input. A second
+entry, added 2026-12-18 for the Spot amendment, asserts the same window and
+50% of those rates ($0.1125 / $0.00225 / $0.45 per 1M) for the served Spot
+catalog name. The base
 rates are Fireworks' published $0.15 / $0.003 / $0.60 per 1M for 1214, read off
 its model page
 (`https://fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214`, created
@@ -414,3 +419,24 @@ not. Run again on 2026-12-15 with one shared body:
 `...-1017-us` 401, `...-1214` (global) 401, and `...-1214-us-us`,
 `...-1214-use`, `...-1214-usp`, `...-1017-usx` and
 `...kimi-k3-zzz-us` 404.
+
+## Amendment, 2026-12-18: the role defaults prefer the US Spot router
+
+The role aliases `worker-default` and `coordinator-default` now resolve to
+`accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot`, with the served
+catalog name `accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot` as
+their metadata sibling. Fireworks Spot is 50% of Standard, best-effort, and
+returns 429 or 503 when capacity is unavailable
+(`docs.fireworks.ai/guides/spot-serverless.md`). A global routing rule matches
+the two role names and falls back to the standard served catalog name
+(`fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us`) after
+exhausting the provider retry budget, so the gateway prefers Spot per request
+and fails over to the standard US router without a gp-pi change. The Spot entry
+is imputed at half the deployed standard 1214 US numbers: $0.1125 input / $0.00225
+cached / $0.45 output per 1M (0.0000001125 / 0.00000000225 / 0.00000045 per
+token). On 2026-12-18 the datasheet carries
+`fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` at
+9.375e-8 / 1.875e-9 / 3.75e-7 (50% of the published standard US row) and
+`.../routers/deepseek-v4p1-flash-1214-us` at 0.1875 / 0.00375 / 0.75 per 1M, but
+neither is under the served `models/...` name, so both overrides stay
+`is_custom: true` until a later change or upstream row covers the served names.

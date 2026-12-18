@@ -7,6 +7,7 @@ import {
   differingFrameworkFields,
   differingKeyFields,
   differingProviderFields,
+  differingRoutingRuleFields,
   liveConfigDesiredState,
   type ConfigGateway,
 } from "./config-convergence-core";
@@ -55,6 +56,16 @@ const CONFIG = {
       admin_username: "env.BIFROST_ADMIN_USERNAME",
       admin_password: "env.BIFROST_ADMIN_PASSWORD",
     },
+    routing_rules: [
+      {
+        name: "role-default-spot",
+        cel_expression: 'model == "worker-default"',
+        targets: [{ provider: "fireworks", weight: 1 }],
+        fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+        scope: "global",
+        priority: 0,
+      },
+    ],
   },
   providers: {
     fireworks: {
@@ -100,11 +111,31 @@ const harness = (options: {
   failPutConfig?: boolean;
   failPutProvider?: boolean;
   failPutKey?: boolean;
+  failRoutingRule?: boolean;
   failSync?: boolean;
+  routingRules?: Array<Record<string, unknown>>;
 }) => {
   const configPuts: Array<Record<string, unknown>> = [];
   const providerPuts: Array<{ provider: string; body: Record<string, unknown> }> = [];
   const keyPuts: Array<{ provider: string; id: string; body: Record<string, unknown> }> = [];
+  const routingRuleCreates: Array<Record<string, unknown>> = [];
+  const routingRuleUpdates: Array<{ id: string; body: Record<string, unknown> }> = [];
+  const routingRuleDeletes: string[] = [];
+  let routingRules: Array<Record<string, unknown>> =
+    options.routingRules ?? [
+      {
+        id: "rule-role-default-spot",
+        name: "role-default-spot",
+        description: "",
+        enabled: true,
+        chain_rule: false,
+        cel_expression: 'model == "worker-default"',
+        targets: [{ provider: "fireworks", weight: 1 }],
+        fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+        scope: "global",
+        priority: 0,
+      },
+    ];
   let pricingSyncs = 0;
 
   const gateway: ConfigGateway = {
@@ -138,6 +169,27 @@ const harness = (options: {
       if (options.failPutKey) throw new Error("PUT /api/providers/keys refused");
       keyPuts.push({ provider, id, body });
     },
+    listRoutingRules: async () => routingRules,
+    createRoutingRule: async (body) => {
+      if (options.failRoutingRule) throw new Error("POST /api/routing/rules refused");
+      routingRuleCreates.push(body);
+      routingRules = [
+        ...routingRules,
+        { id: `created-${routingRules.length + 1}`, ...body },
+      ];
+    },
+    updateRoutingRule: async (id, body) => {
+      if (options.failRoutingRule) throw new Error("PUT /api/routing/rules refused");
+      routingRuleUpdates.push({ id, body });
+      routingRules = routingRules.map((rule) =>
+        rule.id === id ? { ...rule, ...body } : rule,
+      );
+    },
+    deleteRoutingRule: async (id) => {
+      if (options.failRoutingRule) throw new Error("DELETE /api/routing/rules refused");
+      routingRuleDeletes.push(id);
+      routingRules = routingRules.filter((rule) => rule.id !== id);
+    },
     forcePricingSync: async () => {
       if (options.failSync) throw new Error("POST /api/pricing/force-sync refused");
       pricingSyncs++;
@@ -149,6 +201,9 @@ const harness = (options: {
     configPuts,
     providerPuts,
     keyPuts,
+    routingRuleCreates,
+    routingRuleUpdates,
+    routingRuleDeletes,
     pricingSyncs: () => pricingSyncs,
   };
 };
@@ -197,8 +252,12 @@ describe("the desired state, from the committed file", () => {
 
     assert.deepEqual(
       desired.skipped.map((entry) => `${entry.path}:${entry.reason}`),
-      ["$schema:no-runtime-effect", "governance:env-reference"],
+      ["$schema:no-runtime-effect", "governance.auth_config:env-reference"],
     );
+    assert.equal(desired.routingRules?.length, 1, "routing_rules is converged through its own routes");
+    assert.deepEqual(desired.routingRules?.[0].fallbacks, [
+      "fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+    ]);
   });
 
   it("carries the key fields the plan's split table names, and no value", () => {
@@ -235,9 +294,9 @@ describe("the live path list and this loop agree, except where they cannot", () 
   it("names the one section whose classification and convergence disagree", () => {
     const desired = liveConfigDesiredState(readBifrostConfig());
     assert.deepEqual(
-      desired.skipped.find((entry) => entry.path === "governance"),
-      { path: "governance", reason: "env-reference" },
-      "config.json's governance block holds env. references only the task resolves",
+      desired.skipped.find((entry) => entry.path === "governance.auth_config"),
+      { path: "governance.auth_config", reason: "env-reference" },
+      "config.json's governance.auth_config block holds env. references only the task resolves",
     );
     // Step 1's list says live; this loop refuses. Both statements are true, and
     // the consequence is that an edit to the block applies nowhere. Pinned here
@@ -379,6 +438,53 @@ describe("the diff", () => {
     );
   });
 
+  it("treats a routing rule's targets and fallbacks as comparable sets", () => {
+    const desired = {
+      name: "role-default-spot",
+      description: "spot then standard",
+      enabled: true,
+      chain_rule: false,
+      cel_expression: 'model == "worker-default"',
+      targets: [{ provider: "fireworks", weight: 1 }],
+      fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+      scope: "global",
+      priority: 0,
+    };
+    assert.deepEqual(
+      differingRoutingRuleFields(desired, {
+        name: "role-default-spot",
+        description: "spot then standard",
+        enabled: true,
+        chain_rule: false,
+        cel_expression: 'model == "worker-default"',
+        targets: [{ provider: "fireworks", weight: 1 }],
+        fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+        scope: "global",
+        priority: 0,
+      }),
+      [],
+      "the gateway's echo of the same rule must not differ every deploy",
+    );
+    assert.deepEqual(
+      differingRoutingRuleFields(desired, {
+        cel_expression: 'model == "worker-default"',
+        targets: [{ provider: "fireworks", weight: 1 }],
+        fallbacks: [],
+      }),
+      ["description", "fallbacks"],
+      "a missing fallback chain is a difference, and an echoed default description is not a match",
+    );
+    // A rule pointing at the Spot name target differs from the same rule without
+    // an explicit model, which keeps the incoming name.
+    assert.deepEqual(
+      differingRoutingRuleFields(
+        { ...desired, targets: [{ provider: "fireworks", model: "worker-default", weight: 1 }] },
+        { ...desired },
+      ),
+      ["targets"],
+    );
+  });
+
   it("does not count a key's resolved alias extras as a difference", () => {
     // The gateway carries an alias's resolved region and provider sub-configs,
     // none of which git owns. Only the fields the file names are compared.
@@ -419,7 +525,7 @@ describe("the loop", () => {
     // The client config matches; the one provider write is skipped because the
     // fake lists no providers, and both keys come back not-present.
     assert.deepEqual(configPuts, []);
-    assert.equal(result.unchanged, 1);
+    assert.equal(result.unchanged, 2, "the client config and the routing rule already match");
     assert.deepEqual(
       result.skipped.filter((entry) => entry.reason === "not-present").length,
       4,
@@ -736,6 +842,103 @@ describe("the loop", () => {
     );
   });
 
+  it("creates, updates and deletes routing rules to match the file", async () => {
+    const declared = liveConfigDesiredState(
+      JSON.stringify({
+        governance: {
+          routing_rules: [
+            {
+              name: "role-default-spot",
+              cel_expression: 'model == "worker-default"',
+              targets: [{ provider: "fireworks", weight: 1 }],
+              fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+              priority: 0,
+            },
+          ],
+        },
+      }),
+    );
+
+    const created = harness({ routingRules: [] });
+    const createResult = await convergeConfig({ gateway: created.gateway, desired: declared });
+    assert.equal(createResult.changed, 1);
+    assert.deepEqual(created.routingRuleCreates, [
+      {
+        name: "role-default-spot",
+        description: "",
+        enabled: true,
+        chain_rule: false,
+        cel_expression: 'model == "worker-default"',
+        targets: [{ weight: 1, provider: "fireworks" }],
+        fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+        scope: "global",
+        priority: 0,
+      },
+    ]);
+
+    const updated = harness({
+      routingRules: [
+        {
+          id: "rule-1",
+          name: "role-default-spot",
+          description: "",
+          enabled: true,
+          chain_rule: false,
+          cel_expression: 'model == "worker-default"',
+          targets: [{ provider: "fireworks", weight: 1 }],
+          fallbacks: [],
+          scope: "global",
+          priority: 0,
+        },
+      ],
+    });
+    const updateResult = await convergeConfig({ gateway: updated.gateway, desired: declared });
+    assert.equal(updateResult.changed, 1);
+    assert.equal(updated.routingRuleUpdates.length, 1);
+    assert.equal(updated.routingRuleUpdates[0].id, "rule-1");
+    assert.deepEqual(updated.routingRuleUpdates[0].body.fallbacks, [
+      "fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+    ]);
+
+    const unchanged = harness({
+      routingRules: [
+        {
+          id: "rule-1",
+          name: "role-default-spot",
+          description: "",
+          enabled: true,
+          chain_rule: false,
+          cel_expression: 'model == "worker-default"',
+          targets: [{ provider: "fireworks", weight: 1 }],
+          fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+          scope: "global",
+          priority: 0,
+        },
+      ],
+    });
+    const unchangedResult = await convergeConfig({ gateway: unchanged.gateway, desired: declared });
+    assert.equal(unchangedResult.changed, 0);
+    assert.equal(unchangedResult.unchanged, 1);
+    assert.deepEqual(unchanged.routingRuleUpdates, []);
+
+    const pruned = harness({
+      routingRules: [
+        {
+          id: "rule-old",
+          name: "old-rule",
+          cel_expression: "true",
+          targets: [{ provider: "fireworks", weight: 1 }],
+          scope: "global",
+          priority: 0,
+        },
+      ],
+    });
+    const prunedResult = await convergeConfig({ gateway: pruned.gateway, desired: declared });
+    assert.equal(prunedResult.changed, 2, "one delete and one create");
+    assert.deepEqual(pruned.routingRuleDeletes, ["rule-old"]);
+    assert.equal(pruned.routingRuleCreates.length, 1);
+  });
+
   it("never creates a provider or a key", async () => {
     const { gateway, providerPuts, keyPuts } = harness({});
     const result = await convergeConfig({
@@ -795,7 +998,7 @@ describe("a provider the running gateway does not have", () => {
       ],
     );
     assert.equal(result.changed, 0);
-    assert.equal(result.unchanged, 1, "the client config still matches");
+    assert.equal(result.unchanged, 2, "the client config and the routing rule still match");
   });
 
   it("still fails the run on a 5xx from the key list, which is an outage", async () => {

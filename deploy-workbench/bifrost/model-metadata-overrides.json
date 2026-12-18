@@ -18,6 +18,8 @@
 
     "Empty is where the deployment wants to be: {\"entries\": [], \"retired\": []} means every model the workbench set serves is described by upstream's datasheet, and nothing is left asserted here. An entry is a deliberate, temporary assertion about a model upstream does not describe correctly yet, and it is here only until upstream does.",
     "",
+    "2026-12-18: upstream's datasheet now carries rows for the 1214 router wire ids (including routers/deepseek-v4p1-flash-1214-us-spot at 50% of Standard), but not under the served catalog names models/...-us and models/...-us-spot, so both entries remain is_custom: true; the Spot entry is exactly half the deployed standard row.",
+    "",
     "Shape, as it is written:",
     "  { \"provider\": \"bedrock\", \"model\": \"global.amazon.example-1.0\", \"mode\": \"chat\", \"is_custom\": true, \"reason\": \"Bedrock model card: 1M input, 128K output; $1.00/$3.00 per 1M\", \"pricing_patch\": { \"context_length\": 1000000, \"max_input_tokens\": 1000000, \"max_output_tokens\": 131072, \"input_cost_per_token\": 0.000001, \"output_cost_per_token\": 0.000003 } }"
   ],
@@ -27,7 +29,7 @@
       "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
       "mode": "chat",
       "is_custom": true,
-      "reason": "Fireworks' model page for the dated release (fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214, created 2026-12-14): serverless $0.15 input / $0.003 cached input / $0.60 output per 1M, window shown as 1040k. docs.fireworks.ai/serverless/us-only-serverless.md prices a launched US-only model at 1.5x the base rate, so through the -us router: $0.225 / $0.0045 / $0.90. The serverless pricing table carries no 1214 row yet, so the US figure here is that documented policy applied to the published base rate, not a published US row: correct this entry if the table lands a different number. The window and output cap (1,048,576 / 393,216) are the family values from the datasheet's 1017 row, which is the same display as this model's page, because the datasheet has no row for 1214 under any fireworks id; its proxied rows for the weights (huggingface/fireworks-ai, openrouter) agree on $0.15 input and $0.60 output but do not enrich a fireworks listing. This entry exists because the datasheet carries no fireworks row at all on 2026-12-15.",
+      "reason": "Fireworks' model page for the dated release (fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214, created 2026-12-14): serverless $0.15 input / $0.003 cached input / $0.60 output per 1M, window shown as 1040k. docs.fireworks.ai/serverless/us-only-serverless.md prices a launched US-only model at 1.5x the base rate, so through the -us router: $0.225 / $0.0045 / $0.90. The serverless pricing table (checked 2026-12-18) now carries a 1214 US row at $0.1875 / $0.00375 / $0.75 (1.25x rather than 1.5x) and the datasheet carries rows for the wire ids routers/deepseek-v4p1-flash-1214-us and routers/deepseek-v4p1-flash-1214-us-spot, but neither is under the served catalog name models/...-us or models/...-us-spot that /v1/models and model_name lookup use. This entry describes the served models/...-us name and holds the deployed standard numbers (the 1.5x policy figure); the Spot entry below is half of these deployed numbers, so Spot stays exactly 50% of the standard row this deployment logs. The window and output cap (1,048,576 / 393,216) are the family values from the datasheet's 1017 row, the same display as this model's page.",
       "pricing_patch": {
         "context_length": 1048576,
         "max_input_tokens": 1048576,
@@ -35,6 +37,21 @@
         "input_cost_per_token": 0.000000225,
         "output_cost_per_token": 0.0000009,
         "cache_read_input_token_cost": 0.0000000045
+      }
+    },
+    {
+      "provider": "fireworks",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
+      "mode": "chat",
+      "is_custom": true,
+      "reason": "The US-only Spot router the role aliases resolve to. Fireworks Spot is 50% of the Standard price (docs.fireworks.ai/guides/spot-serverless.md), so this is half the deployed 1214 US numbers above: $0.225 input / 2 = $0.1125, $0.0045 cached / 2 = $0.00225, $0.90 output / 2 = $0.45 per 1M (1.125e-7 / 2.25e-9 / 4.5e-7 per token, input / cached / output). The datasheet carries the wire-id row fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot at 9.375e-8 / 1.875e-9 / 3.75e-7 (50% of the published standard US row), checked 2026-12-18, but carries no row under the served catalog name models/...-us-spot that /v1/models and model_name lookup use; this entry describes that served name and pins it to 50% of the deployed standard row. The window and output cap are the 1,048,576 / 393,216 family values from the 1214 US row.",
+      "pricing_patch": {
+        "context_length": 1048576,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 393216,
+        "input_cost_per_token": 0.0000001125,
+        "output_cost_per_token": 0.00000045,
+        "cache_read_input_token_cost": 0.00000000225
       }
     }
   ],

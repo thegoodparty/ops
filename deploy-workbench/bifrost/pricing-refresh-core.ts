@@ -65,11 +65,13 @@
  * truthiness is the test, so a genuinely free model (a price of `0`) is not
  * something this loop would fight forever.
  *
- * The grouping is the load-bearing part. `config.json` serves four Fireworks
- * rows for one wire id — the catalog-named `models/...-us` id and the three role
- * aliases `worker-default`, `coordinator-default` and `router-default` — and only the catalog-named
- * one has a datasheet row; the other two are bare **by design** and gp-pi copies
- * the window and price across from the sibling sharing their alias target
+ * The grouping is the load-bearing part. `config.json` serves Fireworks
+ * catalog-named rows for two wire ids — `models/...-us` and `models/...-us-spot`
+ * — with role aliases sharing each wire id (the role defaults resolve to Spot
+ * and `router-default` to the standard US router), and only the catalog-named
+ * row of each wire id has a datasheet row under the served name; the role
+ * aliases are bare **by design** and gp-pi copies the window and price across
+ * from the sibling sharing their alias target
  * (`docs/bifrost-fireworks-model-metadata.md`, "The bug", and decision 9 of
  * `docs/bifrost-model-aliases.md`). A check that required every listed name to
  * be enriched would fail on every tick for a state the deployment intends. So

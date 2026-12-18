@@ -150,6 +150,59 @@ describe("the config gateway over real HTTP", () => {
     assert.equal(await gateway().listProviderKeys("bedrock"), null);
   });
 
+  it("reads all routing rules, following pages when total_count says there are more", async () => {
+    // The bare route takes the non-paginated branch at the pinned tag and
+    // returns every rule; a response that reports more rules than it carried is
+    // completed page by page rather than read as the whole set.
+    reset([
+      {
+        status: 200,
+        body: {
+          rules: [{ id: "rule-1", name: "one", cel_expression: "true" }],
+          count: 1,
+          total_count: 2,
+          limit: 1,
+          offset: 0,
+        },
+      },
+      {
+        status: 200,
+        body: {
+          rules: [{ id: "rule-2", name: "two", cel_expression: "true" }],
+          count: 1,
+          total_count: 2,
+          limit: 100,
+          offset: 1,
+        },
+      },
+    ]);
+
+    const rules = await gateway().listRoutingRules();
+
+    assert.deepEqual(
+      rules.map((rule) => rule.id),
+      ["rule-1", "rule-2"],
+    );
+    assert.equal(requests[0].url, "/api/routing/rules");
+    assert.equal(
+      requests[1].url,
+      "/api/routing/rules?limit=100&offset=1",
+      "the page request uses the clamped limit and the next offset",
+    );
+    assert.equal(requests[0].headers["x-bifrost-setup-token"], "the-setup-token");
+  });
+
+  it("refuses a routing-rule listing with no rules array instead of reading it as empty", async () => {
+    // An unexpected shape must not look like "no rules": the reconciler would
+    // try to recreate every declared rule on every deploy.
+    reset([{ status: 200, body: { items: [] } }]);
+    await assert.rejects(gateway().listRoutingRules(), (error: unknown) => {
+      assert.ok(error instanceof GatewayFailure);
+      assert.equal(error.status, 200);
+      return true;
+    });
+  });
+
   it("turns a non-2xx on a write into a status-only failure", async () => {
     reset([{ status: 400, body: { error: "log_retention_days must be at least 1" } }]);
     await assert.rejects(gateway().putConfig({}), (error: unknown) => {

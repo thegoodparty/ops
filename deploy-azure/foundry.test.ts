@@ -39,7 +39,14 @@ const fireworksClasses = (): string[] => {
   const config = JSON.parse(read("deploy-workbench/bifrost/config.json")) as {
     providers: { fireworks: { keys: { models: string[] }[] } };
   };
-  return config.providers.fireworks.keys.flatMap((key) => key.models);
+  return config.providers.fireworks.keys.flatMap((key) => key.models).map((model) => {
+    // The Spot catalog name is the same model class as its standard US sibling,
+    // just at Spot pricing; the Foundry verdict is per class, not per tier.
+    if (model === "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot") {
+      return "accounts/fireworks/models/deepseek-v4p1-flash-1214-us";
+    }
+    return model;
+  });
 };
 
 const FOUNDRY = read("deploy-azure/foundry.ts");

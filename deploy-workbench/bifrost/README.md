@@ -43,8 +43,9 @@ files that belong in review:
   this deployment asserts for a model Bifrost's pricing datasheet does not
   describe yet, one entry per `(provider, model, mode)`
   ([`docs/bifrost-reconciler.md`](../../docs/bifrost-reconciler.md), "Committed
-  model metadata"). One entry as of 2026-12-16: the Fireworks 1214 model, which
-  the datasheet has no row for. (`azure/gpt-6-luna` carries a `chat` datasheet
+  model metadata"). Two entries as of 2026-12-18: the Fireworks 1214 standard
+  and US Spot catalog names, neither of which the datasheet carries under the
+  served `models/...` name. (`azure/gpt-6-luna` carries a `chat` datasheet
   row and a `decisions` call retries that row, so no override is needed for the
   2026-12-16 decisions deployment; it is served as `azure/gpt-6-luna-decisions`
   with `gpt-6-luna` as its alias `model_name`, so pricing still hits that row.)
@@ -230,7 +231,19 @@ a later tag. It holds:
   and fail-open requests stay on DeepSeek. Existing model names are unchanged.
   Bifrost applies `model_routers` at boot only and the reconciler has no route
   for it, so it is on the boot-only side of the digest and a router edit rolls
-  the task. `config.test.ts` pins the router, its targets and the alias.
+  the task. Its SIMPLE target carries a fallback to the standard US catalog
+  alias so router-routed requests inherit the Spot fallback. `config.test.ts`
+  pins the router, its targets and the alias.
+- **Fireworks Spot preference for the role defaults.** `governance.routing_rules`
+  declares one global rule (`priority: 0`) matching
+  `model == "worker-default" || model == "coordinator-default"`: target
+  `fireworks` weight `1` with no model override (keeping the role name so its
+  key alias resolves to the US Spot router), `fallbacks`
+  `["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"]`. The
+  config reconciler converges routing rules through
+  `GET/POST/PUT/DELETE /api/routing/rules` on every deploy, so edits apply to
+  the running gateway without a roll. The served standard name is the manual
+  opt-out; the served Spot name is Spot-only with no fallback.
 
 **What is injected by env.** No secret is in the file. Every credential is an
 `env.NAME` reference, and the names come from two places: the eight keys in
@@ -441,11 +454,11 @@ the account's `aws/ssm` key — either a wildcard key resource or a deploy-time
 **Advanced** tier, which holds 8 KiB, since step 1 of
 [`docs/foundry-backup-provider.md`](../../docs/foundry-backup-provider.md) moved
 it there: the standard tier's 4 KiB did not hold the Azure provider block that
-plan adds. The file is **6,138 bytes**, so there are **2,054 bytes** left rather
+plan adds. The file is **7,241 bytes**, so there are **951 bytes** left rather
 than the 407 the standard tier gave — and rather than the room one earlier
 version of this paragraph claimed (the opt-in complexity-routing pilot's
 `model_routers` block and `router-default` alias added 1,186 bytes on
-2026-12-17). The 4 KiB room was recovered rather than
+2026-12-17; the Fireworks Spot fallback added 1,103 bytes on 2026-12-18). The 4 KiB room was recovered rather than
 always there: the file sat at 4,085 bytes, 11 under that ceiling, until the
 three Fireworks alias descriptions moved into
 [`docs/bifrost-fireworks-model-metadata.md`](../../docs/bifrost-fireworks-model-metadata.md)

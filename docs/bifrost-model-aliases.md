@@ -182,9 +182,14 @@ Settled in review; the section after this one is the work they produce.
    ever an alias's `model_id`. A name whose `/v1/models` entry lacks a context
    window and a price is a trap in the picker even though requests on it work:
    a developer can choose it and get a poor `pi` experience because its metadata
-   is off. The key therefore serves three names, all aliases of the one wire id:
-   the catalog name `accounts/fireworks/models/deepseek-v4p1-flash-1017-us`
-   (the datasheet has a row for it, so it enriches) and the two role names.
+   is off. The key therefore serves catalog-named aliases (each the name the
+   datasheet or the metadata override describes) and the two role names, all
+   aliases of their wire ids: at the design's original state the catalog name
+   `accounts/fireworks/models/deepseek-v4p1-flash-1017-us` (the datasheet has a
+   row for it, so it enriches) and the two role names on one wire id; since the
+   2026-12-18 Spot amendment, the standard and US Spot catalog names
+   (`models/...-1214-us` and `models/...-1214-us-spot`, two wire ids) with the
+   role names on the Spot wire id and `router-default` on the standard one.
    This reverses an earlier version of this plan, which kept the raw target in
    `models` so `--model bifrost/<id>` kept working. It no longer resolves, and
    a developer who wants another model picks one of the served names.
@@ -232,12 +237,14 @@ serves each default, in the rich form so `model_name` can be set:
 } ] }
 ```
 
-All three names start on the same wire id,
+At the design's original state all three names started on the same wire id,
 `accounts/fireworks/routers/deepseek-v4p1-flash-1017-us`, which appears only as
-`model_id`. The two role aliases are separate names so the two roles can be
-repointed independently later, and the coordinator is expected to move; that is
-one edit here and nothing in `gp-pi`. Aliases may share a `model_id` (the list
-pipeline emits one entry per alias).
+`model_id`; since the 2026-12-18 Spot amendment there are two catalog-named
+wires (`routers/...-1214-us` and `routers/...-1214-us-spot`) and each role
+name resolves to the Spot one. The two role aliases are separate names so the
+two roles can be repointed independently later, and the coordinator is expected
+to move; that is one edit here and nothing in `gp-pi`. Aliases may share a
+`model_id` (the list pipeline emits one entry per alias).
 
 Every served name is in `models` because key selection checks the requested
 name against it, and every served name is an alias, so none is sent to the
@@ -381,6 +388,37 @@ before it is deployed.
    worker. Shown in the F PR.
 5. **Cost reconciliation.** Item 16 of the gateway plan (a week against the
    provider's bill) covers the alias number the same as the model's.
+
+## Amendment, 2026-12-18: the role defaults prefer the US Spot router
+
+Decision 7's static 1:1 aliases are unchanged: both role aliases now resolve to
+the US-only Spot router `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot`,
+with the served catalog name
+`accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot` as their sibling
+for enrichment (decision 9). Because `AliasConfig` at the pinned tag has no
+fallback field, the per-request preference and failover are expressed in
+`governance.routing_rules`: a global rule matching
+`model == "worker-default" || model == "coordinator-default"` targets
+`fireworks` without overriding the model (its key alias resolves to Spot) and
+carries `fallbacks: ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"]`.
+The complexity-pilot router's SIMPLE target names `worker-default` and carries
+the same fallback, because a router target's fallbacks replace the routing
+rule's chain. The fallback names the served standard catalog alias, which
+resolves through its own alias to the standard US router and passes key
+selection and governance.
+
+Spot is best-effort and returns 429 or 503 when capacity is unavailable; Bifrost
+classifies those as retryable (`FailureClassRateLimit`/`Transient`) and fails
+over after the key's `max_retries: 2` budget, including for streaming requests
+where the provider HTTP status is checked before the stream starts and a
+first-chunk error is held back before the first output chunk. The fallback is
+per-request failover: every request tries Spot first, and no background state
+flips traffic to Standard. The served standard catalog name is the manual
+opt-out (standard only, no rule match, no Spot attempt); the served Spot catalog
+name is Spot only with no fallback (no rule match); router ids remain
+unserved. Existing virtual keys must re-mint (`gp-bifrost-key --refresh`) or
+wait for the 12-hour TTL before the new Spot catalog name is permitted by
+their `allowed_models`.
 
 ## Rejected alternatives
 
