@@ -71,10 +71,14 @@ describe('checkout', () => {
   })
 
   it('removes the directory when the fetch fails, and the error says why', async () => {
-    const failing = async () => {
+    let fetchedInto = ''
+    const failing = async (dir: string) => {
+      fetchedInto = dir
       throw new Error('transient fetch failure')
     }
     await assert.rejects(() => checkoutAt('o/r', sha(2), {}, failing), /could not check out o\/r/)
+    assert.notEqual(fetchedInto, '', 'the fetch was given a directory')
+    assert.equal(await exists(fetchedInto), false, 'a failed fetch leaves no directory behind')
   })
 })
 
@@ -321,6 +325,36 @@ describe('refs, symlinks and diffs', () => {
     assert.match(out, /a\/b\/deep\.txt/)
     assert.match(out, /\+two/)
     assert.doesNotMatch(out, /other\.txt/, 'a path outside the filter must not be in the diff')
+  })
+
+  it('diffs a submodule bump as its pointers instead of throwing', async () => {
+    // A gitlink (mode 160000) is a commit in another repository: readBlob on it
+    // throws, and the whole diff would fail rather than showing the other files.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-submodule-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    const blobOid = (await git.hashBlob({ object: 'a\n' })).oid
+    const build = async (commitOid: string) =>
+      git.writeTree({
+        fs,
+        dir,
+        tree: [
+          { path: 'a.txt', mode: '100644', type: 'blob', oid: blobOid },
+          { path: 'sub', mode: '160000', type: 'commit', oid: commitOid },
+        ],
+      } as never)
+    const t1 = await build('b'.repeat(40))
+    const first = await git.commit({ fs, dir, message: 'one', tree: t1, author, parent: [] } as never)
+    const t2 = await build('c'.repeat(40))
+    const second = await git.commit({ fs, dir, message: 'bump sub', tree: t2, author, parent: [first] } as never)
+    // No checkout: it cannot create a submodule's directory, and the diff reads
+    // the trees, not the working tree.
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(
+      await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never),
+    )
+    assert.match(out, /sub/)
+    assert.match(out, /Subproject commit/)
   })
 
   it('diffs a commit that adds a directory', async () => {
