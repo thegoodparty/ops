@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { z } from 'zod'
 import { defineAgent } from './types'
 import { getAgent, listAgents, registerAgent } from './registry'
@@ -146,11 +149,16 @@ describe('the tools a run uses', () => {
 })
 
 describe('the world a run builds', () => {
-  it('carries every field prepare put in it', async () => {
+  it('carries every field prepare put in it, and removes the checkout when the run ends', async () => {
     // A field on `World` that this merge forgets is silent: the tools see an empty
     // object and the model reports that the run had nothing to read. `checkouts`
     // shipped that way once.
-    const checkout = { repo: 'x/y', dir: '/tmp/x', sha: 'abc' }
+    //
+    // The directory is one the test owns: the run deletes every checkout dir in
+    // its finally, so a literal path here would be a real recursive delete.
+    const dir = mkdtempSync(join(tmpdir(), 'world-merge-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    assert.equal(existsSync(dir), true)
     let seen: unknown
     const agent = fakeAgent('world-merge', {
       prepare: () => ({ input: { body: 'prepared' }, world: { checkouts: { 'x/y': checkout } } }),
@@ -175,6 +183,7 @@ describe('the world a run builds', () => {
         }) as never,
     })
     assert.deepEqual(seen, { 'x/y': checkout })
+    assert.equal(existsSync(dir), false, 'the run removes the checkout it was given')
   })
 })
 
