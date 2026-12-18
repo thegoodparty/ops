@@ -249,4 +249,24 @@ describe('what a trace carries', () => {
       useSpanProcessorForTest(undefined)
     }
   })
+
+  it('runs untraced rather than throwing when the tracing config cannot be built', async () => {
+    // A malformed endpoint fails the exporter constructor. Tracing must cost a
+    // trace, never a run, so the body still runs and its result comes back.
+    await withEnv(
+      { [ENDPOINT]: 'not a url', [AUTHORIZATION]: 'Basic abc' },
+      async () => {
+        const result = await withRunTrace(
+          { agentId: 'inspector', runId: 'run-bad-url', model: 'bedrock:global.anthropic.claude-opus-5-5' },
+          async () => ({
+            status: 'complete' as const,
+            output: 1,
+            usage: { inputTokens: 1, outputTokens: 1 },
+            steps: 1,
+          }),
+        )
+        assert.equal(result.status, 'complete')
+      },
+    )
+  })
 })

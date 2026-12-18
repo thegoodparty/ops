@@ -6,6 +6,7 @@ import { BatchSpanProcessor, NodeTracerProvider } from '@opentelemetry/sdk-trace
 import type { SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import type { TelemetrySettings } from 'ai'
 import type { RunResult } from './types'
+import { logger } from './log'
 
 // A run in Grafana Cloud's Agent Observability: one trace per run, with a span
 // per model call and per tool call from the AI SDK, under one `invoke_agent
@@ -108,32 +109,48 @@ export const useSpanProcessorForTest = (
 
 export const activeProvider = (): NodeTracerProvider | undefined => provider
 
-const tracerFor = (config: TracingConfig): Tracer => {
+// Throws when the exporter or provider cannot be built, and a throw here is
+// caught by both callers: a bad tracing config must cost a trace, never a run.
+// A configuration that cannot be built is remembered as unusable for the life of
+// the process, so every later run does not retry the same failing constructor.
+let unusable = false
+
+const tracerFor = (config: TracingConfig): Tracer | undefined => {
+  if (unusable) return undefined
   if (!provider) {
-    provider = new NodeTracerProvider({
-      // `agento11y.record` is the opt-in Grafana Cloud Agent Observability needs
-      // before it turns exported `gen_ai.*` spans into generations; without it
-      // the spans land in Tempo and appear nowhere as agent runs. Set on the
-      // resource so every span of a traced run carries it.
-      resource: resourceFromAttributes({
-        'service.name': SERVICE,
-        'agento11y.record': 'true',
-      }),
-      spanProcessors: [
-        testProcessor ??
-          new BatchSpanProcessor(
-            new OTLPTraceExporter({
-              url: config.url,
-              headers: { authorization: config.authorization },
-            }),
-          ),
-      ],
-    })
-    // `register()` installs the global context manager, which is what makes
-    // `context.with(trace.setSpan(...))` nest the body's spans under the run
-    // span. A test gets the same registration, with its own processor, so the
-    // nesting it asserts is the production one.
-    provider.register()
+    try {
+      provider = new NodeTracerProvider({
+        // `agento11y.record` is the opt-in Grafana Cloud Agent Observability
+        // needs before it turns exported `gen_ai.*` spans into generations;
+        // without it the spans land in Tempo and appear nowhere as agent runs.
+        // Set on the resource so every span of a traced run carries it.
+        resource: resourceFromAttributes({
+          'service.name': SERVICE,
+          'agento11y.record': 'true',
+        }),
+        spanProcessors: [
+          testProcessor ??
+            new BatchSpanProcessor(
+              new OTLPTraceExporter({
+                url: config.url,
+                headers: { authorization: config.authorization },
+              }),
+            ),
+        ],
+      })
+      // `register()` installs the global context manager, which is what makes
+      // `context.with(trace.setSpan(...))` nest the body's spans under the run
+      // span. A test gets the same registration, with its own processor, so the
+      // nesting it asserts is the production one.
+      provider.register()
+    } catch (error) {
+      unusable = true
+      logger.warn(
+        { error: String(error) },
+        'tracing could not be initialised; runs will not be traced',
+      )
+      return undefined
+    }
   }
   return provider.getTracer(SERVICE)
 }
@@ -145,12 +162,14 @@ const tracerFor = (config: TracingConfig): Tracer => {
 export const telemetrySettings = (functionId: string): TelemetrySettings | undefined => {
   const config = tracingConfig()
   if (!config) return undefined
+  const tracer = tracerFor(config)
+  if (!tracer) return undefined
   return {
     isEnabled: true,
     functionId,
     recordInputs: false,
     recordOutputs: false,
-    tracer: tracerFor(config),
+    tracer,
   }
 }
 
@@ -196,7 +215,11 @@ export const withRunTrace = async <Output>(
 ): Promise<RunResult<Output>> => {
   const config = tracingConfig()
   if (!config) return body()
-  const span = tracerFor(config).startSpan(`invoke_agent ${run.agentId}`, {
+  const tracer = tracerFor(config)
+  // No tracer means tracing could not be initialised. A run must not fail for
+  // the sake of a trace, so the body still runs, untraced.
+  if (!tracer) return body()
+  const span = tracer.startSpan(`invoke_agent ${run.agentId}`, {
     attributes: runAttributes(run.agentId, run.runId, run.model),
   })
   try {
