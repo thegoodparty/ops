@@ -1,7 +1,7 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
-import { BEDROCK_MAX_OUTPUT_TOKENS, isBedrockModel, PROVIDER_OPTIONS } from './providers'
+import { PROVIDER_OPTIONS } from './providers'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -159,9 +159,6 @@ const runLoop = async <Prompt, Output>(
     const result = await generateText({
       model: options.resolveModel(agent.model),
       providerOptions: PROVIDER_OPTIONS,
-      ...(isBedrockModel(agent.model)
-        ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS }
-        : {}),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
