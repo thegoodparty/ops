@@ -921,6 +921,36 @@ test("a schema failure the model can be asked about again is repaired, and both 
   assert.equal(pass.costUsd, 0.75);
 });
 
+// The failed run's `output` is the call layer's error message, not the answer:
+// a repair prompt that quoted it asked the model to fix text it never wrote.
+test("the repair prompt quotes the answer the model wrote, not the error", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
+  let prompt = "";
+  const written = '{"status":"complete"} Wait, corrected: {"status":"complete","findings":[]}';
+  const pass = await reviewPass(passBundle(), {
+    cwd,
+    repair: true,
+    run: async (config, message, overrides) => {
+      if (config.name === "postmortem-selector") return { agent: config.name, output: '{"ids":[]}', durationMs: 1 };
+      if (overrides.continuation) {
+        prompt = message;
+        return { agent: config.name, output: JSON.stringify(clean), durationMs: 1 };
+      }
+      return {
+        agent: config.name, output: "Agent error: No object generated: could not parse the response.",
+        durationMs: 1, errorSubtype: "error_agent", rawText: written,
+        messages: [{ role: "user", content: "review this" }],
+      };
+    },
+  });
+
+  assert.equal(pass.status, "complete");
+  assert.ok(
+    prompt.includes(`The output that failed (truncated if long):\n${written}`),
+    "the model's own answer is quoted as the output that failed",
+  );
+});
+
 test("a placeholder answer fails the pass instead of becoming a review", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "review-pass-"));
   const placeholder = {

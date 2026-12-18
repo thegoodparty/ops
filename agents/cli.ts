@@ -3,7 +3,6 @@ import { runAgent } from './run'
 import { getAgent, listAgents } from './registry'
 import { resolveModel } from './providers'
 import { logRunEnd, runLogger, stepFields } from './log'
-import { recorderFor } from './record'
 import './index'
 
 // The CLI is a wrapper, not a second code path: it builds the same options the
@@ -49,7 +48,6 @@ const main = async (argv: string[]) => {
       if (raw === undefined) throw new Error('--input needs a value')
       const agent = getAgent(id)
       const runId = crypto.randomUUID()
-      const record = recorderFor(id, runId)
       // A string input is passed through as text; anything else is parsed as
       // JSON. An agent whose input schema is a string can take it bare; one with
       // an object schema rejects it with the schema's own message.
@@ -62,17 +60,7 @@ const main = async (argv: string[]) => {
         world: { instant: new Date().toISOString(), pages: {} },
         resolveModel,
         runId,
-        onStep: async (step) => {
-          log.info(stepFields(step), 'step')
-          // The recorder is a debugging aid, exactly as in the Lambda: a failed
-          // write must not fail a run that already answered.
-          await record.step(step).catch((error: unknown) => {
-            log.warn({ error: String(error) }, 'step not recorded')
-          })
-        },
-      })
-      await record.finish(result).catch((error: unknown) => {
-        log.warn({ error: String(error) }, 'run not recorded')
+        onStep: (step) => log.info(stepFields(step), 'step'),
       })
       logRunEnd(log, result)
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
