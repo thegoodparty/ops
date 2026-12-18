@@ -87,22 +87,24 @@ describe("agent deployment", () => {
     assert.match(source(), /npm run build:agents/);
   });
 
-  it("gives each agent its own secret, and shares only the model key", () => {
+  it("gives each agent its own secret, readable only by that agent", () => {
     // One agent's credentials must not be readable by another: the role's read
-    // grant names the shared model key and that agent's own secret, nothing
-    // more. The shared one is the model key the framework reads before any
-    // agent code runs.
-    assert.match(source(), /AGENT_SHARED_SECRET_NAME/);
+    // grant names that agent's own secret and nothing else.
     assert.match(source(), /agentSecretName = \(agentId: string\) => `agent-\$\{agentId\}`/);
-    assert.match(source(), /AGENT_MODEL_KEY_SECRET_ARN: modelKey\.arn/);
     assert.match(source(), /AGENT_SECRET_ARN: agentSecret\.arn/);
-    assert.match(source(), /Resource: \[sharedSecretArn, agentSecretArn\]/);
+    assert.match(source(), /Resource: \[agentSecretArn\]/);
+    assert.doesNotMatch(source(), /sharedSecretArn|AGENT_SHARED_SECRET/);
   });
 
-  it("does not grant the browser permissions or Bedrock", () => {
-    // There is no browser tool and no Bedrock model, and a grant no caller can
-    // exercise is permission for nothing.
+  it("grants Bedrock only on the agent models, and no browser actions", () => {
+    // The function's own role is the model credential, so the grant is the
+    // whole allowlist. A wildcard would match Delegate's tagged production
+    // profiles; the browser actions have no browser tool to call them.
+    assert.match(source(), /AGENT_BEDROCK_MODELS/);
+    assert.match(source(), /global\.anthropic\.claude-opus-5-5/);
+    assert.match(source(), /global\.anthropic\.claude-sonnet-5-5/);
+    assert.match(source(), /InferenceProfileArn|inference-profile\/\$\{m\.invokeId\}/);
     assert.doesNotMatch(source(), /bedrock-agentcore|BrowserSession/);
-    assert.doesNotMatch(source(), /bedrock:InvokeModel/);
+    assert.doesNotMatch(source(), /foundation-model\/\*/);
   });
 });

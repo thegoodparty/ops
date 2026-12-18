@@ -3,7 +3,7 @@ import { getAgent } from './registry'
 import { resolveModel } from './providers'
 import { logRunEnd, runLogger, stepFields } from './log'
 import { recorderFor } from './record'
-import { modelKeyLoader } from './modelKey'
+import { secretLoader } from './secrets'
 import type { World } from './types'
 import './index'
 
@@ -47,9 +47,8 @@ export type LambdaContext = {
 const DEADLINE_MARGIN_MS = 5_000
 
 // One fetch per container: the memo belongs to the module and the Lambda reuses
-// the process across invocations. The log is passed per call, so this only reads
-// the secret and sets FIREWORKS_API_KEY.
-const loadModelKey = modelKeyLoader()
+// the process across invocations.
+const loadAgentSecret = secretLoader()
 
 const isPayload = (event: unknown): event is InvokePayload =>
   typeof event === 'object' &&
@@ -96,10 +95,9 @@ export const handle = async (
     return { runId, agent: payload.agent, status: 'failed', reason: 'error' }
   }
 
-  // The one credential the framework owns, read before the model resolver is
-  // called. Every other secret is the agent's own business, fetched in its tools
-  // factory. No-op when the env var naming the secret is unset (local, tests).
-  await loadModelKey(log)
+  // This agent's own secret, into the environment before the model resolver is
+  // called. No-op when the env var naming it is unset (a local run, a test).
+  await loadAgentSecret()
 
   log.info('run start')
   const result = await runAgent(agent, payload.request, log, {

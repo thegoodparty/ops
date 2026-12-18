@@ -3,6 +3,7 @@ import * as aws from "@pulumi/aws";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import * as esbuild from "esbuild";
 import { join } from "node:path";
+import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 
 // The internal agents, deployed into the infrastructure account.
 //
@@ -20,9 +21,6 @@ import { join } from "node:path";
 // Every resource takes `provider` explicitly, like the rest of this tree:
 // `deploy.sh` disables the default provider, so a resource that omits it fails
 // the apply rather than landing in the management account.
-
-/** The one secret every agent shares: the Fireworks key the framework's model resolver reads. */
-export const AGENT_SHARED_SECRET_NAME = "agent-model-key";
 
 /** The per-agent secret holding whatever that agent alone needs, named `agent-<id>`. */
 export const agentSecretName = (agentId: string) => `agent-${agentId}`;
@@ -43,27 +41,57 @@ export const agentIds = (root: string): string[] => {
 };
 
 /**
+ * The foundation models and inference profiles an agent may invoke.
+ *
+ * This is the whole allowlist, and it is deliberately narrow: a wildcard over
+ * the inference-profile namespace would match Delegate's tagged production
+ * profiles (`deploy-infrastructure/delegate-bedrock.ts`), letting an agent spend
+ * on them and skip their cost attribution and prod/eval split. Every entry is a
+ * `global.` cross-region profile plus the foundation model behind it, because a
+ * cross-region profile authorizes against both and a request fails if either is
+ * missing.
+ */
+export const AGENT_BEDROCK_MODELS = [
+  { id: "anthropic.claude-opus-5-5", invokeId: "global.anthropic.claude-opus-5-5" },
+  { id: "anthropic.claude-sonnet-5-5", invokeId: "global.anthropic.claude-sonnet-5-5" },
+] as const;
+
+export const AGENT_BEDROCK_ACTIONS = [
+  "bedrock:InvokeModel",
+  "bedrock:InvokeModelWithResponseStream",
+];
+
+export const agentBedrockResources = (): string[] => [
+  ...AGENT_BEDROCK_MODELS.map(
+    (m) => `arn:aws:bedrock:*::foundation-model/${m.id}`,
+  ),
+  ...AGENT_BEDROCK_MODELS.map(
+    (m) => `arn:aws:bedrock:*:${INFRASTRUCTURE_ACCOUNT_ID}:inference-profile/${m.invokeId}`,
+  ),
+];
+
+/**
  * The function role's whole inline policy.
  *
- * No Bedrock grant. The agents run on Fireworks (`agents/example/agent.ts`), and
- * a wildcard grant over the inference-profile namespace would match Delegate's
- * tagged production profiles, letting any agent — including one added later by
- * dropping in a directory — spend on them and bypass their cost attribution and
- * prod/eval split. A Bedrock agent gets a grant conditioned on its own profiles,
- * the way `deploy-infrastructure/delegate-bedrock.ts` scopes its roles, and that
- * is a change a reviewer sees rather than an Allow sitting in the ceiling.
+ * Bedrock invoke is scoped to `AGENT_BEDROCK_MODELS` and nothing wider, and the
+ * function's own role is the model credential: there is no model-key secret,
+ * which is one less thing to fill and rotate. The agent's own secret is deleted
+ * by nothing here; a separate `agent-<id>` secret carries whatever that agent's
+ * tools alone need, and this role can read that and no other agent's.
  *
- * Deliberately absent for the same reason: the Bedrock AgentCore browser-session
- * actions a browser tool would need. There is no browser tool, and a grant no
- * caller can exercise is permission for nothing.
+ * Deliberately absent: the Bedrock AgentCore browser-session actions a browser
+ * tool would need. There is no browser tool, and a grant no caller can exercise
+ * is permission for nothing.
  */
-export const agentLambdaPolicy = (
-  bucketArn: string,
-  sharedSecretArn: string,
-  agentSecretArn: string,
-) => ({
+export const agentLambdaPolicy = (bucketArn: string, agentSecretArn: string) => ({
   Version: "2012-10-17",
   Statement: [
+    {
+      Sid: "InvokeAgentModels",
+      Effect: "Allow",
+      Action: AGENT_BEDROCK_ACTIONS,
+      Resource: agentBedrockResources(),
+    },
     {
       Sid: "ReadWriteRunRecords",
       Effect: "Allow",
@@ -77,12 +105,11 @@ export const agentLambdaPolicy = (
       Resource: [bucketArn],
     },
     {
-      // The shared model key, and this agent's own secret. Not another agent's:
-      // the resource list is two ARNs and nothing else.
-      Sid: "ReadAgentSecrets",
+      // This agent's own secret only: the resource list is one ARN.
+      Sid: "ReadAgentSecret",
       Effect: "Allow",
       Action: ["secretsmanager:GetSecretValue"],
-      Resource: [sharedSecretArn, agentSecretArn],
+      Resource: [agentSecretArn],
     },
   ],
 });
@@ -115,19 +142,6 @@ export const createAgents = (args: CreateAgentsArgs) => {
   const root = args.root ?? join(__dirname, "..", "..");
   const ids = agentIds(join(root, "agents"));
   const code = args.code ?? buildAgentsCode(root);
-
-  // The one secret every agent shares: the model key the framework reads in
-  // `agents/providers.ts` before any agent code runs. Filled by hand, the way
-  // the swarm's secret is: Pulumi creates the name, a person sets the value.
-  const modelKey = new aws.secretsmanager.Secret(
-    "agentModelKey",
-    {
-      name: AGENT_SHARED_SECRET_NAME,
-      description:
-        "The model key every agent shares: FIREWORKS_API_KEY. Filled by hand.",
-    },
-    { provider, protect: true },
-  );
 
   // One bucket for every agent's run record, keyed by agent and run, so a verdict
   // and its transcript are found together. This account has no other S3 usage, so
@@ -218,9 +232,9 @@ export const createAgents = (args: CreateAgentsArgs) => {
         name: agentFunctionName(agentId),
         role: role.name,
         policy: pulumi
-          .all([runs.arn, modelKey.arn, agentSecret.arn])
-          .apply(([bucketArn, sharedSecretArn, agentSecretArn]) =>
-            JSON.stringify(agentLambdaPolicy(bucketArn, sharedSecretArn, agentSecretArn)),
+          .all([runs.arn, agentSecret.arn])
+          .apply(([bucketArn, agentSecretArn]) =>
+            JSON.stringify(agentLambdaPolicy(bucketArn, agentSecretArn)),
           ),
       },
       { provider },
@@ -247,9 +261,7 @@ export const createAgents = (args: CreateAgentsArgs) => {
             HOME: "/tmp",
             AGENT_RUN_RECORD_DIR: "/tmp/agent-runs",
             AGENT_RUN_RECORD_BUCKET: runs.bucket,
-            // The runtime loader reads the shared model key (FIREWORKS_API_KEY),
-            // and an agent's own secret if it fetches one in its tools factory.
-            AGENT_MODEL_KEY_SECRET_ARN: modelKey.arn,
+            // The agent's own secret, read into the environment before the run.
             AGENT_SECRET_ARN: agentSecret.arn,
           },
         },
@@ -280,5 +292,5 @@ export const createAgents = (args: CreateAgentsArgs) => {
     return { agentId, fn, role, logGroup };
   });
 
-  return { modelKey, runs, lambdas };
+  return { runs, lambdas };
 };

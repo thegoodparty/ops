@@ -221,7 +221,6 @@ const groupSync = createGroupSync({ provider });
 const agents = createAgents({ provider });
 
 export const agentRunsBucket = agents.runs.bucket;
-export const agentModelKeySecretArn = agents.modelKey.arn;
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 
 export const groupSyncFunctionName = groupSync.fn.name;
