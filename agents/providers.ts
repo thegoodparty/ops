@@ -1,34 +1,22 @@
 import { createProviderRegistry } from 'ai'
-import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
-import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
+import { createAnthropic } from '@ai-sdk/anthropic'
 import type { LanguageModel } from 'ai'
 
-// One provider behind one registry: Bedrock. An agent names `bedrock:<model>`
-// and the registry resolves it.
+// One provider behind one registry: Anthropic direct. An agent names
+// `anthropic:<model>` and the registry resolves it.
 //
-// Bedrock is where model spend is accounted. Its credentials come from the
-// standard AWS chain, which the SDK's Bedrock client does not walk on its own: it
-// reads static AWS_ACCESS_KEY_ID or a bearer token and otherwise reports no
-// credentials, so an SSO profile would fail as though there were none. In the
-// deployed Lambda that chain is the function's own role, which is why the deploy
-// grants it invoke on exactly the models an agent may use.
-
-const bedrockRegion = process.env.AWS_REGION ?? 'us-west-2'
+// The key is `ANTHROPIC_API_KEY`, from the agent's own secret. Bedrock comes back
+// later as a second entry (its credential would be the function's IAM role, with
+// an explicit allowlist of models); for now one provider is the whole list.
 
 const baseProviders = {
-  bedrock: createAmazonBedrock({
-    region: bedrockRegion,
-    credentialProvider: fromNodeProviderChain(),
-    ...(process.env.AWS_BEARER_TOKEN_BEDROCK
-      ? { apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK }
-      : {}),
-  }),
+  anthropic: createAnthropic(),
 }
 
 // A gitignored module a developer may add beside this file, merged into the
 // registry at import time. Production has one provider and a laptop sometimes has
-// another, and keeping the extra out of this file means the deployed provider list
-// is exactly what is written above.
+// another, and keeping the extra out of this file means the deployed provider
+// list is exactly what is written above.
 //
 // The module name is held in a variable so esbuild cannot resolve it. A literal
 // `require('./providers.local')` is a fixed string, so a build on a laptop that
@@ -51,23 +39,13 @@ const local = (): Record<string, unknown> => {
 
 const registry = createProviderRegistry({ ...baseProviders, ...local() } as never)
 
-// What a run sends alongside the model, per provider. Both were learned the hard
-// way in delegate and neither is a default in the SDK.
-//
-// `maxOutputTokens` for Bedrock: `@ai-sdk/amazon-bedrock` sends no cap unless one
-// is given, and Bedrock's own default is low enough to cut a step off mid tool
-// call, which reads as an agent that stopped working rather than as a cap that was
-// too small. `structuredOutputMode` keeps the answer an object call rather than a
-// forced json tool competing with the agent's real tools for the last step.
+// What a run sends alongside the model. `cacheControl` is not a default in the
+// SDK and without it every step of a run pays the full prompt rate for a
+// conversation already sent; the breakpoint goes on the last block and the
+// provider moves it forward as the conversation grows.
 export const PROVIDER_OPTIONS = {
   anthropic: { cacheControl: { type: 'ephemeral' } },
-  bedrock: { structuredOutputMode: 'outputFormat' },
 } as const
-
-export const BEDROCK_MAX_OUTPUT_TOKENS = 32_000
-
-export const isBedrockModel = (modelId: string): boolean =>
-  modelId.startsWith('bedrock:')
 
 // A local run points `AGENT_MODEL` (or `AGENT_MODEL_<ID>`) at a provider it has.
 // Production sets neither, so an agent file's own model string is what ships.

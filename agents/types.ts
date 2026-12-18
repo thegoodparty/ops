@@ -76,7 +76,7 @@ export type AgentDefinition<Input, Prompt, Output> = {
   description: string
   // The system prompt, verbatim.
   instructions: string
-  // Provider/model id, `<provider>:<model>`, e.g. `bedrock:anthropic.claude-opus-5-5`. The separator is the provider registry default, so a slash resolves nothing.
+  // Provider/model id, `<provider>:<model>`, e.g. `anthropic:claude-opus-5-5`. The separator is the provider registry default, so a slash resolves nothing.
   model: string
   // What a run is asked about, and what the Lambda accepts. One schema, validated
   // before `prepare` runs, so a malformed invocation costs nothing.

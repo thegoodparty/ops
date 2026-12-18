@@ -19,7 +19,7 @@ registerAgent(
     id: 'other',
     description: 'a stub the guard must never run',
     instructions: 'x',
-    model: 'bedrock:anthropic.claude-opus-5-5',
+    model: 'anthropic:claude-opus-5-5',
     input: z.object({}),
     prepare: () => {
       ran = true
