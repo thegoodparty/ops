@@ -224,6 +224,11 @@ export type AgentResult = {
    * `sessionId` handle in S5 — there is no session to resume under the AI SDK.
    */
   messages?: ModelMessage[];
+  /**
+   * On a repairable failure, the answer the model wrote. `output` is then the
+   * error message, so this is what a repair prompt has to quote.
+   */
+  rawText?: string;
   costUsd?: number;
   /** Tokens the run spent, main loop and subagents alike. */
   usage?: TokenUsage;

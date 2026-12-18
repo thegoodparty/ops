@@ -19,11 +19,11 @@ export type RunOptions<Prompt = unknown> = {
   world?: Partial<World>
   resolveModel: ResolveModel
   signal?: AbortSignal
-  // May be async: the recorder awaits a filesystem write, and a swallowed
-  // rejection would crash the process instead of failing the run.
+  // May be async: a caller's handler can do I/O, and a swallowed rejection would
+  // crash the process instead of failing the run.
   onStep?: (step: RunStep) => void | Promise<void>
   // The run's identity, when the caller already has one — a Lambda invocation
-  // passes its own so a log line and an S3 record join.
+  // passes its own so a log line and a run record join.
   runId?: string
   // Skips the onComplete phase. Only an eval sets this, because a case grades the
   // answer and must not post it to a real ticket.

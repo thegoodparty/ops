@@ -2,6 +2,7 @@ import * as pulumi from "@pulumi/pulumi";
 import * as gcp from "@pulumi/gcp";
 import { PROJECTS, isGcpStack } from "./projects";
 import { databricksDdhq } from "./databricks-ddhq";
+import { databricksTechspeed } from "./databricks-techspeed";
 
 /**
  * The Google Cloud project.
@@ -102,3 +103,6 @@ export const provider = new gcp.Provider("gcp", {
 // The address to share the DDHQ Drive folder and the DDHQ Elections Sheet
 // with, and the account whose JSON key goes into the Databricks connection.
 export const databricksDdhqIngestEmail = databricksDdhq({ provider }).email;
+
+// Address for Drive sharing; the human-minted key goes into Databricks.
+export const databricksTechspeedIngestEmail = databricksTechspeed({ provider }).email;

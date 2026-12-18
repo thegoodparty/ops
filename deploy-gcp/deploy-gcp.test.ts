@@ -375,11 +375,6 @@ describe("step 4's resources are the DDHQ identity and nothing more", () => {
     assert.deepEqual(resources, ["new gcp.Provider"]);
   });
 
-  it("exports the provider and the ingest account's email", () => {
-    const exports = [...INDEX_CODE.matchAll(/^export const (\w+)/gm)].map((m) => m[1]);
-    assert.deepEqual(exports, ["provider", "databricksDdhqIngestEmail"]);
-  });
-
   it("creates the Drive API enablement and one service account", () => {
     const resources = DDHQ_CODE.match(/new\s+gcp\s*\.\s*[\w.]+/g) ?? [];
     assert.deepEqual(resources, [

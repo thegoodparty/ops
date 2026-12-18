@@ -116,9 +116,13 @@ describe("the workbench account's Bedrock invoke grants", () => {
   // and can only subtract permission (asserted below);
   // `deploy/components/ci-roles/policies.ts` contains the gp-api preview
   // boundary, a ceiling on roles in the management account, not a grant to CI.
+  // `deploy-infrastructure/agents/index.ts` is the internal agents' own role:
+  // scoped to an explicit allowlist of two agent models, not a wildcard, so it
+  // cannot reach Delegate's tagged production profiles.
   it("mentions the invoke actions only in the reviewed policy files and model list", () => {
     const files = [...new Set(mentions().map((hit) => hit.file))].sort();
     assert.deepEqual(files, [
+      "deploy-infrastructure/agents/index.ts",
       "deploy-infrastructure/delegate-bedrock.ts",
       "deploy-org/policies.ts",
       "deploy-workbench/ecs.ts",

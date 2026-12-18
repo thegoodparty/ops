@@ -23,6 +23,9 @@ on:
       - "deploy-azure/**"
       - "deploy-gcp/**"
       - "delegate/**"
+      # The agents stack creates a Lambda per directory under `agents/`, running
+      # the bundle `npm run build:agents` writes from that tree.
+      - "agents/**"
       # A shared input: the four AWS projects import the account ids from it,
       # and azure reaches it through `utils/foundry-models.ts` ->
       # `utils/bedrock-models.ts`, so an edit here changes their plans and must
@@ -170,12 +173,15 @@ jobs:
                 build: false,
               });
             }
-            // Same as workbench: no `dist/lambda` archive, so no build.
-            if (any(/^deploy-infrastructure\//) || any(shared) || any(accounts)) {
+            // The infrastructure stack now holds the agent Lambdas, whose zip is
+            // the bundle `npm run build:agents` writes, and `agents/index.ts`
+            // throws when the bundle is missing. So this project builds, like
+            // the ops stack.
+            if (any(/^deploy-infrastructure\//) || any(/^agents\//) || any(shared) || any(accounts)) {
               matrix.push({
                 project: "infrastructure",
                 dir: "deploy-infrastructure",
-                build: false,
+                build: true,
               });
             }
             // `utils/foundry-models.ts` is azure's alone (only `deploy-azure/`
@@ -235,6 +241,11 @@ jobs:
       # The agents stack's Lambda is a FileArchive of dist/agent-lambda, so the
       # bundle is part of the preview. `build:agents` runs the codegen the agent
       # registry needs first; this job holds a read-only preview role.
+      # codegen first: `npm run build` compiles the whole tree with tsc, and
+      # `agents/lambda.ts` imports the generated `agents/index.ts`, which a clean
+      # checkout does not contain.
+      - if: matrix.build
+        run: npm run agent:codegen
       - if: matrix.build
         run: npm run build
       - if: matrix.build

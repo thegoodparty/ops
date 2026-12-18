@@ -2,7 +2,7 @@ import { runAgent } from './run'
 import { getAgent } from './registry'
 import { resolveModel } from './providers'
 import { logRunEnd, runLogger, stepFields } from './log'
-import { recorderFor } from './record'
+import { secretLoader } from './secrets'
 import type { World } from './types'
 import './index'
 
@@ -45,6 +45,10 @@ export type LambdaContext = {
 // starts the whole thing again.
 const DEADLINE_MARGIN_MS = 5_000
 
+// One fetch per container: the memo belongs to the module and the Lambda reuses
+// the process across invocations.
+const loadAgentSecret = secretLoader()
+
 const isPayload = (event: unknown): event is InvokePayload =>
   typeof event === 'object' &&
   event !== null &&
@@ -74,10 +78,20 @@ export const handle = async (
       ? AbortSignal.timeout(Math.max(remaining - DEADLINE_MARGIN_MS, 1_000))
       : undefined
 
-  const record = recorderFor(payload.agent, runId)
   const world: World = {
     instant: payload.instant ?? new Date().toISOString(),
     pages: {},
+  }
+
+  // One function serves one agent. Every function gets the same bundle, so the
+  // only thing that says which agent may run here is `AGENT_ID`, set by the
+  // deploy on that function. A payload naming a different agent is refused: it
+  // would otherwise run under this function's role and read this function's
+  // secret. Unset (a local run, a test) accepts any agent.
+  const bound = process.env.AGENT_ID
+  if (bound !== undefined && bound !== payload.agent) {
+    log.error({ requested: payload.agent, bound }, 'agent does not match this function')
+    return { runId, agent: payload.agent, status: 'failed', reason: 'error' }
   }
 
   // An unknown agent must not reject: nothing has been logged yet, and a thrown
@@ -90,25 +104,19 @@ export const handle = async (
     return { runId, agent: payload.agent, status: 'failed', reason: 'error' }
   }
 
+  // This agent's own secret, into the environment before the model resolver is
+  // called. No-op when the env var naming it is unset (a local run, a test).
+  await loadAgentSecret()
+
   log.info('run start')
   const result = await runAgent(agent, payload.request, log, {
     world,
     resolveModel,
     runId,
     ...(signal ? { signal } : {}),
-    onStep: async (step) => {
-      log.info(stepFields(step), 'step')
-      // The recorder is a debugging aid. A failed write must not fail a run that
-      // already answered, and must not reject into an unhandled rejection.
-      await record.step(step).catch((error: unknown) => {
-        log.warn({ error: String(error) }, 'step not recorded')
-      })
-    },
+    onStep: (step) => log.info(stepFields(step), 'step'),
   })
 
-  await record.finish(result).catch((error: unknown) => {
-    log.warn({ error: String(error) }, 'run not recorded')
-  })
   logRunEnd(log, result)
 
   return {
