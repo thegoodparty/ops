@@ -15,6 +15,11 @@ on:
     paths:
       - "agents/**"
       - ".github/workflows/agent-eval.yml"
+      # The agent's tools and its model live in dependencies: isomorphic-git
+      # fetches the checkout, and the AI SDK calls the model. A bump to either
+      # changes the eval, and CI already fails the PR if an eval breaks.
+      - "package.json"
+      - "package-lock.json"
 
 permissions:
   contents: read
