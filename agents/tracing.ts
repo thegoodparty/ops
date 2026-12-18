@@ -22,8 +22,8 @@ import { logger } from './log'
 //   AGENT_OTEL_AUTHORIZATION    the Authorization header value Grafana issues
 //                               with it, `Basic <instance id:token in base64>`.
 //
-// Both belong in the shared AGENT_SECRETS secret, which is the intended home for
-// anything an agent needs. Named for this rather than reusing OTEL_*: the OTel
+// Both go in the agent's own `agent-<id>` secret, the same one its tools read
+// credentials from. Named for this rather than reusing OTEL_*: the OTel
 // SDK reads those on its own and falls back to localhost:4318, so a stray
 // variable would export a run somewhere nobody meant to send it.
 //
