@@ -511,9 +511,13 @@ export const mintIdentityKey = async (args: {
     // Re-minting is how a caller refreshes: the expiry always moves forward,
     // and a key the janitor deactivated is reactivated in the same call.
     const reactivating = existing.is_active !== true;
+    // `delete_after_expire: null` clears any retention timer the janitor set
+    // when the role was retired: an omitted tri-state field keeps the old
+    // `true`, and the reactivated key would then be deleted on schedule.
     const updated = await gateway.update(existing.id, {
       is_active: true,
       expires_at: expiresAt,
+      delete_after_expire: null,
     });
     const value =
       typeof updated.value === "string" && updated.value.length > 0

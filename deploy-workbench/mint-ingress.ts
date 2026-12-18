@@ -61,20 +61,12 @@ export const createBifrostMintIngress = (args: {
     { provider },
   );
 
-  const attachment = new aws.lb.TargetGroupAttachment(
-    "vkMintTargetGroupAttachment",
-    {
-      targetGroupArn: targetGroup.arn,
-      // The function ARN without a version qualifier means `$LATEST`, the same
-      // function the Function URL serves.
-      targetId: functionArn,
-    },
-    { provider },
-  );
-
   // The permission the ALB needs to invoke the function, scoped to this target
   // group's own ARN. Without the source-arn any account's load balancer could
-  // invoke a function that mints a key from a token it is shown.
+  // invoke a function that mints a key from a token it is shown. It has to
+  // exist before the attachment: `RegisterTargets` on a lambda target group
+  // fails with AccessDenied until the ELB principal may invoke the function,
+  // so the attachment depends on this, not the other way round.
   const permission = new aws.lambda.Permission(
     "vkMintAlbInvoke",
     {
@@ -84,7 +76,18 @@ export const createBifrostMintIngress = (args: {
       sourceArn: targetGroup.arn,
       statementId: "bifrost-vk-mint-alb",
     },
-    { provider, dependsOn: [attachment] },
+    { provider },
+  );
+
+  const attachment = new aws.lb.TargetGroupAttachment(
+    "vkMintTargetGroupAttachment",
+    {
+      targetGroupArn: targetGroup.arn,
+      // The function ARN without a version qualifier means `$LATEST`, the same
+      // function the Function URL serves.
+      targetId: functionArn,
+    },
+    { provider, dependsOn: [permission] },
   );
 
   const rule = new aws.lb.ListenerRule(

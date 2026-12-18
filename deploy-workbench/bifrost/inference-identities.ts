@@ -633,8 +633,14 @@ export const verifyJwtSignature = (
   try {
     const key = createPublicKey({ key: jwk as never, format: "jwk" });
     if (decoded.header.alg.startsWith("RS")) {
+      const rsaSha =
+        decoded.header.alg === "RS256"
+          ? "RSA-SHA256"
+          : decoded.header.alg === "RS384"
+            ? "RSA-SHA384"
+            : "RSA-SHA512";
       return verify(
-        "RSA-SHA256",
+        rsaSha,
         Buffer.from(decoded.signingInput),
         key,
         decoded.signature,

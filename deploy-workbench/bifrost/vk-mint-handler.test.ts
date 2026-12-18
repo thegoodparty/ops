@@ -706,6 +706,79 @@ describe("the token door", () => {
     assert.equal(JSON.parse(response.body).expires_at, "2026-12-19T12:00:00Z");
   });
 
+  it("clears a retired key's delete_after_expire when reactivating it", async () => {
+    const updates: Record<string, unknown>[] = [];
+    const handler = createHandler({
+      readGovernance: async () => ({ template: template(), overrides: {} }),
+      readSetupToken: async () => SETUP_TOKEN,
+      createDirectory: async () => ({
+        getUserId: async () => "user-1",
+        listMemberUserIds: async () => ["user-1"],
+      }),
+      createGateway: () => ({
+        list: async () => ({
+          keys: [
+            {
+              id: "k1",
+              name: "bugboss-investigator",
+              value: KEY_VALUE,
+              is_active: false,
+              expires_at: "2027-03-18T12:00:00Z",
+              delete_after_expire: true,
+              description:
+                "lambda-managed identity:bugboss-investigator key, minted from a verified token",
+            },
+          ],
+          totalCount: 1,
+        }),
+        create: async () => {
+          throw new Error("must not create a second key");
+        },
+        update: async (_id: string, body: Record<string, unknown>) => {
+          updates.push(body);
+          return {
+            id: "k1",
+            name: "bugboss-investigator",
+            value: KEY_VALUE,
+            is_active: true,
+            expires_at: String(body.expires_at),
+            description:
+              "lambda-managed identity:bugboss-investigator key, minted from a verified token",
+          };
+        },
+      }),
+      readIdentities: async () =>
+        ({
+          profiles: {
+            "agent-default": {
+              provider_configs: [{ provider: "bedrock", allowed_models: ["m"], key_ids: ["*"] }],
+            },
+          },
+          roles: {
+            "bugboss-investigator": {
+              issuer: ISSUER,
+              sub: "role/bugboss-investigator",
+              keyName: "bugboss-investigator",
+              profile: "agent-default",
+              ttl: "24h",
+            },
+          },
+        }) as never,
+      fetchJson: async (url: string) =>
+        url.endsWith("/.well-known/openid-configuration")
+          ? { jwks_uri: `${ISSUER}/keys` }
+          : jwks,
+      now: () => NOW,
+      log: () => {},
+    } as never);
+    const response = await handler(albEvent(sign(claims())));
+    assert.equal(response.statusCode, 200);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].delete_after_expire, null);
+    assert.equal(updates[0].is_active, true);
+    assert.equal(updates[0].expires_at, "2026-12-19T12:00:00Z");
+  });
+
   it("refuses a key that exists but was not minted by the identity path", async () => {
     const { handler } = tokenDeps({
       keys: [

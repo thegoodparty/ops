@@ -88,6 +88,7 @@ import {
   resolveIdentity,
   verifyJwtSignature,
   type InferenceIdentitiesDocument,
+  type JsonWebKeySet,
 } from "./inference-identities";
 import type { GovernanceOverrides } from "./governance-desired-state";
 
@@ -130,6 +131,11 @@ export type HandlerDeps = {
    * absent, the token door refuses with 500 rather than admitting anyone.
    */
   readIdentities?: () => Promise<InferenceIdentitiesDocument>;
+  /**
+   * The issuer JWKS fetcher. Module-scoped in the real handler so the cache
+   * survives warm invocations; a test injects one over a local key set.
+   */
+  jwksFetcher?: (issuer: string) => Promise<JsonWebKeySet>;
   /** Fetches one issuer's OIDC discovery and JWKS. Optional for the same reason. */
   fetchJson?: (url: string) => Promise<unknown>;
   /** The clock the token's `exp` and the key's `expires_at` are read against. */
@@ -313,10 +319,14 @@ const identityDoor = async (
 
     let jwks;
     try {
-      const fetcher = createJwksFetcher({
-        now: () => now.getTime(),
-        fetchJson: deps.fetchJson ?? defaultFetchJson,
-      });
+      const fetcher =
+        deps.jwksFetcher ??
+        (deps.fetchJson
+          ? createJwksFetcher({
+              now: () => now.getTime(),
+              fetchJson: deps.fetchJson,
+            })
+          : defaultJwksFetcher);
       jwks = await fetcher(issuer);
     } catch {
       throw new MintFailure(
@@ -461,10 +471,25 @@ const identityDoor = async (
 const defaultFetchJson = async (url: string): Promise<unknown> => {
   const response = await fetch(url, {
     headers: { accept: "application/json" },
+    // An issuer that never answers must not hold the invocation: the token
+    // door is public, and a slow issuer would spend the Lambda's timeout.
+    signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`fetch ${url} answered ${response.status}`);
   return (await response.json()) as unknown;
 };
+
+/**
+ * The module-scoped JWKS fetcher: one cache per warm Lambda, so the 5-minute
+ * TTL actually hits. Built once at module load, the same way the clients the
+ * other handlers create inside each call are not: this one is pure (a Map and
+ * a fetch), so a warm invocation reuses the keys instead of re-discovering
+ * the issuer on every bearer value that decodes as a JWT.
+ */
+const defaultJwksFetcher = createJwksFetcher({
+  now: () => Date.now(),
+  fetchJson: defaultFetchJson,
+});
 
 const failureResponse = (
   deps: HandlerDeps,
@@ -729,6 +754,10 @@ export const createBifrostGateway = (args: {
  * at module load, so importing this module (in a test, or in a bundler) does
  * not construct one.
  */
+/** How long one warm Lambda reuses the identities document. */
+const IDENTITIES_CACHE_TTL_MS = 60 * 1000;
+let identitiesCache: { at: number; value: InferenceIdentitiesDocument } | undefined;
+
 export const handler = createHandler({
   readGovernance: async () => {
     const ssm = new SSMClient({ region: AWS_REGION });
@@ -755,13 +784,23 @@ export const handler = createHandler({
   },
 
   readIdentities: async () => {
+    // A short module-scope cache, for the same reason the JWKS fetcher is
+    // module-scoped: a public route must not spend an SSM read per unauthenticated
+    // bearer value. The reconciler's five-minute tick is the freshness bound the
+    // rest of the deployment already lives with.
+    const now = Date.now();
+    if (identitiesCache && now - identitiesCache.at < IDENTITIES_CACHE_TTL_MS) {
+      return identitiesCache.value;
+    }
     const ssm = new SSMClient({ region: AWS_REGION });
     const response = await ssm.send(
       new GetParameterCommand({ Name: requireEnv("IDENTITIES_PARAMETER_NAME") }),
     );
     const value = response.Parameter?.Value;
     if (!value) throw new Error("IDENTITIES_PARAMETER_NAME has no value");
-    return JSON.parse(value) as InferenceIdentitiesDocument;
+    const parsed = JSON.parse(value) as InferenceIdentitiesDocument;
+    identitiesCache = { at: now, value: parsed };
+    return parsed;
   },
 
   readSetupToken: async () => {

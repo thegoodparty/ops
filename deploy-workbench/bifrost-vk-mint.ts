@@ -148,6 +148,18 @@ export const VK_MINT_TIMEOUT_SECONDS = 30;
 export const VK_MINT_MEMORY_MB = 256;
 
 /**
+ * The mint's concurrency cap. Low, for the same reason the janitor's is a
+ * handful: a flood of unauthenticated bearer values (the route is public and
+ * the token door reads SSM and fetches an issuer's JWKS before it can refuse
+ * one) must not spend the account's shared SSM read throughput that the person
+ * path's governance read also needs. Twenty is far above the real mint rate
+ * (one call per person per container, one per agent per ttl) and small enough
+ * that a flood 429s instead of saturating. Function URLs and the ALB both
+ * return 429 at the cap.
+ */
+export const VK_MINT_RESERVED_CONCURRENCY = 20;
+
+/**
  * The repo file the template is read from lives beside
  * `bifrost/governance-overrides.json` and is read by `governance-parameters.ts`
  * at deploy time. This module owns the read grant, not the read.
@@ -495,6 +507,7 @@ export const createBifrostVkMint = (args: {
       code: buildVkMintCode(),
       timeout: VK_MINT_TIMEOUT_SECONDS,
       memorySize: VK_MINT_MEMORY_MB,
+      reservedConcurrentExecutions: VK_MINT_RESERVED_CONCURRENCY,
       // The same private subnets the gateway runs in: the whole point is to
       // reach the task on 8080 without the ALB, and the subnets' NAT gives the
       // function Secrets Manager, SSM and CloudWatch (open item 1 of the

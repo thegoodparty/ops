@@ -348,6 +348,26 @@ describe("token verification", () => {
     assert.equal(verifyJwtSignature(altered, jwks), false);
   });
 
+  it("verifies RS384 and RS512 with their own digests, not SHA-256", () => {
+    const signWith = (
+      alg: "RS384" | "RS512",
+      payload: Record<string, unknown>,
+    ): string => {
+      const encode = (value: unknown): string =>
+        Buffer.from(JSON.stringify(value)).toString("base64url");
+      const input = `${encode({ alg, kid: "k1" })}.${encode(payload)}`;
+      const signer = createSign(
+        alg === "RS384" ? "RSA-SHA384" : "RSA-SHA512",
+      );
+      signer.update(input);
+      return `${input}.${signer.sign(privateKey).toString("base64url")}`;
+    };
+    for (const alg of ["RS384", "RS512"] as const) {
+      const decoded = decodeJwt(signWith(alg, claims()))!;
+      assert.equal(verifyJwtSignature(decoded, jwks), true, alg);
+    }
+  });
+
   it("refuses alg none and an HMAC algorithm, whatever the key says", () => {
     const unsigned = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
     const payload = Buffer.from(JSON.stringify(claims())).toString("base64url");

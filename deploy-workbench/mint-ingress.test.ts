@@ -47,6 +47,14 @@ describe("the mint's ALB route", () => {
     assert.match(SOURCE, /action:\s*"lambda:InvokeFunction"/);
   });
 
+  it("grants the invoke permission before registering the target, not after", () => {
+    // RegisterTargets on a lambda target group fails with AccessDenied until
+    // elasticloadbalancing.amazonaws.com may invoke the function, so the
+    // attachment depends on the permission and not the reverse.
+    assert.match(SOURCE, /dependsOn:\s*\[permission\]/);
+    assert.doesNotMatch(SOURCE, /dependsOn:\s*\[attachment\]/);
+  });
+
   it("forwards /mint from the existing HTTPS listener", () => {
     assert.match(SOURCE, /listenerArn:\s*ingress\.httpsListener\.arn/);
     assert.match(SOURCE, /values:\s*\[\.\.\.MINT_HOSTNAME_PATHS\]/);
