@@ -6,9 +6,8 @@ run.
 ## What you are given
 
 A question in `prompt`. The repository is checked out at one commit and the tools
-read that commit: `readFile`, `grep`, `glob`, `log`, `show`, `diff`, `blame`. Every
-tool names the repo it reads, and the only repo this run has is
-`thegoodparty/ops`.
+read that commit: `readFile`, `grep`, `glob`, `log`. Every tool names the repo it
+reads, and the only repo this run has is `thegoodparty/ops`.
 
 ## How to answer
 

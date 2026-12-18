@@ -7,34 +7,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   commitSha,
-  gitRef,
   checkoutAt,
   removeCheckouts,
   readFileTool,
   grepTool,
   globTool,
-  blameTool,
-  showTool,
   logTool,
-  diffTool,
 } from './repo'
 import type { Checkouts } from './repo'
 
 const sha = (n: number) => n.toString(16).padStart(40, '0')
 
 describe('repo input schemas', () => {
-  it('rejects a ref that starts with a dash', () => {
-    assert.equal(gitRef.safeParse('-e').success, false)
-    assert.equal(gitRef.safeParse('--output=/tmp/x').success, false)
-    assert.equal(gitRef.safeParse(' -e').success, false)
-  })
-
-  it('accepts an ordinary ref', () => {
-    assert.equal(gitRef.safeParse('HEAD~1').success, true)
-    assert.equal(gitRef.safeParse('abc1234').success, true)
-    assert.equal(gitRef.safeParse('main').success, true)
-  })
-
   it('requires a full 40-character commit sha', () => {
     assert.equal(commitSha.safeParse('a'.repeat(40)).success, true)
     assert.equal(commitSha.safeParse('a'.repeat(7)).success, false)
@@ -164,20 +148,6 @@ describe('the repo tools over a local directory', () => {
     assert.deepEqual(out, ['src/a.ts'])
   })
 
-  it('blames a file it can see, over a real commit history', async () => {
-    // blame walks commits, so this fixture is a real (tiny) repo rather than a
-    // plain directory.
-    const dir = await mkdtemp(join(tmpdir(), 'repo-blame-'))
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    await writeFile(join(dir, '.nvmrc'), '22.23.4\n')
-    await git.add({ fs, dir, filepath: '.nvmrc' })
-    const sha = await git.commit({ fs, dir, message: 'add nvmrc', author: { name: 't', email: 't@t' } })
-    const c = { [repo]: { repo, dir, sha } } as Checkouts
-    const out = String(await blameTool(c).execute!({ repo, path: '.nvmrc' } as never, {} as never))
-    assert.match(out, /22\.23\.4/)
-    assert.match(out, new RegExp(sha.slice(0, 12)))
-  })
-
   it('names the repos a run holds when asked for one it does not', async () => {
     const c = await fixture()
     await assert.rejects(
@@ -218,78 +188,8 @@ const historyRepo = async () => {
   }
 }
 
-describe('history-shaped repo tools', () => {
+describe('containment and history boundaries', () => {
   const repo = HISTORY_REPO
-  it('blames a repeated line to the commit that added it, not to the older one that already had one', async () => {
-    // `}` appears in both commits. Blame by text membership would credit HEAD's
-    // new `}` to the commit that already had one.
-    const dir = await mkdtemp(join(tmpdir(), 'repo-repeated-'))
-    const author = { name: 't', email: 't@t' }
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    await writeFile(join(dir, 'f.js'), 'function a() {\n}\n')
-    await git.add({ fs, dir, filepath: 'f.js' })
-    const first = await git.commit({ fs, dir, message: 'a', author })
-    await writeFile(join(dir, 'f.js'), 'function a() {\n}\nfunction b() {\n}\n')
-    await git.add({ fs, dir, filepath: 'f.js' })
-    const second = await git.commit({ fs, dir, message: 'b', author })
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
-    const out = String(await blameTool(c).execute!({ repo, path: 'f.js' } as never, {} as never))
-    const [line1, line2, line3, line4] = out.split('\n')
-    assert.match(line1, new RegExp(first.slice(0, 12)))
-    assert.match(line2, new RegExp(first.slice(0, 12)), `the original } is the first commit's: ${line2}`)
-    assert.match(line3, new RegExp(second.slice(0, 12)))
-    assert.match(line4, new RegExp(second.slice(0, 12)), `the new } is the second commit's: ${line4}`)
-  })
-
-  it('blames a line to the commit that added it, not the HEAD commit', async () => {
-    // The first-match bug credited every line to HEAD, because HEAD's copy of the
-    // file is the first one compared. Each line belongs to the commit that
-    // introduced it.
-    const { c, first, second, third } = await historyRepo()
-    const out = String(await blameTool(c).execute!({ repo, path: 'file.txt' } as never, {} as never))
-    const [line1, line2] = out.split('\n')
-    assert.match(line1, new RegExp(first.slice(0, 12)), `line 1 came from 'first': ${line1}`)
-    assert.match(line2, new RegExp(second.slice(0, 12)), `line 2 came from 'second': ${line2}`)
-    assert.doesNotMatch(line2, new RegExp(third.slice(0, 12)))
-  })
-
-  it('reads a file at the ref it was asked for, not at HEAD', async () => {
-    // show({ref: first, path}) must not silently return the working-tree copy.
-    const { c, first } = await historyRepo()
-    const early = String(await showTool(c).execute!({ repo, ref: first, path: 'file.txt' } as never, {} as never))
-    assert.equal(early, 'first line\n')
-    const head = String(await showTool(c).execute!({ repo, path: 'file.txt' } as never, {} as never))
-    assert.equal(head, 'first line\nsecond line\n')
-  })
-
-  it('logs a path past commits that did not touch it', async () => {
-    // 'third' touched another file; asking for file.txt with maxCount 1 must
-    // still find 'second', not stop after the newest commit.
-    const { c, second } = await historyRepo()
-    const out = String(await logTool(c).execute!({ repo, path: 'file.txt', maxCount: 1 } as never, {} as never))
-    assert.match(out, new RegExp(second.slice(0, 12)), `expected 'second', got: ${out}`)
-  })
-})
-
-describe('refs, symlinks and diffs', () => {
-  const repo = HISTORY_REPO
-
-  it('resolves HEAD, ~N and a short sha in show and diff', async () => {
-    const { c, first, second } = await historyRepo()
-    const head = String(await showTool(c).execute!({ repo, ref: 'HEAD' } as never, {} as never))
-    assert.match(head, /third/, 'HEAD is the checked-out commit')
-    const prev = String(await showTool(c).execute!({ repo, ref: 'HEAD~1' } as never, {} as never))
-    assert.match(prev, /second/)
-    const short = String(await showTool(c).execute!({ repo, ref: second.slice(0, 7) } as never, {} as never))
-    assert.match(short, /second/)
-
-    const d = String(await diffTool(c).execute!({ repo, from: 'HEAD' } as never, {} as never))
-    assert.match(d, /unrelated\.txt/)
-    const between = String(
-      await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never),
-    )
-    assert.match(between, /second line/)
-  })
 
   it('refuses a symlink that points outside the checkout', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'repo-link-'))
@@ -304,118 +204,12 @@ describe('refs, symlinks and diffs', () => {
     assert.equal(String(ok).trim(), 'fine')
   })
 
-  it('diffs a directory path written with a trailing slash', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'repo-slash-'))
-    const author = { name: 't', email: 't@t' }
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    await writeFile(join(dir, 'a.txt'), 'a\n')
-    await git.add({ fs, dir, filepath: 'a.txt' })
-    const first = await git.commit({ fs, dir, message: 'first', author })
-    await mkdir(join(dir, 'sub'))
-    await writeFile(join(dir, 'sub', 'b.txt'), 'b\n')
-    await git.add({ fs, dir, filepath: 'sub/b.txt' })
-    const second = await git.commit({ fs, dir, message: 'add sub', author })
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
-    const out = String(
-      await diffTool(c).execute!({ repo, from: first, to: second, path: 'sub/' } as never, {} as never),
-    )
-    assert.match(out, /sub\/b\.txt/, 'a trailing slash must not silently match nothing')
-  })
-
-  it('diffs a nested directory through its ancestors, and nothing outside it', async () => {
-    // `walk` prunes on `null`, so the filter must keep walking through an
-    // ancestor of the path (`a`, then `a/b`) and prune everything else.
-    const dir = await mkdtemp(join(tmpdir(), 'repo-nested-'))
-    const author = { name: 't', email: 't@t' }
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    await mkdir(join(dir, 'a/b'), { recursive: true })
-    await writeFile(join(dir, 'a/b/deep.txt'), 'one\n')
-    await writeFile(join(dir, 'other.txt'), 'x\n')
-    await git.add({ fs, dir, filepath: 'a/b/deep.txt' })
-    await git.add({ fs, dir, filepath: 'other.txt' })
-    const first = await git.commit({ fs, dir, message: 'first', author })
-    await writeFile(join(dir, 'a/b/deep.txt'), 'one\ntwo\n')
-    await writeFile(join(dir, 'other.txt'), 'x\ny\n')
-    await git.add({ fs, dir, filepath: 'a/b/deep.txt' })
-    await git.add({ fs, dir, filepath: 'other.txt' })
-    const second = await git.commit({ fs, dir, message: 'second', author })
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
-    const out = String(
-      await diffTool(c).execute!({ repo, from: first, to: second, path: 'a/b' } as never, {} as never),
-    )
-    assert.match(out, /a\/b\/deep\.txt/)
-    assert.match(out, /\+two/)
-    assert.doesNotMatch(out, /other\.txt/, 'a path outside the filter must not be in the diff')
-  })
-
-  it('records both sides when a path changes from a file to a directory', async () => {
-    // `walk` sees a blob on one side and a tree on the other; descending to the
-    // tree must not lose the file's deletion.
-    const dir = await mkdtemp(join(tmpdir(), 'repo-swap-'))
-    const author = { name: 't', email: 't@t' }
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    await writeFile(join(dir, 'docs'), 'file content\n')
-    await git.add({ fs, dir, filepath: 'docs' })
-    const first = await git.commit({ fs, dir, message: 'docs file', author })
-    await git.remove({ fs, dir, filepath: 'docs' })
-    await rm(join(dir, 'docs'))
-    await mkdir(join(dir, 'docs'))
-    await writeFile(join(dir, 'docs', 'x.md'), 'x\n')
-    await git.add({ fs, dir, filepath: 'docs/x.md' })
-    const second = await git.commit({ fs, dir, message: 'docs dir', author })
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
-    const out = String(
-      await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never),
-    )
-    assert.match(out, /--- docs\n\(deleted\)/, 'the file side is recorded as deleted')
-    assert.match(out, /docs\/x\.md/)
-  })
-
-  it('diffs a submodule bump as its pointers instead of throwing', async () => {
-    // A gitlink (mode 160000) is a commit in another repository: readBlob on it
-    // throws, and the whole diff would fail rather than showing the other files.
-    const dir = await mkdtemp(join(tmpdir(), 'repo-submodule-'))
-    const author = { name: 't', email: 't@t' }
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    const blobOid = (await git.hashBlob({ object: 'a\n' })).oid
-    const build = async (commitOid: string) =>
-      git.writeTree({
-        fs,
-        dir,
-        tree: [
-          { path: 'a.txt', mode: '100644', type: 'blob', oid: blobOid },
-          { path: 'sub', mode: '160000', type: 'commit', oid: commitOid },
-        ],
-      } as never)
-    const t1 = await build('b'.repeat(40))
-    const first = await git.commit({ fs, dir, message: 'one', tree: t1, author, parent: [] } as never)
-    const t2 = await build('c'.repeat(40))
-    const second = await git.commit({ fs, dir, message: 'bump sub', tree: t2, author, parent: [first] } as never)
-    // No checkout: it cannot create a submodule's directory, and the diff reads
-    // the trees, not the working tree.
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
-    const out = String(
-      await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never),
-    )
-    assert.match(out, /sub/)
-    assert.match(out, /Subproject commit/)
-  })
-
-  it('diffs a commit that adds a directory', async () => {
-    // A tree present on only one side must not be read as a blob.
-    const dir = await mkdtemp(join(tmpdir(), 'repo-adddir-'))
-    const author = { name: 't', email: 't@t' }
-    await git.init({ fs, dir, defaultBranch: 'main' })
-    await writeFile(join(dir, 'a.txt'), 'a\n')
-    await git.add({ fs, dir, filepath: 'a.txt' })
-    const first = await git.commit({ fs, dir, message: 'first', author })
-    await mkdir(join(dir, 'sub'))
-    await writeFile(join(dir, 'sub', 'b.txt'), 'b\n')
-    await git.add({ fs, dir, filepath: 'sub/b.txt' })
-    const second = await git.commit({ fs, dir, message: 'add dir', author })
-    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
-    const out = String(await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never))
-    assert.match(out, /sub\/b\.txt/)
+  it('logs a path past commits that did not touch it', async () => {
+    // 'third' touched another file; asking for file.txt with maxCount 1 must
+    // still find 'second', not stop after the newest commit.
+    const { c, second } = await historyRepo()
+    const out = String(await logTool(c).execute!({ repo, path: 'file.txt', maxCount: 1 } as never, {} as never))
+    assert.match(out, new RegExp(second.slice(0, 12)), `expected 'second', got: ${out}`)
   })
 
   it('logs commits that touched a directory, not only a file', async () => {

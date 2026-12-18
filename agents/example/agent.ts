@@ -3,15 +3,12 @@ import { defineAgent } from '../types'
 import { loadPrompt } from '../prompt'
 import { modelFor } from '../providers'
 import {
-  blameTool,
   checkoutAt,
-  diffTool,
   globTool,
   grepTool,
   logTool,
   readFileTool,
   refAt,
-  showTool,
 } from '../tools/repo'
 import type { Checkouts } from '../tools/repo'
 import type { World } from '../types'
@@ -34,9 +31,6 @@ export const exampleTools = (world: World) => {
     grep: grepTool(checkouts),
     glob: globTool(checkouts),
     log: logTool(checkouts),
-    show: showTool(checkouts),
-    diff: diffTool(checkouts),
-    blame: blameTool(checkouts),
   }
 }
 
