@@ -524,9 +524,21 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
       // would otherwise be handed to `readBlob` and throw, so descend — its
       // files appear as added or deleted entries of their own.
       if (typeA === 'tree' || typeB === 'tree') return
+      // Only a blob can be read from this repo. A submodule is a gitlink whose
+      // object lives in another repository, so `readBlob` on it throws and would
+      // fail the whole call; report it as the pointer it is instead.
+      const side = async (
+        type: string | undefined,
+        entry: { oid: () => Promise<string> } | null | undefined,
+        oid: string | undefined,
+      ): Promise<string | undefined> => {
+        if (type === 'blob') return blobText(checkout, entry!)
+        if (type === 'commit') return `Subproject commit ${oid}\n`
+        return undefined
+      }
       const [blobA, blobB] = await Promise.all([
-        typeA ? blobText(checkout, a!) : undefined,
-        typeB ? blobText(checkout, b!) : undefined,
+        side(typeA, a, oidA),
+        side(typeB, b, oidB),
       ])
       changes.push({ path: filepath, before: blobA, after: blobB })
     },
