@@ -131,6 +131,48 @@ describe('checkout cache and eviction', () => {
     assert.equal(await exists(fetched.dir), true, 'the held checkout survives while its run holds it')
   })
 
+  it('pins a checkout a run got from the cache, not only one it fetched', async () => {
+    // A warm Lambda serves run 1 from a fetch and run 2 from the cache. Run 2's
+    // hit must pin too, or its own later fetch evicts what it is reading.
+    const seeded = await checkoutAt('o/r', sha(800), {}, noFetch)
+    const fromCache = await withRunCheckouts(async () => {
+      const held = await checkoutAt('o/r', sha(800), {}, noFetch)
+      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
+        await checkoutAt('o/r', sha(800 + i), {}, noFetch)
+      }
+      return held
+    })
+    assert.equal(fromCache.dir, seeded.dir)
+    assert.equal(await exists(fromCache.dir), true, 'a cache hit is pinned for the run holding it')
+  })
+
+  it('keeps the pin while another run still holds the same checkout', async () => {
+    // An eval runs a case's attempts concurrently on one repo@sha. The first to
+    // finish must not unpin it for the others: B ends its scope first, then A
+    // (still holding) asks for something big that would evict it.
+    const first = await checkoutAt('o/r', sha(850), {}, noFetch)
+    let releaseA = () => {}
+    const holdA = new Promise<void>((resolve) => {
+      releaseA = resolve
+    })
+    const a = withRunCheckouts(async () => {
+      const hit = await checkoutAt('o/r', sha(850), {}, noFetch)
+      await holdA
+      // A is still inside its scope here. B already ended, and must not have
+      // dropped the pin A shares with it.
+      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
+        await checkoutAt('o/r', sha(850 + i), {}, noFetch)
+      }
+      return hit
+    })
+    const b = withRunCheckouts(async () => checkoutAt('o/r', sha(850), {}, noFetch))
+    await b
+    releaseA()
+    const held = await a
+    assert.equal(held.dir, first.dir)
+    assert.equal(await exists(held.dir), true, 'the checkout survives while A still holds it')
+  })
+
   it('does not evict a checkout a run has just asked for', async () => {
     // A run holds several repos at once. Evicting by pure insertion order would
     // delete the directory of the repo it named first, and every later tool

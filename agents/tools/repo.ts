@@ -119,7 +119,13 @@ export const withRunCheckouts = async <T>(body: () => Promise<T>): Promise<T> =>
   try {
     return await runScopes.run(pinned, body)
   } finally {
-    for (const key of pinned) pins.delete(key)
+    // Decrement, not delete: two concurrent runs (an eval's attempts) can hold
+    // the same repo@sha, and the first to finish must not unpin it for the other.
+    for (const key of pinned) {
+      const count = (pins.get(key) ?? 1) - 1
+      if (count > 0) pins.set(key, count)
+      else pins.delete(key)
+    }
   }
 }
 
@@ -264,6 +270,7 @@ export const checkoutAt = async (
   const cached = checkouts.get(key)
   if (cached) {
     touch(key)
+    pin(key)
     return cached
   }
 
@@ -542,30 +549,21 @@ const pathChangedBetween = async (checkout: Checkout, oid: string, path: string)
     .readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: parent })
     .then(() => true, () => false)
   if (!parentKnown) return false
-  const prefix = path.endsWith('/') ? path : `${path}/`
+  const dir = path.replace(/\/+$/, '')
   const stateAt = async (ref: string): Promise<string> => {
     try {
-      const { oid } = await git.readBlob({ fs, dir: checkout.dir, cache: checkout.cache, oid: ref, filepath: path })
+      const { oid } = await git.readBlob({ fs, dir: checkout.dir, cache: checkout.cache, oid: ref, filepath: dir })
       return `file:${oid}`
     } catch {
-      // Not a file: list what is under it, as a directory.
-      const listing: string[] = []
+      // Not a file. A directory's whole content is one tree oid, so `readTree`
+      // answers "did this directory change" in one call — a `walk` over the repo
+      // per commit would be a full-tree walk of a monorepo times the history.
       try {
-        await git.walk({
-          fs,
-          dir: checkout.dir,
-          cache: checkout.cache,
-          trees: [git.TREE({ ref })],
-          map: async (filepath, [entry]) => {
-            if (!filepath.startsWith(prefix)) return
-            const entryOid = await entry?.oid()
-            if (entryOid) listing.push(`${filepath}:${entryOid}`)
-          },
-        })
+        const { oid } = await git.readTree({ fs, dir: checkout.dir, cache: checkout.cache, oid: ref, filepath: dir })
+        return `dir:${oid}`
       } catch {
         return 'absent'
       }
-      return listing.length === 0 ? 'absent' : listing.sort().join(',')
     }
   }
   const [before, after] = await Promise.all([stateAt(parent), stateAt(oid)])
