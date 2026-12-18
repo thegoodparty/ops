@@ -1,6 +1,6 @@
 import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFile, access, mkdtemp, mkdir, symlink } from 'node:fs/promises'
+import { writeFile, access, mkdtemp, mkdir, symlink, rm } from 'node:fs/promises'
 import * as git from 'isomorphic-git'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -220,6 +220,27 @@ const historyRepo = async () => {
 
 describe('history-shaped repo tools', () => {
   const repo = HISTORY_REPO
+  it('blames a repeated line to the commit that added it, not to the older one that already had one', async () => {
+    // `}` appears in both commits. Blame by text membership would credit HEAD's
+    // new `}` to the commit that already had one.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-repeated-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await writeFile(join(dir, 'f.js'), 'function a() {\n}\n')
+    await git.add({ fs, dir, filepath: 'f.js' })
+    const first = await git.commit({ fs, dir, message: 'a', author })
+    await writeFile(join(dir, 'f.js'), 'function a() {\n}\nfunction b() {\n}\n')
+    await git.add({ fs, dir, filepath: 'f.js' })
+    const second = await git.commit({ fs, dir, message: 'b', author })
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(await blameTool(c).execute!({ repo, path: 'f.js' } as never, {} as never))
+    const [line1, line2, line3, line4] = out.split('\n')
+    assert.match(line1, new RegExp(first.slice(0, 12)))
+    assert.match(line2, new RegExp(first.slice(0, 12)), `the original } is the first commit's: ${line2}`)
+    assert.match(line3, new RegExp(second.slice(0, 12)))
+    assert.match(line4, new RegExp(second.slice(0, 12)), `the new } is the second commit's: ${line4}`)
+  })
+
   it('blames a line to the commit that added it, not the HEAD commit', async () => {
     // The first-match bug credited every line to HEAD, because HEAD's copy of the
     // file is the first one compared. Each line belongs to the commit that
@@ -325,6 +346,29 @@ describe('refs, symlinks and diffs', () => {
     assert.match(out, /a\/b\/deep\.txt/)
     assert.match(out, /\+two/)
     assert.doesNotMatch(out, /other\.txt/, 'a path outside the filter must not be in the diff')
+  })
+
+  it('records both sides when a path changes from a file to a directory', async () => {
+    // `walk` sees a blob on one side and a tree on the other; descending to the
+    // tree must not lose the file's deletion.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-swap-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await writeFile(join(dir, 'docs'), 'file content\n')
+    await git.add({ fs, dir, filepath: 'docs' })
+    const first = await git.commit({ fs, dir, message: 'docs file', author })
+    await git.remove({ fs, dir, filepath: 'docs' })
+    await rm(join(dir, 'docs'))
+    await mkdir(join(dir, 'docs'))
+    await writeFile(join(dir, 'docs', 'x.md'), 'x\n')
+    await git.add({ fs, dir, filepath: 'docs/x.md' })
+    const second = await git.commit({ fs, dir, message: 'docs dir', author })
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(
+      await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never),
+    )
+    assert.match(out, /--- docs\n\(deleted\)/, 'the file side is recorded as deleted')
+    assert.match(out, /docs\/x\.md/)
   })
 
   it('diffs a submodule bump as its pointers instead of throwing', async () => {

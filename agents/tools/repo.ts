@@ -514,11 +514,6 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
       // so there is nothing below it to look at.
       if (oidA === oidB) return null
       const [typeA, typeB] = await Promise.all([a?.type(), b?.type()])
-      // A directory is not a change of its own: its files are walked separately.
-      // A tree that exists on only one side (an added or removed directory)
-      // would otherwise be handed to `readBlob` and throw, so descend — its
-      // files appear as added or deleted entries of their own.
-      if (typeA === 'tree' || typeB === 'tree') return
       // Only a blob can be read from this repo. A submodule is a gitlink whose
       // object lives in another repository, so `readBlob` on it throws and would
       // fail the whole call; report it as the pointer it is instead.
@@ -529,6 +524,18 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
       ): Promise<string | undefined> => {
         if (type === 'blob') return blobText(checkout, entry!)
         if (type === 'commit') return `Subproject commit ${oid}\n`
+        return undefined
+      }
+      // A tree is not a change of its own — its files are walked separately. But
+      // a path that is a file on one side and a directory on the other is a
+      // change on the file side, so record that and then descend (returning
+      // undefined keeps the children in the walk).
+      if (typeA === 'tree' || typeB === 'tree') {
+        const fileA = typeA !== undefined && typeA !== 'tree' ? await side(typeA, a, oidA) : undefined
+        const fileB = typeB !== undefined && typeB !== 'tree' ? await side(typeB, b, oidB) : undefined
+        if (fileA !== undefined || fileB !== undefined) {
+          changes.push({ path: filepath, before: fileA, after: fileB })
+        }
         return undefined
       }
       const [blobA, blobB] = await Promise.all([
@@ -607,40 +614,60 @@ export const blameTool = (checkouts: Checkouts) =>
       }
       const head = await at(checkout.sha)
       if (head === undefined) return `${path} does not exist at the checked-out commit`
+      const label = (entry: { oid: string; commit: { committer: { timestamp?: number } } }) =>
+        `${entry.oid.slice(0, 12)} ${entry.commit.committer.timestamp ? new Date(entry.commit.committer.timestamp * 1000).toISOString().slice(0, 10) : ''}`
+      // Walk newest to oldest, mapping each commit's lines onto its parent's with
+      // `diffLines`: a line in an added hunk was introduced at that commit, and
+      // everything else survives to be checked against the next one. Position
+      // matters, so a `}` that was already in the file does not inherit the blame
+      // of a `}` the commit added.
       const lines = head.split('\n')
       const owners: (string | undefined)[] = new Array(lines.length).fill(undefined)
-      // Walk newest to oldest. A line is attributed to the OLDEST commit in the
-      // unbroken run that still contains it, and stops being tracked the first
-      // time a commit does not have it — so a line added at HEAD is HEAD's, and
-      // one that was present throughout the fetched history stays unattributed
-      // because the commit that introduced it is older than the window.
-      const alive = lines.map(() => true)
-      for (const entry of commits) {
-        const text = await at(entry.oid)
-        const seen = text === undefined ? new Set<string>() : new Set(text.split('\n'))
-        const label = `${entry.oid.slice(0, 12)} ${entry.commit.committer.timestamp ? new Date(entry.commit.committer.timestamp * 1000).toISOString().slice(0, 10) : ''}`
-        for (const [index, line] of lines.entries()) {
-          if (!alive[index]) continue
-          if (!seen.has(line)) {
-            alive[index] = false
-            continue
+      // `alive` holds the HEAD line indices still to be placed, in file order,
+      // mapped down through every commit as it is examined.
+      let alive: number[] = lines.map((_, index) => index)
+      for (const [index, entry] of commits.entries()) {
+        const entryLabel = label({ oid: entry.oid, commit: entry.commit })
+        const parent = commits[index + 1]
+        if (parent === undefined) {
+          // The end of the fetched history: a line still alive is older than the
+          // window, unless this commit is a root (there is nothing before it).
+          const { commit } = await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: entry.oid })
+          for (const lineIndex of alive) {
+            owners[lineIndex] = commit.parent.length > 0 ? undefined : entryLabel
           }
-          owners[index] = label
+          break
         }
-      }
-      // A line still alive at the oldest fetched commit was there before the
-      // window: the commit that introduced it is not in the history we have, so
-      // it is unattributed rather than owned by the boundary commit. That
-      // commit is the shallow root, so it exists only when the window is
-      // truncated.
-      const oldest = commits[commits.length - 1]
-      if (oldest) {
-        const { commit } = await git.readCommit({ fs, dir: checkout.dir, cache: checkout.cache, oid: oldest.oid })
-        if (commit.parent.length > 0) {
-          for (const [index, still] of alive.entries()) {
-            if (still) owners[index] = undefined
+        const entryText = await at(entry.oid)
+        const parentText = await at(parent.oid)
+        if (entryText === undefined || parentText === undefined) {
+          // The file was added (or was absent) at this commit: every line alive
+          // here belongs to it.
+          for (const lineIndex of alive) owners[lineIndex] = entryLabel
+          break
+        }
+        // Map this commit's lines onto its parent's: a line in an added hunk was
+        // introduced here, and everything else survives to the next commit.
+        // Position matters, so a `}` the commit added is not credited to an
+        // older `}` that happens to read the same.
+        const survivors: number[] = []
+        let offset = 0
+        for (const part of diffLines(parentText, entryText)) {
+          const count = part.count ?? part.value.split('\n').length - 1
+          if (part.added) {
+            for (let k = 0; k < count; k++) {
+              const lineIndex = alive[offset + k]
+              if (lineIndex !== undefined) owners[lineIndex] = entryLabel
+            }
+          } else if (!part.removed) {
+            for (let k = 0; k < count; k++) {
+              const lineIndex = alive[offset + k]
+              if (lineIndex !== undefined) survivors.push(lineIndex)
+            }
           }
+          if (!part.removed) offset += count
         }
+        alive = survivors
       }
       return clipped(
         lines
