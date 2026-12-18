@@ -14,6 +14,8 @@ import {
   grepTool,
   globTool,
   blameTool,
+  showTool,
+  logTool,
 } from './repo'
 import type { Checkouts } from './repo'
 
@@ -182,5 +184,64 @@ describe('the repo tools over a local directory', () => {
 
   after(async () => {
     // Temp dirs are in the OS temp dir; let the runner clean them up.
+  })
+})
+
+// History-shaped tools need a real commit graph, so these build a tiny repo.
+const HISTORY_REPO = 'o/r'
+
+const historyRepo = async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'repo-history-'))
+  const author = { name: 't', email: 't@t' }
+  await git.init({ fs, dir, defaultBranch: 'main' })
+  await writeFile(join(dir, 'file.txt'), 'first line\n')
+  await git.add({ fs, dir, filepath: 'file.txt' })
+  const first = await git.commit({ fs, dir, message: 'first', author })
+
+  await writeFile(join(dir, 'file.txt'), 'first line\nsecond line\n')
+  await git.add({ fs, dir, filepath: 'file.txt' })
+  const second = await git.commit({ fs, dir, message: 'second', author })
+
+  await writeFile(join(dir, 'unrelated.txt'), 'x\n')
+  await git.add({ fs, dir, filepath: 'unrelated.txt' })
+  const third = await git.commit({ fs, dir, message: 'third', author })
+
+  return {
+    c: { [HISTORY_REPO]: { repo: HISTORY_REPO, dir, sha: third } } as Checkouts,
+    first,
+    second,
+    third,
+  }
+}
+
+describe('history-shaped repo tools', () => {
+  const repo = HISTORY_REPO
+  it('blames a line to the commit that added it, not the HEAD commit', async () => {
+    // The first-match bug credited every line to HEAD, because HEAD's copy of the
+    // file is the first one compared. Each line belongs to the commit that
+    // introduced it.
+    const { c, first, second, third } = await historyRepo()
+    const out = String(await blameTool(c).execute!({ repo, path: 'file.txt' } as never, {} as never))
+    const [line1, line2] = out.split('\n')
+    assert.match(line1, new RegExp(first.slice(0, 12)), `line 1 came from 'first': ${line1}`)
+    assert.match(line2, new RegExp(second.slice(0, 12)), `line 2 came from 'second': ${line2}`)
+    assert.doesNotMatch(line2, new RegExp(third.slice(0, 12)))
+  })
+
+  it('reads a file at the ref it was asked for, not at HEAD', async () => {
+    // show({ref: first, path}) must not silently return the working-tree copy.
+    const { c, first } = await historyRepo()
+    const early = String(await showTool(c).execute!({ repo, ref: first, path: 'file.txt' } as never, {} as never))
+    assert.equal(early, 'first line\n')
+    const head = String(await showTool(c).execute!({ repo, path: 'file.txt' } as never, {} as never))
+    assert.equal(head, 'first line\nsecond line\n')
+  })
+
+  it('logs a path past commits that did not touch it', async () => {
+    // 'third' touched another file; asking for file.txt with maxCount 1 must
+    // still find 'second', not stop after the newest commit.
+    const { c, second } = await historyRepo()
+    const out = String(await logTool(c).execute!({ repo, path: 'file.txt', maxCount: 1 } as never, {} as never))
+    assert.match(out, new RegExp(second.slice(0, 12)), `expected 'second', got: ${out}`)
   })
 })
