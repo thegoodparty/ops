@@ -1,0 +1,62 @@
+name: Agent eval
+
+# Runs the agent eval suites in `agents/` against the pull request's code.
+#
+# The model is Anthropic direct and the only credential is the repository's
+# ANTHROPIC_API_KEY secret, so no AWS role and no OIDC token: `contents: read` is
+# enough for the checkout. The same key the agents' own `anthropic:` models read.
+#
+# Fork PRs are skipped at the job level because they get no repository secrets,
+# and a run without the key fails on its first model call. A same-repo branch
+# with the secret unset skips the eval step for the same reason.
+
+on:
+  pull_request:
+    paths:
+      - "agents/**"
+      - ".github/workflows/agent-eval.yml"
+      # The agent's tools and its model live in dependencies: isomorphic-git
+      # fetches the checkout, and the AI SDK calls the model. A bump to either
+      # changes the eval, and CI already fails the PR if an eval breaks.
+      - "package.json"
+      - "package-lock.json"
+
+permissions:
+  contents: read
+
+# One run per PR. A superseded eval is cancelled rather than queued: it grades a
+# commit nobody is looking at any more, and every case is a paid model call.
+concurrency:
+  group: agent-eval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    name: Agent evals
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # The model is `anthropic:<id>` and the only credential is the API key. No
+      # AGENT_MODEL override: the agents' own model strings are Anthropic.
+      - name: Run agent evals
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::ANTHROPIC_API_KEY is not set, so the agent evals are skipped."
+            exit 0
+          fi
+          npm run agent:eval
