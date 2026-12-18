@@ -178,6 +178,10 @@ const harness = (options: {
     putProvider: async () => {},
     listProviderKeys: async () => [],
     putProviderKey: async () => {},
+    listRoutingRules: async () => [],
+    createRoutingRule: async () => {},
+    updateRoutingRule: async () => {},
+    deleteRoutingRule: async () => {},
     forcePricingSync: async () => {
       pricingSyncs++;
     },

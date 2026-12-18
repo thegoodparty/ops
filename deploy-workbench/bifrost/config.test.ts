@@ -117,6 +117,38 @@ type RouterTarget = {
   fallbacks?: unknown[];
 };
 
+type RoutingRuleTarget = {
+  provider?: string;
+  model?: string;
+  key_id?: string;
+  provider_key_name?: string;
+  weight: number;
+  ttft_timeout_ms?: number;
+};
+
+type RoutingRuleFallback =
+  | string
+  | {
+      provider: string;
+      model?: string;
+      key_id?: string;
+      provider_key_name?: string;
+    };
+
+type RoutingRule = {
+  id?: string;
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  chain_rule?: boolean;
+  cel_expression: string;
+  targets: RoutingRuleTarget[];
+  fallbacks?: RoutingRuleFallback[];
+  scope?: "global" | "team" | "customer" | "virtual_key";
+  scope_id?: string | null;
+  priority?: number;
+};
+
 type ModelRouter = {
   id: string;
   name: string;
@@ -156,6 +188,7 @@ type Config = {
   providers?: Record<string, ProviderConfig>;
   governance?: {
     auth_config?: Record<string, unknown>;
+    routing_rules?: RoutingRule[];
     virtual_keys?: unknown;
     budgets?: unknown;
     teams?: unknown;
@@ -273,6 +306,9 @@ const SERVED_MODEL_CLASSES: Record<string, string[]> = {
     // release is a reviewed edit here, which is the trade this list makes on
     // purpose.
     "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
+    // The US-only Spot router the role aliases resolve to; Spot is the same
+    // model at 50% of Standard, US-only on the same endpoint.
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
   ],
 };
 
@@ -281,6 +317,18 @@ const SERVED_BEDROCK_PREFIX = "global.";
 
 /** A US-only Fireworks router id, and nothing else: not a global model id. */
 const US_FIREWORKS_ROUTER = /^accounts\/fireworks\/routers\/[a-z0-9.-]+-us$/;
+
+/**
+ * The one US-only Spot router this deployment allows. A Spot model id is still a
+ * US-only router (`-us-spot`); the list is pinned to this one id so a global
+ * `-spot` router or an unrelated Spot model cannot slip in as a fallback.
+ */
+const US_FIREWORKS_SPOT_ROUTER =
+  "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot";
+
+/** A US-only Fireworks router id, Standard or the allowed Spot router. */
+const isUsOnlyFireworksRouter = (id: string): boolean =>
+  US_FIREWORKS_ROUTER.test(id) || id === US_FIREWORKS_SPOT_ROUTER;
 
 /**
  * The wire id a served model name is sent to the provider as: the alias's
@@ -562,17 +610,19 @@ describe("bifrost config.json", () => {
     // the wire to a US-only router id.
     for (const key of provider(config, "fireworks").keys) {
       for (const model of key.models) {
-        assert.match(
-          wireId(key, model),
-          US_FIREWORKS_ROUTER,
-          `fireworks model ${model} is sent as ${wireId(key, model)}, which is not a US-only router id; use accounts/fireworks/routers/<model>-us`,
+        assert.ok(
+          isUsOnlyFireworksRouter(wireId(key, model)),
+          `fireworks model ${model} is sent as ${wireId(key, model)}, which is not a US-only router id; use accounts/fireworks/routers/<model>-us or the allowed -us-spot id`,
         );
       }
       // An alias that is not served is dead config, and one whose target is not
       // a router would be a way to reach a global model by a harmless-looking name.
       for (const [name, alias] of Object.entries(key.aliases ?? {})) {
         assert.ok(key.models.includes(name), `alias ${name} is not in the key's models, so it is never served`);
-        assert.match(alias.model_id, US_FIREWORKS_ROUTER, `alias ${name} points at a non-US id`);
+        assert.ok(
+          isUsOnlyFireworksRouter(alias.model_id),
+          `alias ${name} points at a non-US id ${alias.model_id}`,
+        );
       }
     }
   });
@@ -1265,7 +1315,10 @@ describe("bifrost config.json", () => {
     //   is only safe because gp-pi copies the metadata from a served entry that
     //   shares its alias target (docs/bifrost-model-aliases.md), so the target
     //   must have an enriched, catalog-named sibling in the same list.
-    const catalogNamed = /^accounts\/fireworks\/models\/[a-z0-9.-]+-us$/;
+    // A catalog-named served name: the standard `-us` model or its US-only Spot
+    // counterpart (`-us-spot`), which the role aliases resolve to so gp-pi can
+    // copy metadata across.
+    const catalogNamed = /^accounts\/fireworks\/models\/[a-z0-9.-]+-us(-spot)?$/;
     const unsafe = (key: ProviderKey): string[] =>
       key.models.filter((model) => {
         const alias = key.aliases?.[model];
@@ -1337,7 +1390,7 @@ describe("bifrost config.json", () => {
       "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
       "router-default must send the US-only router id the other Fireworks names use",
     );
-    assert.match(alias.model_id, US_FIREWORKS_ROUTER);
+    assert.ok(isUsOnlyFireworksRouter(alias.model_id));
     assert.equal(
       alias.model_name,
       "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
@@ -1352,6 +1405,55 @@ describe("bifrost config.json", () => {
       siblings.length > 0,
       "router-default has no sibling sharing its wire id, so it would have nothing to copy metadata from",
     );
+  });
+
+  it("declares the Spot catalog alias and a role rule that falls back to the standard US router", () => {
+    // The Spot catalog name is served under its own datasheet/override row so
+    // the role aliases (which resolve to Spot) have an enriched sibling sharing
+    // their model_id for gp-pi to copy metadata from.
+    const config = loadConfig();
+    const key = provider(config, "fireworks").keys[0];
+    const spotName = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot";
+    const spotAlias = key.aliases?.[spotName];
+    assert.ok(spotAlias, "the catalog-named Spot alias is missing");
+    assert.ok(key.models.includes(spotName), "the Spot catalog name must be served for /v1/models enrichment");
+    assert.equal(spotAlias.model_id, "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot");
+    assert.equal(spotAlias.model_name, spotName);
+
+    // The rule fires for both role names (the model string the gateway receives
+    // for gp-pi's `fireworks/<role>` ids, after provider-prefix splitting) and
+    // leaves the name unchanged; the key alias then resolves it to Spot. When
+    // Spot is unavailable the fallback chain names the served standard US
+    // catalog alias, which resolves through its alias to the standard router.
+    const rules = config.governance?.routing_rules ?? [];
+    const roleRule = rules.find(
+      (rule) => rule.cel_expression.includes("worker-default") || rule.cel_expression.includes("coordinator-default"),
+    );
+    assert.ok(roleRule, "config.json has no routing rule for the role aliases");
+    assert.equal(roleRule.enabled ?? true, true);
+    assert.equal(roleRule.scope ?? "global", "global");
+    assert.equal(roleRule.priority ?? 0, 0);
+    assert.ok(roleRule.cel_expression.includes('model == "worker-default"'));
+    assert.ok(roleRule.cel_expression.includes('model == "coordinator-default"'));
+    for (const target of roleRule.targets) {
+      assert.equal(target.provider, "fireworks");
+      assert.equal(target.model, undefined, "the target keeps the incoming role name so its alias resolves to Spot");
+      assert.equal(target.weight, 1);
+    }
+    assert.deepEqual(roleRule.fallbacks, [
+      "fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+    ]);
+    const rawFallback = String(roleRule.fallbacks![0]);
+    assert.ok(rawFallback.startsWith("fireworks/"), "the fallback names the fireworks provider");
+    const fallbackModel = rawFallback.slice("fireworks/".length);
+    assert.ok(key.models.includes(fallbackModel), "the fallback must name a served Fireworks name");
+    assert.equal(
+      key.aliases?.[fallbackModel]?.model_id,
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
+      "the fallback resolves through its alias to the standard US router",
+    );
+    // Only the declared rule is served; no extra rule can shadow the pilot.
+    assert.equal(rules.length, 1);
   });
 
   it("declares one opt-in complexity router whose condition matches only router-default", () => {
@@ -1409,6 +1511,9 @@ describe("bifrost config.json", () => {
     for (const [providerName, configured] of Object.entries(config.providers ?? {})) {
       for (const key of configured.keys) {
         for (const model of key.models) served.add(`${providerName}/${model}`);
+        // A fallback names the provider once (`fireworks/<served name>`), while
+        // key selection receives the bare served name and resolves its alias.
+        for (const model of key.models) served.add(model);
       }
     }
     const template = JSON.parse(
@@ -1446,7 +1551,36 @@ describe("bifrost config.json", () => {
     for (const target of targets) {
       assert.ok(target.provider && target.model, "a target leaving provider or model empty would keep the requested model rather than route to its tier");
       assert.equal(target.key_id, undefined, "the pilot does not pin a provider key");
-      assert.equal(target.fallbacks, undefined, "a target fallback would replace the caller's chain; the pilot relies on fail-open instead");
+      if (target.tier === "SIMPLE") {
+        // The SIMPLE tier routes to `worker-default`, which the role rule below
+        // sends to the US-only Spot router; when Spot capacity is unavailable
+        // the router target's fallback chain replaces the caller's with the
+        // standard US catalog name.
+        assert.deepEqual(
+          target.fallbacks,
+          ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+          "the SIMPLE target must fall back to the standard US router when Spot is unavailable",
+        );
+      } else {
+        assert.equal(
+          target.fallbacks,
+          undefined,
+          "only the SIMPLE target needs a fallback; the pilot's Bedrock tiers have no second route",
+        );
+      }
+    }
+    for (const fallback of router.targets?.find((target) => target.tier === "SIMPLE")?.fallbacks ?? []) {
+      const raw = String(fallback);
+      assert.ok(raw.startsWith("fireworks/"), "the SIMPLE fallback stays on Fireworks");
+      const fallbackModel = raw.slice("fireworks/".length);
+      assert.ok(
+        served.has(fallbackModel),
+        `the SIMPLE fallback ${raw} is not a served name, so governance or key selection would refuse it`,
+      );
+      assert.ok(
+        allowed.has(`fireworks/${fallbackModel}`),
+        `the SIMPLE fallback ${raw} is not allowed by the managed-key template`,
+      );
     }
 
     const decision = router.decision;
@@ -1470,10 +1604,23 @@ describe("bifrost config.json", () => {
   it("declares the two role names gp-pi pins, as aliases of the same wire id", () => {
     // gp-pi pins these two names, so a rename strands it. Other aliases are
     // allowed (the catalog-named one), so this asserts presence, not equality.
+    // Both role aliases resolve to the US-only Spot router and share their
+    // metadata with the catalog-named Spot sibling.
     const key = provider(loadConfig(), "fireworks").keys[0];
     for (const name of ["coordinator-default", "worker-default"]) {
-      assert.ok(key.aliases?.[name], `the role alias ${name} is missing; gp-pi pins it`);
+      const alias = key.aliases?.[name];
+      assert.ok(alias, `the role alias ${name} is missing; gp-pi pins it`);
       assert.ok(key.models.includes(name), `${name} is not in the key's models, so key selection would refuse it`);
+      assert.equal(
+        alias.model_id,
+        "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
+        `${name} must prefer the US-only Spot router`,
+      );
+      assert.equal(
+        alias.model_name,
+        "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
+        `${name}'s metadata sibling is the catalog-named Spot alias sharing its wire id`,
+      );
     }
     const key2 = provider(loadConfig(), "bedrock").keys;
     assert.ok(

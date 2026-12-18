@@ -97,6 +97,13 @@ const SERVED_BEDROCK_PREFIX = "global.";
 /** A US-only Fireworks router id, and nothing else: not a global model id. */
 const US_FIREWORKS_ROUTER = /^accounts\/fireworks\/routers\/[a-z0-9.-]+-us$/;
 
+/** The one US-only Spot router this deployment allows. */
+const US_FIREWORKS_SPOT_ROUTER =
+  "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot";
+
+const isUsOnlyFireworksRouter = (id: string): boolean =>
+  US_FIREWORKS_ROUTER.test(id) || id === US_FIREWORKS_SPOT_ROUTER;
+
 const providerConfigs = (template: Template): ProviderConfigEntry[] => {
   const entries = template.provider_configs;
   assert.ok(
@@ -215,10 +222,9 @@ describe("bifrost virtual-key template", () => {
             {},
             ...(loadConfig().providers?.fireworks?.keys ?? []).map((key) => key.aliases ?? {}),
           ) as Record<string, { model_id: string }>;
-          assert.match(
-            aliases[model]?.model_id ?? model,
-            US_FIREWORKS_ROUTER,
-            `${model} is not a US-only Fireworks router id, or an alias of one; use accounts/fireworks/routers/<model>-us`,
+          assert.ok(
+            isUsOnlyFireworksRouter(aliases[model]?.model_id ?? model),
+            `${model} is not a US-only Fireworks router id, or an alias of one; use accounts/fireworks/routers/<model>-us or the allowed -us-spot id`,
           );
         } else if (entry.provider === "azure") {
           // The Azure provider serves two specialised decisions models:

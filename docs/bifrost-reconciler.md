@@ -122,6 +122,7 @@ numbers moved; the facts did not.
 | Provider key models, blacklisted models, aliases, weight | yes | `PUT /api/providers/{provider}/keys/{key_id}` (`providers.go:252`); absent fields are preserved from the stored key by `decodeKeyUpdate` (`provider_keys.go:499-533`), which carries `aliases` at `:509`; aliases persist in the key row (`framework/configstore/tables/key.go:33`, reconstructed at `:1111-1119`) and the field is declared at `:134` |
 | Model catalog pricing and attributes | yes | `PUT /api/models/catalog` (`providers.go:265`), handler at `:1774-1794`, which reloads the pricing cache through `framework/modelcatalog/datasheet/cost.go:2467` |
 | Virtual-key governance (budgets, rate limits, model policy, active, expiry) | yes | `PUT /api/governance/virtual-keys/{vk_id}` (`governance.go:1816`), handler at `:2546`, which calls `ReloadVirtualKey` before answering (`:3031`) |
+| `governance.routing_rules` | yes (since 2026-12-18) | `GET /api/routing/rules` plus `POST /api/routing/rules`, `PUT /api/routing/rules/{rule_id}`, `DELETE /api/routing/rules/{rule_id}`; the handler persists to the outbox and calls `ReloadRoutingRule`/`RemoveRoutingRule` before answering (`handlers/routing.go`, `server.go:1557-1584` at the pinned tag). The file's rules are otherwise only merged at boot (`mergeGovernanceConfig`), which a live-subset edit no longer triggers. Converged by `bifrost/config-convergence-core.ts` on the deploy trigger, matched by `(name, scope, scope_id)` |
 | `config_store` and `logs_store` connection blocks | no | read once at boot; the pools are built from them (`transports/bifrost-http/lib/config.go`, the load sequence at `:1153-1200`) |
 | `encryption_key` | no | its own schema entry says the key cannot be changed without cleaning up the database (`transports/config.schema.json:70-73`) |
 | `setup_token` | no | resolved at boot by `resolveSetupToken` (`lib/config.go:6739-6747`) |
@@ -1191,10 +1192,12 @@ Notes that belong with the table:
   comments were the undercount.** `ecs.ts:573` said "~3 KB today" and `ecs.ts:590`
   said "about 2.5 KB today", while
   `deploy-workbench/bifrost/README.md:177` said the same. The file is 3,689
-  bytes. Neither figure changed a decision, and both have since been corrected
-  (`ecs.ts:736-737`, `README.md:314`) in the same housekeeping step that touched
-  the digest's comment block, because a stale size in a comment about a size
-  ceiling is how the ceiling gets crossed without anyone noticing.
+  bytes at the time of that review; it is now 7,241 bytes on the Advanced tier
+  after the provider, pilot and Spot additions. Neither figure changed a
+  decision, and both have since been corrected (`ecs.ts:736-737`,
+  `README.md:314`) in the same housekeeping step that touched the digest's
+  comment block, because a stale size in a comment about a size ceiling is how
+  the ceiling gets crossed without anyone noticing.
 
 ## What this is not
 
@@ -1369,7 +1372,7 @@ In this repository:
 | `providers` is a mixed section: `keys[].value` is a reference, `keys[].aliases` and the rest are plain config | `deploy-workbench/bifrost/config.json`; `deploy-workbench/bifrost/config.test.ts`, "references every credential by a name the deployment actually provides" |
 | A config change rolls the task, and why that seam was added | commit `75d30ae`; `deploy-workbench/ecs.test.ts`, the `BIFROST_CONFIG_VERSION` assertions |
 | The parameter is a `String`, standard tier, 4 KiB | `deploy-workbench/ecs.ts:590-593`; `:1074-1085` |
-| `config.json` is 3,689 bytes, 407 bytes under the 4 KiB standard tier, and its `governance` block holds only `auth_config` | `deploy-workbench/bifrost/config.json` (`wc -c`) |
+| `config.json` is 7,241 bytes on the Advanced tier (was 3,689 bytes under the 4 KiB standard tier), and its `governance` block holds `auth_config` (skipped as `env-reference`) plus `routing_rules` (converged through `/api/routing/rules`) | `deploy-workbench/bifrost/config.json` (`wc -c`) |
 | The template is 704 bytes (1,047 today, since decision 18, the 2026-12-15 azure entry and the 2026-12-16 gpt-6-luna entry) and stored as `/bifrost/vk-mint-template` | `deploy-workbench/bifrost/vk-mint-template.json`; `deploy-workbench/bifrost-vk-mint.ts:100`, `:383-392` |
 | The mint reads the template with `ssm:GetParameter` | `deploy-workbench/bifrost/vk-mint-handler.ts:394-399`; the grant at `bifrost-vk-mint.ts:236-239` |
 | The janitor's interval, timeout, concurrency and its schedule | `deploy-workbench/bifrost-vk-janitor.ts:99`, `:107`, `:120`, `:389-421` |

@@ -1151,7 +1151,7 @@ export const createConfigGateway = (args: {
   const timeoutMs = args.requestTimeoutMs ?? GATEWAY_REQUEST_TIMEOUT_MS;
 
   const call = async (
-    method: "GET" | "PUT" | "POST",
+    method: "GET" | "PUT" | "POST" | "DELETE",
     path: string,
     body?: Record<string, unknown>,
     /**
@@ -1251,6 +1251,41 @@ export const createConfigGateway = (args: {
         "PUT",
         `/api/providers/${encodeURIComponent(provider)}/keys/${encodeURIComponent(keyId)}`,
         body,
+      );
+      if (status !== 200) throw new GatewayFailure(status);
+    },
+
+    listRoutingRules: async () => {
+      // `GET /api/routing/rules` answers `{ rules: [...], count }`. The legacy
+      // `/api/governance/routing-rules` path is the same handler; the canonical
+      // path is the one the pinned tag documents for new integrations.
+      const { status, json: payload } = await call("GET", "/api/routing/rules");
+      if (status !== 200) throw new GatewayFailure(status);
+      const rules = record(payload).rules;
+      return Array.isArray(rules) ? rules.map(record) : [];
+    },
+
+    createRoutingRule: async (body) => {
+      const { status } = await call("POST", "/api/routing/rules", body);
+      // `201 Created` is the route's success answer (`createRoutingRule` in
+      // `transports/bifrost-http/handlers/routing.go` at v2.9.1); accept any 2xx
+      // so a later change to 200 does not fail a converge.
+      if (status < 200 || status >= 300) throw new GatewayFailure(status);
+    },
+
+    updateRoutingRule: async (id, body) => {
+      const { status } = await call(
+        "PUT",
+        `/api/routing/rules/${encodeURIComponent(id)}`,
+        body,
+      );
+      if (status !== 200) throw new GatewayFailure(status);
+    },
+
+    deleteRoutingRule: async (id) => {
+      const { status } = await call(
+        "DELETE",
+        `/api/routing/rules/${encodeURIComponent(id)}`,
       );
       if (status !== 200) throw new GatewayFailure(status);
     },

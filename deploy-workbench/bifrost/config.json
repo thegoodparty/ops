@@ -71,7 +71,13 @@
         "complex_keywords": ["complex"]
       },
       "targets": [
-        { "tier": "SIMPLE", "provider": "fireworks", "model": "worker-default", "weight": 1 },
+        {
+          "tier": "SIMPLE",
+          "provider": "fireworks",
+          "model": "worker-default",
+          "weight": 1,
+          "fallbacks": ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"]
+        },
         { "tier": "MEDIUM", "provider": "bedrock", "model": "global.openai.gpt-6.2-sol", "weight": 1 },
         { "tier": "COMPLEX", "provider": "bedrock", "model": "global.anthropic.claude-opus-5-5", "weight": 1 }
       ],
@@ -125,6 +131,7 @@
           "value": "env.FIREWORKS_API_KEY",
           "models": [
             "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+            "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
             "worker-default",
             "coordinator-default",
             "router-default"
@@ -134,13 +141,17 @@
               "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
               "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us"
             },
+            "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot": {
+              "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
+              "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot"
+            },
             "worker-default": {
-              "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
-              "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us"
+              "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
+              "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot"
             },
             "coordinator-default": {
-              "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
-              "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us"
+              "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
+              "model_name": "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot"
             },
             "router-default": {
               "model_id": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
@@ -193,6 +204,18 @@
       "is_enabled": false,
       "admin_username": "env.BIFROST_ADMIN_USERNAME",
       "admin_password": "env.BIFROST_ADMIN_PASSWORD"
-    }
+    },
+    "routing_rules": [
+      {
+        "name": "Worker and coordinator defaults prefer Fireworks Spot",
+        "description": "The role aliases resolve to the US-only Spot router; keep their name and fall back to the standard US router when Spot is unavailable.",
+        "enabled": true,
+        "cel_expression": "model == \"worker-default\" || model == \"coordinator-default\"",
+        "targets": [{ "provider": "fireworks", "weight": 1 }],
+        "fallbacks": ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"],
+        "scope": "global",
+        "priority": 0
+      }
+    ]
   }
 }

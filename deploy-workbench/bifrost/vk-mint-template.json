@@ -21,6 +21,7 @@
       "provider": "fireworks",
       "allowed_models": [
         "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+        "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
         "worker-default",
         "coordinator-default",
         "router-default"

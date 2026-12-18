@@ -177,6 +177,62 @@ describe("the committed document", () => {
     }
   });
 
+  it("prices the Spot catalog name at 50% of the deployed standard 1214 US row", () => {
+    // The role aliases resolve to the US-only Spot router, so the enriched
+    // metadata sibling they copy from is the catalog-named Spot alias. Its
+    // price is half the deployed standard US numbers: Spot is 50% of Standard
+    // (docs.fireworks.ai/guides/spot-serverless.md), and the standard entry
+    // above pins $0.225 / $0.0045 / $0.90 per 1M. The same ratio must hold on
+    // every rate the harness reads so the Spot row can never silently drift
+    // away from half the standard row.
+    const standardModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us";
+    const spotModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot";
+    const config = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "config.json"), "utf8"),
+    ) as { providers: { fireworks: { keys: { models: string[] }[] } } };
+    const served = config.providers.fireworks.keys.flatMap((key) => key.models);
+    assert.ok(served.includes(spotModel), `${spotModel} is no longer served by config.json`);
+
+    const entries = modelMetadataDocument(
+      fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8"),
+    ).entries;
+    const standard = entries.find(
+      (candidate) => candidate.provider === "fireworks" && candidate.model === standardModel,
+    );
+    const spot = entries.find(
+      (candidate) => candidate.provider === "fireworks" && candidate.model === spotModel,
+    );
+    assert.ok(standard, `${standardModel} has no metadata assertion`);
+    assert.ok(spot, `${spotModel} has no metadata assertion`);
+    assert.equal(spot.is_custom, true);
+    for (const field of [
+      "context_length",
+      "max_input_tokens",
+      "max_output_tokens",
+    ]) {
+      assert.equal(spot.pricing_patch[field], standard.pricing_patch[field], `${field} must match the standard row`);
+    }
+    for (const field of [
+      "input_cost_per_token",
+      "output_cost_per_token",
+      "cache_read_input_token_cost",
+    ]) {
+      assert.equal(
+        spot.pricing_patch[field],
+        standard.pricing_patch[field] / 2,
+        `${field} must be exactly half the standard row`,
+      );
+    }
+    const raw = JSON.parse(
+      fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8"),
+    ) as { entries: Array<{ model: string; reason?: string }> };
+    assert.match(
+      raw.entries.find((candidate) => candidate.model === spotModel)?.reason ?? "",
+      /50%|half/i,
+      "the reason must state the Spot pricing arithmetic",
+    );
+  });
+
   it("refuses a field that is not part of the shape, at the path that caused it", () => {
     const problems = checkModelMetadataOverrides(
       document([{ ...entry(), context_length: 1_000_000 }]),

@@ -22,8 +22,9 @@ import { JanitorFailure } from "./vk-janitor-core";
  * 1. A model the catalog cannot describe is **bare**, and that is the state the
  *    Ergo incident was in: listed with no context window and no price, which
  *    gp-pi renders as 128K / $0.
- * 2. The three Fireworks rows that share one datasheet row are **one group**, so
- *    the two role aliases — bare by design — do not report as a fault forever.
+ * 2. Fireworks rows that share one datasheet row (a catalog-named alias and
+ *    the role aliases beside it) are **one group**, so bare role aliases do not
+ *    report as a fault forever.
  * 3. A healthy run pulls nothing: the check is reads, and 288 datasheet
  *    downloads a day is the thing the conditional exists to avoid.
  * 4. A refused sync is reported, not thrown: a datasheet without the row yet is

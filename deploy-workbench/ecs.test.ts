@@ -1609,6 +1609,21 @@ describe("bifrost ecs", () => {
     }
   });
 
+  it("converges governance routing rules live while auth_config stays boot-provisioned", () => {
+    // The role-default rule lives under governance, which is the live subtree;
+    // the reconciler converges routing_rules through /api/routing/rules. The
+    // env-reference refusal is now scoped to governance.auth_config.
+    const digestLines = bifrostConfigDigestInput().split("\n");
+    assert.ok(
+      !digestLines.some((line) => line.startsWith("governance.")),
+      "no governance leaf belongs in the boot-only digest",
+    );
+    assert.ok(
+      BIFROST_LIVE_PATHS.some((rule) => rule.path === "governance"),
+      "governance is classified live, and the reconciler now converges its routing_rules",
+    );
+  });
+
   it("classifies model_routers boot-only, and the digest sees it", () => {
     // The opt-in complexity-routing pilot. Bifrost applies `model_routers` only
     // at boot (`syncModelRoutersFromFile` at the pinned v2.9.1), and the config
@@ -1804,6 +1819,12 @@ describe("bifrost ecs", () => {
         "governance auth config",
         (doc) => {
           doc.governance.auth_config.is_enabled = true;
+        },
+      ],
+      [
+        "governance routing rule",
+        (doc) => {
+          doc.governance.routing_rules[0].priority = 5;
         },
       ],
     ];
@@ -2022,7 +2043,9 @@ describe("bifrost ecs", () => {
     // 3,260 of headroom; the rename of its served name to the classifier-only
     // `gpt-6-luna-decisions`: 4,952 bytes, 3,240 of headroom; the opt-in
     // complexity-routing pilot on 2026-12-17 (`model_routers` and the
-    // `router-default` alias): 6,138 bytes, 2,054 of headroom. The
+    // `router-default` alias): 6,138 bytes, 2,054 of headroom; the Fireworks
+    // Spot fallback on 2026-12-18 (Spot catalog alias, role rule, router
+    // fallback): 7,241 bytes, 951 of headroom. The
     // number is asserted rather than left to a comment, because the failure
     // mode of getting it wrong is a rejected `PutParameter` in an apply that
     // has already merged. The step-5 block is the cheapest form it can take —
@@ -2046,8 +2069,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      2054,
-      "the 2,054-byte headroom in the ecs.ts comment block must be the measured one",
+      951,
+      "the 951-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

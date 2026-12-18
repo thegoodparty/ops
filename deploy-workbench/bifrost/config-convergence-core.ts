@@ -55,6 +55,13 @@
  * - `providers.*.keys[].name`, `.models`, `.aliases`, `.weight`,
  *   `.blacklisted_models`, `.bedrock_key_config` →
  *   `PUT /api/providers/{provider}/keys/{key_id}`, matched by name.
+ * - `governance.routing_rules` → `GET /api/routing/rules` and then
+ *   `POST /api/routing/rules`, `PUT /api/routing/rules/{rule_id}` or
+ *   `DELETE /api/routing/rules/{rule_id}`, matched by `(name, scope, scope_id)`.
+ *   Boot merges the file's rules into the store (`mergeGovernanceConfig`), and
+ *   the running node only reloads a rule through these routes; without this
+ *   loop a `routing_rules` edit would apply nowhere, because `governance` is
+ *   classified live for the digest and a deploy does not roll the task.
  * - `$schema` is live and has no runtime effect, so it is named as skipped
  *   rather than pretended to be converged.
  *
@@ -84,17 +91,19 @@
  * the fetch itself carries no cache-buster — see `docs/bifrost-gateway.md`,
  * "Model metadata and pricing freshness".
  *
- * `governance` is the refusal, and it is worth stating because the plan's split
- * table calls it live. It is live in the sense that `PUT /api/config` accepts
- * `auth_config`. What the file actually holds there is
+ * `governance.auth_config` is the refusal, and it is worth stating because the
+ * plan's split table calls governance live. It is live in the sense that
+ * `PUT /api/config` accepts `auth_config`. What the file actually holds there is
  * `admin_username: "env.BIFROST_ADMIN_USERNAME"` and
  * `admin_password: "env.BIFROST_ADMIN_PASSWORD"` — `env.` references only the
  * task can resolve, exactly like a provider key's value. A reconciler that
  * wanted to write them would have to hold the admin password, which is the same
  * security decision decision 2 refuses for provider credentials, and for the
- * same reason. The section is provisioned at boot from the file and by the
- * claim container, so it is applied today; this loop names it in `skipped` with
- * `env-reference` rather than silently dropping it.
+ * same reason. The block is provisioned at boot from the file and by the claim
+ * container, so it is applied today; this loop names it in `skipped` with
+ * `env-reference` rather than silently dropping it. The rest of the governance
+ * section the file declares — today `routing_rules` — is converged through its
+ * own routes rather than through `PUT /api/config`.
  *
  * And that refusal has to reach the client-config write, not only the skip list.
  * `GET /api/config` includes `auth_config` whenever the admin row exists, so the
@@ -128,7 +137,8 @@ export type ConfigSection =
   | "client"
   | "framework"
   | `provider:${string}`
-  | `key:${string}/${string}`;
+  | `key:${string}/${string}`
+  | `routing-rule:${string}`;
 
 /** Why a live part of the file was not written by this loop. */
 export type ConfigSkipReason =
@@ -238,12 +248,47 @@ export type LiveProviderKey = {
   };
 };
 
+/** One weighted target of a routing rule, as `config.json` declares it. */
+export type LiveRoutingRuleTarget = {
+  provider?: string;
+  model?: string;
+  key_id?: string;
+  provider_key_name?: string;
+  weight: number;
+  ttft_timeout_ms?: number;
+};
+
+/** One fallback entry of a routing rule: the `provider/model` string or its object form. */
+export type LiveRoutingRuleFallback =
+  | string
+  | {
+      provider: string;
+      model?: string;
+      key_id?: string;
+      provider_key_name?: string;
+    };
+
+/** A routing rule under `governance.routing_rules`, as the file declares it. */
+export type LiveRoutingRule = {
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  chain_rule?: boolean;
+  cel_expression: string;
+  targets: LiveRoutingRuleTarget[];
+  fallbacks?: LiveRoutingRuleFallback[];
+  scope?: string;
+  scope_id?: string | null;
+  priority?: number;
+};
+
 /** The whole desired state this loop converges. */
 export type ConfigDesiredState = {
   client?: LiveClientConfig;
   framework?: LiveFrameworkConfig;
   providers: LiveProviderConfig[];
   keys: LiveProviderKey[];
+  routingRules?: LiveRoutingRule[];
   skipped: Array<{ path: string; reason: ConfigSkipReason }>;
 };
 
@@ -273,6 +318,14 @@ export type ConfigGateway = {
     keyId: string,
     body: Record<string, unknown>,
   ) => Promise<void>;
+  /** `GET /api/routing/rules`, returning the stored rule objects. */
+  listRoutingRules: () => Promise<Array<Record<string, unknown>>>;
+  /** `POST /api/routing/rules`. The gateway generates the rule id. */
+  createRoutingRule: (body: Record<string, unknown>) => Promise<void>;
+  /** `PUT /api/routing/rules/{rule_id}`. */
+  updateRoutingRule: (id: string, body: Record<string, unknown>) => Promise<void>;
+  /** `DELETE /api/routing/rules/{rule_id}`. */
+  deleteRoutingRule: (id: string) => Promise<void>;
   /**
    * `POST /api/pricing/force-sync`: the one unconditional write in this module.
    *
@@ -305,7 +358,7 @@ export const UNCONVERGED_LIVE_SECTIONS: ReadonlyArray<{
     reason: "no-runtime-effect",
   },
   {
-    path: "governance",
+    path: "governance.auth_config",
     reason: "env-reference",
   },
 ];
@@ -338,6 +391,7 @@ export const liveConfigDesiredState = (
 
   const providers: LiveProviderConfig[] = [];
   const keys: LiveProviderKey[] = [];
+  const routingRules: LiveRoutingRule[] = [];
 
   for (const [provider, raw] of Object.entries(record(config.providers))) {
     const providerConfig = record(raw);
@@ -374,11 +428,57 @@ export const liveConfigDesiredState = (
     }
   }
 
+  const governance = record(config.governance);
+  if (Array.isArray(governance.routing_rules)) {
+    for (const raw of governance.routing_rules) {
+      const rule = record(raw);
+      if (typeof rule.name !== "string" || !rule.name.trim()) continue;
+      const targets = (Array.isArray(rule.targets) ? rule.targets : []).map(
+        (entry) => {
+          const target = record(entry);
+          const normalized: LiveRoutingRuleTarget = {
+            weight: typeof target.weight === "number" ? target.weight : 0,
+          };
+          if (typeof target.provider === "string") normalized.provider = target.provider;
+          if (typeof target.model === "string") normalized.model = target.model;
+          if (typeof target.key_id === "string") normalized.key_id = target.key_id;
+          if (typeof target.provider_key_name === "string") {
+            normalized.provider_key_name = target.provider_key_name;
+          }
+          if (typeof target.ttft_timeout_ms === "number") {
+            normalized.ttft_timeout_ms = target.ttft_timeout_ms;
+          }
+          return normalized;
+        },
+      );
+      const routingRule: LiveRoutingRule = {
+        name: rule.name,
+        cel_expression: typeof rule.cel_expression === "string" ? rule.cel_expression : "",
+        targets,
+      };
+      if (typeof rule.description === "string") routingRule.description = rule.description;
+      if (typeof rule.enabled === "boolean") routingRule.enabled = rule.enabled;
+      if (typeof rule.chain_rule === "boolean") routingRule.chain_rule = rule.chain_rule;
+      if (Array.isArray(rule.fallbacks)) {
+        routingRule.fallbacks = rule.fallbacks as LiveRoutingRuleFallback[];
+      }
+      if (typeof rule.scope === "string") routingRule.scope = rule.scope;
+      if (typeof rule.scope_id === "string" || rule.scope_id === null) {
+        routingRule.scope_id = rule.scope_id as string | null;
+      }
+      if (typeof rule.priority === "number") routingRule.priority = rule.priority;
+      routingRules.push(routingRule);
+    }
+  }
+
   const desired: ConfigDesiredState = {
     providers,
     keys,
     skipped: [...UNCONVERGED_LIVE_SECTIONS],
   };
+  if (Array.isArray(governance.routing_rules)) {
+    desired.routingRules = routingRules;
+  }
   if (isPlainObject(config.client)) desired.client = clientFields(config.client);
   // The file nests it under `pricing`; the admin API does not. See
   // `LiveFrameworkConfig`.
@@ -630,7 +730,8 @@ export const differingKeyFields = (
  * would carry it. `PUT /api/config` decodes `auth_config` whenever the body
  * carries it, which would make every deploy a write to the admin-account block —
  * the exact thing this module's header says the loop refuses to do, and the
- * reason `governance` is skipped as `env-reference` rather than converged.
+ * reason `governance.auth_config` is skipped as `env-reference` rather than
+ * converged.
  *
  * What that write would do is not pinned by anything in this repo: if the read
  * path masks `admin_password`, the echo stores the mask as the credential; if the
@@ -707,6 +808,156 @@ export const providerKeyBody = (
     const value = (desired.fields as Record<string, unknown>)[field];
     if (value !== undefined) body[field] = value;
   }
+  return body;
+};
+
+/** One routing rule target in its comparable form: only the fields the rule API owns. */
+const comparableRoutingTarget = (raw: unknown): string => {
+  const target = record(raw);
+  const out: Record<string, unknown> = {};
+  if (typeof target.provider === "string" && target.provider !== "") {
+    out.provider = target.provider;
+  }
+  if (typeof target.model === "string" && target.model !== "") {
+    out.model = target.model;
+  }
+  if (typeof target.key_id === "string" && target.key_id !== "") {
+    out.key_id = target.key_id;
+  }
+  if (typeof target.provider_key_name === "string" && target.provider_key_name !== "") {
+    out.provider_key_name = target.provider_key_name;
+  }
+  out.weight = typeof target.weight === "number" ? target.weight : 0;
+  if (typeof target.ttft_timeout_ms === "number" && target.ttft_timeout_ms > 0) {
+    out.ttft_timeout_ms = target.ttft_timeout_ms;
+  }
+  return JSON.stringify(out);
+};
+
+/** One routing rule fallback in its comparable form: `provider/model` plus any pin. */
+const comparableRoutingFallback = (raw: unknown): string => {
+  let provider = "";
+  let model = "";
+  let keyId = "";
+  let providerKeyName = "";
+  if (typeof raw === "string") {
+    const slash = raw.indexOf("/");
+    if (slash === -1) {
+      provider = raw;
+    } else {
+      provider = raw.slice(0, slash);
+      model = raw.slice(slash + 1);
+    }
+  } else {
+    const fallback = record(raw);
+    if (typeof fallback.provider === "string") provider = fallback.provider;
+    if (typeof fallback.model === "string") model = fallback.model;
+    if (typeof fallback.key_id === "string") keyId = fallback.key_id;
+    if (typeof fallback.provider_key_name === "string") {
+      providerKeyName = fallback.provider_key_name;
+    }
+  }
+  return JSON.stringify({
+    provider,
+    model,
+    ...(keyId ? { key_id: keyId } : {}),
+    ...(providerKeyName ? { provider_key_name: providerKeyName } : {}),
+  });
+};
+
+const routingRuleIdentity = (
+  rule: { name?: unknown; scope?: unknown; scope_id?: unknown },
+): string => {
+  const scope = typeof rule.scope === "string" && rule.scope !== "" ? rule.scope : "global";
+  const scopeId =
+    scope === "global" || typeof rule.scope_id !== "string" ? "" : rule.scope_id;
+  return `${String(rule.name ?? "")}\u0000${scope}\u0000${scopeId}`;
+};
+
+/** The fields of one routing rule the gateway reports differently. */
+export const differingRoutingRuleFields = (
+  desired: LiveRoutingRule,
+  observed: Record<string, unknown>,
+): string[] => {
+  const differ: string[] = [];
+  const desiredDescription = desired.description ?? "";
+  const observedDescription =
+    typeof observed.description === "string" ? observed.description : "";
+  if (desiredDescription !== observedDescription) differ.push("description");
+
+  const desiredEnabled = desired.enabled ?? true;
+  const observedEnabled = observed.enabled === undefined ? true : Boolean(observed.enabled);
+  if (desiredEnabled !== observedEnabled) differ.push("enabled");
+
+  const desiredChain = desired.chain_rule ?? false;
+  const observedChain = observed.chain_rule === true;
+  if (desiredChain !== observedChain) differ.push("chain_rule");
+
+  const observedCel = typeof observed.cel_expression === "string" ? observed.cel_expression : "";
+  if (desired.cel_expression !== observedCel) differ.push("cel_expression");
+
+  const desiredTargets = (desired.targets ?? []).map(comparableRoutingTarget).sort();
+  const observedTargets = (Array.isArray(observed.targets) ? observed.targets : [])
+    .map(comparableRoutingTarget)
+    .sort();
+  if (!sameValue(desiredTargets, observedTargets)) differ.push("targets");
+
+  const desiredFallbacks = (desired.fallbacks ?? []).map(comparableRoutingFallback);
+  const observedFallbacks = (Array.isArray(observed.fallbacks) ? observed.fallbacks : []).map(
+    comparableRoutingFallback,
+  );
+  if (!sameValue(desiredFallbacks, observedFallbacks)) differ.push("fallbacks");
+
+  const desiredScope = desired.scope ?? "global";
+  const observedScope =
+    typeof observed.scope === "string" && observed.scope !== "" ? observed.scope : "global";
+  if (desiredScope !== observedScope) differ.push("scope");
+
+  const desiredScopeId = desiredScope === "global" ? null : desired.scope_id ?? null;
+  const observedScopeId =
+    observedScope === "global" || observed.scope_id === undefined
+      ? null
+      : (observed.scope_id as string | null);
+  if (desiredScopeId !== observedScopeId) differ.push("scope_id");
+
+  const desiredPriority = desired.priority ?? 0;
+  const observedPriority = typeof observed.priority === "number" ? observed.priority : 0;
+  if (desiredPriority !== observedPriority) differ.push("priority");
+
+  return differ;
+};
+
+/**
+ * The create/update body for one routing rule. Complete for every field the rule
+ * API accepts, because an omitted field on a PUT is preserved rather than
+ * cleared; `fallbacks: []` is how a rule with no fallback chain clears one.
+ */
+export const routingRuleBody = (desired: LiveRoutingRule): Record<string, unknown> => {
+  const scope = desired.scope ?? "global";
+  const body: Record<string, unknown> = {
+    name: desired.name,
+    description: desired.description ?? "",
+    enabled: desired.enabled ?? true,
+    chain_rule: desired.chain_rule ?? false,
+    cel_expression: desired.cel_expression,
+    targets: (desired.targets ?? []).map((target) => {
+      const out: Record<string, unknown> = { weight: target.weight };
+      if (target.provider !== undefined) out.provider = target.provider;
+      if (target.model !== undefined) out.model = target.model;
+      if (target.key_id !== undefined) out.key_id = target.key_id;
+      if (target.provider_key_name !== undefined) {
+        out.provider_key_name = target.provider_key_name;
+      }
+      if (target.ttft_timeout_ms !== undefined) {
+        out.ttft_timeout_ms = target.ttft_timeout_ms;
+      }
+      return out;
+    }),
+    fallbacks: desired.fallbacks ?? [],
+    scope,
+    priority: desired.priority ?? 0,
+  };
+  if (scope !== "global" && desired.scope_id) body.scope_id = desired.scope_id;
   return body;
 };
 
@@ -891,6 +1142,90 @@ export const convergeConfig = async (args: {
       fields,
     });
     result.changed++;
+  }
+
+  if (desired.routingRules) {
+    let observedRules: Array<Record<string, unknown>>;
+    try {
+      observedRules = await gateway.listRoutingRules();
+    } catch {
+      throw new JanitorFailure(
+        "config-unavailable",
+        "could not list the gateway's routing rules",
+      );
+    }
+    // Match declared rules by (name, scope, scope_id), the identity boot uses
+    // for a rule that omits an id, and prune any stored rule the file does not
+    // declare before writing: a renamed or replacement rule usually reuses the
+    // priority the old row is vacating.
+    const matched = new Set<number>();
+    const matches: Array<{ index: number; rule: LiveRoutingRule }> = [];
+    for (const rule of desired.routingRules) {
+      const identity = routingRuleIdentity(rule);
+      const index = observedRules.findIndex(
+        (observed, i) => !matched.has(i) && routingRuleIdentity(observed) === identity,
+      );
+      if (index === -1) {
+        matches.push({ index: -1, rule });
+      } else {
+        matched.add(index);
+        matches.push({ index, rule });
+      }
+    }
+    for (let i = 0; i < observedRules.length; i++) {
+      if (matched.has(i)) continue;
+      const observed = observedRules[i];
+      const id = typeof observed.id === "string" ? observed.id : undefined;
+      if (!id) continue;
+      try {
+        await gateway.deleteRoutingRule(id);
+      } catch {
+        fail(`could not delete an undeclared routing rule (${String(observed.name ?? id)})`);
+      }
+      result.applied.push({
+        section: `routing-rule:${String(observed.name ?? id)}`,
+        fields: ["deleted"],
+      });
+      result.changed++;
+    }
+    for (const { index, rule } of matches) {
+      if (index === -1) {
+        try {
+          await gateway.createRoutingRule(routingRuleBody(rule));
+        } catch {
+          fail(`could not create a routing rule (${rule.name})`);
+        }
+        result.applied.push({
+          section: `routing-rule:${rule.name}`,
+          fields: ["created"],
+        });
+        result.changed++;
+        continue;
+      }
+      const observed = observedRules[index];
+      const fields = differingRoutingRuleFields(rule, observed);
+      if (fields.length === 0) {
+        result.unchanged++;
+        continue;
+      }
+      const id = typeof observed.id === "string" ? observed.id : undefined;
+      if (!id) {
+        throw new JanitorFailure(
+          "config-unavailable",
+          `the gateway reports no id for a routing rule (${rule.name})`,
+        );
+      }
+      try {
+        await gateway.updateRoutingRule(id, routingRuleBody(rule));
+      } catch {
+        fail(`could not apply a routing rule (${rule.name})`);
+      }
+      result.applied.push({
+        section: `routing-rule:${rule.name}`,
+        fields,
+      });
+      result.changed++;
+    }
   }
 
   // The one unconditional write, and the reason this loop exists for pricing at
