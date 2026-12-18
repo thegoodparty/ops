@@ -23,12 +23,24 @@ export type World = {
   instant: string
   // HTML captures, keyed by page slug. Empty live; populated by a case.
   pages: Record<string, string>
+  // Repositories checked out at a commit, keyed by `<owner>/<name>`. A tool reads
+  // what is on disk, so this is set by the agent's `prepare`, once, rather than
+  // resolved per read.
+  checkouts?: Record<string, { repo: string; dir: string; sha: string }>
 }
 
 // `Prompt`, not `Input`: a tool reads what the model reads. A checkout is bound to
 // a commit that `prepare` resolved, so tools need the prepared value rather than
 // the raw request.
-export type ToolFactory<Prompt> = (world: World, prompt: Prompt) => ToolSet
+//
+// Async because this is where an agent fetches whatever credential its tools
+// alone need, and the framework specifies nothing about how: no secret loader, no
+// env convention. The one credential the framework owns is the model key, which
+// it reads before any agent code runs.
+export type ToolFactory<Prompt> = (
+  world: World,
+  prompt: Prompt,
+) => ToolSet | Promise<ToolSet>
 
 // What `prepare` and `onComplete` are given besides their own arguments.
 //
@@ -64,7 +76,7 @@ export type AgentDefinition<Input, Prompt, Output> = {
   description: string
   // The system prompt, verbatim.
   instructions: string
-  // Provider/model id, `<provider>:<model>`, e.g. `bedrock:anthropic.claude-opus-5-5`. The separator is the provider registry default, so a slash resolves nothing.
+  // Provider/model id, `<provider>:<model>`, e.g. `anthropic:claude-opus-5-5`. The separator is the provider registry default, so a slash resolves nothing.
   model: string
   // What a run is asked about, and what the Lambda accepts. One schema, validated
   // before `prepare` runs, so a malformed invocation costs nothing.

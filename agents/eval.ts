@@ -7,6 +7,7 @@ import { resolveModel } from './providers'
 import { runLogger, stepFields } from './log'
 import type { RunStep } from './run'
 import type { Agent, World } from './types'
+import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 
 // An eval suite registers itself as tests. Importing the file runs the suite, so
@@ -62,7 +63,7 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
   // The mocked tools, built from the case's world. Same shape as the agent's
   // live `tools`, so a mock and a live implementation are the same kind of value
   // and the agent cannot tell them apart.
-  tools: (world: World, input: Prompt) => ReturnType<Agent<Input, Prompt, Output>['tools']>
+  tools: (world: World, input: Prompt) => ToolSet | Promise<ToolSet>
   // How a run reaches a model. Defaults to the live providers, so a suite only
   // sets this to run offline.
   resolveModel?: ResolveModel
@@ -82,7 +83,7 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 // that names the agent's model, and a judge that followed the agent would let a
 // suite grade its own output with the same lens.
 const JUDGE_MODEL =
-  process.env.AGENT_JUDGE_MODEL?.trim() || 'bedrock:anthropic.claude-sonnet-5-5'
+  process.env.AGENT_JUDGE_MODEL?.trim() || 'anthropic:claude-sonnet-5-5'
 
 // Fixed for every suite. A suite cannot change it: the judge is a general
 // instrument, and a per-agent prompt would be a way to make a failing answer

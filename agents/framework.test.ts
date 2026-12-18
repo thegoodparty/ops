@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { z } from 'zod'
 import { defineAgent } from './types'
 import { getAgent, listAgents, registerAgent } from './registry'
@@ -20,7 +23,7 @@ const fakeAgent = (id: string, overrides: Partial<Parameters<typeof defineAgent>
     id,
     description: 'a test agent',
     instructions: 'do the thing',
-    model: 'bedrock:anthropic.claude-opus-5-5',
+    model: 'anthropic:claude-opus-5-5',
     input: z.object({ ticketId: z.string() }),
     prepare: (input: { ticketId: string }) => ({ input: { body: `ticket ${input.ticketId}` } }),
     output: z.object({ resolved: z.boolean() }),
@@ -95,14 +98,20 @@ describe('the tools a run uses', () => {
     // the resolver hands back a model whose call fails immediately: anything after
     // the tool set is irrelevant to the question.
     let supplied = 0
+    const instant = '2026-12-01T00:00:00.000Z'
     const agent = fakeAgent('tool-override', {
+      prepare: () => ({
+        input: { body: 'prepared', discarded: true },
+        world: { instant: '2026-12-02T00:00:00.000Z', pages: { prepared: '<body>prepared</body>' } },
+      }),
       tools: () => {
         throw new Error('the live tool set must not be built when one is supplied')
       },
     })
 
+    const toolCalls: unknown[] = []
     await runAgent(agent, { ticketId: 'x' }, log, {
-      world: { instant: new Date().toISOString(), pages: {} },
+      world: { instant, pages: { fixture: '<body>fixture</body>' } },
       // A model object the SDK accepts far enough to read the tool set, then
       // fails. `tools` is evaluated as part of the same call options.
       resolveModel: () =>
@@ -117,17 +126,104 @@ describe('the tools a run uses', () => {
             throw new Error('model reached')
           },
         }) as never,
-      tools: () => {
+      tools: (world, input) => {
         supplied += 1
-        return {} as never
+        toolCalls.push({ world, input })
+        return {}
       },
     })
 
     assert.equal(supplied, 1)
+    assert.deepEqual(toolCalls, [{
+      world: {
+        instant,
+        pages: { prepared: '<body>prepared</body>', fixture: '<body>fixture</body>' },
+        // Always present, empty when nothing prepared a checkout.
+        checkouts: {},
+      },
+      // Whatever prepare returns reaches the tools verbatim; there is no second
+      // schema between them to strip anything.
+      input: { body: 'prepared', discarded: true },
+    }])
+  })
+})
+
+describe('the world a run builds', () => {
+  it('carries every field prepare put in it, and removes the checkout when the run ends', async () => {
+    // A field on `World` that this merge forgets is silent: the tools see an empty
+    // object and the model reports that the run had nothing to read. `checkouts`
+    // shipped that way once.
+    //
+    // The directory is one the test owns: the run deletes every checkout dir in
+    // its finally, so a literal path here would be a real recursive delete.
+    const dir = mkdtempSync(join(tmpdir(), 'world-merge-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    assert.equal(existsSync(dir), true)
+    let seen: unknown
+    const agent = fakeAgent('world-merge', {
+      prepare: () => ({ input: { body: 'prepared' }, world: { checkouts: { 'x/y': checkout } } }),
+      tools: (world: { checkouts?: unknown }) => {
+        seen = world.checkouts
+        return {} as never
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v1',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => {
+            throw new Error('model reached')
+          },
+          doStream: async () => {
+            throw new Error('model reached')
+          },
+        }) as never,
+    })
+    assert.deepEqual(seen, { 'x/y': checkout })
+    assert.equal(existsSync(dir), false, 'the run removes the checkout it was given')
   })
 })
 
 describe('onComplete', () => {
+  it('sees the run\'s checkouts before they are removed', async () => {
+    // `onComplete` acts on the same world as the loop and may read the checkout
+    // while reporting, so the directories must outlive it and still be removed.
+    const dir = mkdtempSync(join(tmpdir(), 'world-on-complete-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    let seenInHandler = false
+    let seenAfter = true
+    const agent = fakeAgent('on-complete-checkout', {
+      prepare: () => ({ input: { body: 'prepared' }, world: { checkouts: { 'x/y': checkout } } }),
+      onComplete: () => {
+        seenInHandler = existsSync(dir)
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => ({
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+            content: [{ type: 'text', text: '{"resolved":true}' }],
+            warnings: [],
+          }),
+          doStream: async () => {
+            throw new Error('not streamed')
+          },
+        }) as never,
+    })
+    seenAfter = existsSync(dir)
+    assert.equal(seenInHandler, true, 'onComplete runs before the checkout is removed')
+    assert.equal(seenAfter, false, 'the run removes the checkout afterwards')
+  })
+
   it('is skipped when the agent has none', async () => {
     // Optional because a shadow run reports to a human and a caller polling a run
     // route reads the result, so the run must complete without one rather than
@@ -136,7 +232,7 @@ describe('onComplete', () => {
       id: 'no-on-complete',
       description: 'a test agent',
       instructions: 'do the thing',
-      model: 'bedrock:anthropic.claude-opus-5-5',
+      model: 'anthropic:claude-opus-5-5',
       input: z.object({ ticketId: z.string() }),
       prepare: (input: { ticketId: string }) => ({ input: input }),
       output: z.object({ resolved: z.boolean() }),
@@ -176,7 +272,7 @@ describe('onComplete', () => {
       id: 'same-request',
       description: 'a test agent',
       instructions: 'do the thing',
-      model: 'bedrock:anthropic.claude-opus-5-5',
+      model: 'anthropic:claude-opus-5-5',
       input: z.object({ ticketId: z.string(), channel: z.string().default('web') }),
       prepare: (input, ctx) => {
         seen.push({ phase: 'prepare', request: ctx.input, instant: ctx.instant })

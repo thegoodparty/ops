@@ -6,3 +6,4 @@ Pulumi.*.yaml
 docs/superpowers
 .worktrees/
 agents/index.ts
+agents/providers.local.ts

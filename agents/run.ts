@@ -1,7 +1,8 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
-import { BEDROCK_MAX_OUTPUT_TOKENS, isBedrockModel, PROVIDER_OPTIONS } from './providers'
+import { PROVIDER_OPTIONS } from './providers'
+import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -30,7 +31,7 @@ export type RunOptions<Prompt = unknown> = {
   skipOnComplete?: boolean
   // Replaces the agent's live tools. Only an eval sets this: a case supplies the
   // same shape bound to a fixed world, which is what makes it hermetic.
-  tools?: (world: World, prompt: Prompt) => ToolSet
+  tools?: (world: World, prompt: Prompt) => ToolSet | Promise<ToolSet>
 }
 
 export type RunStep = {
@@ -41,6 +42,11 @@ export type RunStep = {
 }
 
 const DEFAULT_MAX_STEPS = 20
+
+// `@ai-sdk/anthropic` falls back to a low `max_tokens` (about 4096) for a model
+// id it does not recognise, which cuts a long answer or a large tool call off
+// mid-step. Set the cap explicitly, generous enough to match what Bedrock used.
+const MAX_OUTPUT_TOKENS = 32_000
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0 })
 
@@ -85,10 +91,11 @@ export const runAgent = async <Input, Prompt, Output>(
   const ctx = contextFor(runId, parsedInput.data, requestedWorld, log)
 
   // Prepare is where a partial context would become a confident wrong answer, so
-  // a throw here fails the run rather than degrading to whatever came back.
+  // a throw here fails the run rather than degrading to whatever came back. Any
+  // checkout it made before throwing is removed by `withCheckoutCleanup`.
   let prepared: Prepared<Prompt>
   try {
-    prepared = await agent.prepare(parsedInput.data, ctx)
+    prepared = await withCheckoutCleanup(() => agent.prepare(parsedInput.data, ctx))
   } catch (error) {
     return {
       status: 'failed',
@@ -102,33 +109,54 @@ export const runAgent = async <Input, Prompt, Output>(
   // The caller's world wins over prepare's. An eval pins the instant its tools
   // must answer as of, and prepare is ordinary code that could name any instant it
   // likes; letting prepare win would silently un-pin the case it is graded on.
+  // Every field of the world is merged, not just the two this run happens to
+  // touch. Adding a field to `World` and forgetting it here is silent: the tools
+  // see an empty object and the model reports that the run had nothing to read.
   const world: World = {
+    ...requestedWorld,
+    ...prepared.world,
+    ...options.world,
     instant: options.world?.instant ?? prepared.world?.instant ?? requestedWorld.instant,
     pages: { ...prepared.world?.pages, ...options.world?.pages },
+    // The caller's world wins, then prepare's, then this run's default — the same
+    // order `instant` follows.
+    checkouts: {
+      ...requestedWorld.checkouts,
+      ...prepared.world?.checkouts,
+      ...options.world?.checkouts,
+    },
   }
 
-  const answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
-  if (answer.status === 'failed') return answer
+  // The checkouts this run fetched are its own and go when it ends, whether it
+  // answered or failed. `onComplete` runs before they are removed, because it
+  // gets the same world and may read the checkout while reporting.
+  let answer: RunResult<Output>
+  try {
+    answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
+    if (answer.status === 'failed') return answer
 
-  if (agent.onComplete && !options.skipOnComplete) {
-    // The answer is already earned, so a handler that throws does not make the
-    // verdict wrong. It does make the run failed, because nothing was reported.
-    try {
-      await agent.onComplete(
-        { output: answer.output, usage: answer.usage, steps: answer.steps },
-        contextFor(runId, parsedInput.data, world, log),
-      )
-    } catch (error) {
-      return {
-        ...answer,
-        status: 'failed',
-        reason: 'error_on_complete',
-        message: `onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
+    if (agent.onComplete && !options.skipOnComplete) {
+      // The answer is already earned, so a handler that throws does not make the
+      // verdict wrong. It does make the run failed, because nothing was reported.
+      try {
+        await agent.onComplete(
+          { output: answer.output, usage: answer.usage, steps: answer.steps },
+          contextFor(runId, parsedInput.data, world, log),
+        )
+      } catch (error) {
+        return {
+          ...answer,
+          status: 'failed',
+          reason: 'error_on_complete',
+          message: `onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
+        }
       }
     }
-  }
 
-  return answer
+    return answer
+  } finally {
+    await removeCheckouts(world.checkouts)
+  }
 }
 
 const runLoop = async <Prompt, Output>(
@@ -146,12 +174,12 @@ const runLoop = async <Prompt, Output>(
     const result = await generateText({
       model: options.resolveModel(agent.model),
       providerOptions: PROVIDER_OPTIONS,
-      ...(isBedrockModel(agent.model)
-        ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS }
-        : {}),
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
-      tools: (options.tools ?? agent.tools)(world, input),
+      // Awaited: the factory is where an agent fetches any credential its tools
+      // need, and the framework names none.
+      tools: await (options.tools ?? agent.tools)(world, input),
       // One extra step beyond the cap: the answering call is a model call too,
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.
