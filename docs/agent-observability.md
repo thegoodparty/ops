@@ -18,7 +18,9 @@ exported and the run behaves exactly as it did before.
 | `AGENT_OTEL_TRACES_ENDPOINT` | The traces URL from the stack's Grafana Cloud OpenTelemetry tile. The full path, ending in `/otlp/v1/traces`. |
 | `AGENT_OTEL_AUTHORIZATION` | The `Authorization` header value the tile prints, `Basic <base64 of instance id:token>`. |
 
-Both belong in the shared `AGENT_SECRETS` secret.
+Both go in the agent's own secret (`agent-<id>`), the same secret its tools read
+credentials from: an agent that traces needs the two values, and the deploy gives
+each agent a secret only its own role can read.
 
 **These are assumptions.** The exact shape of the endpoint and the header for
 Agent Observability has not been checked against a live Grafana Cloud stack. If
