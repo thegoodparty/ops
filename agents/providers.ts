@@ -29,10 +29,13 @@ const local = (): Record<string, unknown> => {
     const mod = require(LOCAL_PROVIDERS_MODULE) as { providers?: Record<string, unknown> }
     return mod.providers ?? {}
   } catch (error) {
-    // Only a missing local file is expected. A syntax error or a throw inside a
-    // present one is a real failure and must not silently fall back to the base
-    // provider.
-    if ((error as { code?: string }).code === 'MODULE_NOT_FOUND') return {}
+    // Only the absent file is expected. A local file that exists but fails to
+    // import (an uninstalled SDK, a syntax error, a throw) is a real failure and
+    // must not silently fall back to the base provider — that would send a run
+    // meant for a local endpoint to the real, billed API with no error.
+    const code = (error as { code?: string }).code
+    const message = error instanceof Error ? error.message : String(error)
+    if (code === 'MODULE_NOT_FOUND' && message.includes(LOCAL_PROVIDERS_MODULE)) return {}
     throw error
   }
 }

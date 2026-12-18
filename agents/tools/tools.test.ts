@@ -1,6 +1,6 @@
 import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFile, access, mkdtemp, mkdir } from 'node:fs/promises'
+import { writeFile, access, mkdtemp, mkdir, symlink } from 'node:fs/promises'
 import * as git from 'isomorphic-git'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +16,7 @@ import {
   blameTool,
   showTool,
   logTool,
+  diffTool,
 } from './repo'
 import type { Checkouts } from './repo'
 
@@ -243,5 +244,55 @@ describe('history-shaped repo tools', () => {
     const { c, second } = await historyRepo()
     const out = String(await logTool(c).execute!({ repo, path: 'file.txt', maxCount: 1 } as never, {} as never))
     assert.match(out, new RegExp(second.slice(0, 12)), `expected 'second', got: ${out}`)
+  })
+})
+
+describe('refs, symlinks and diffs', () => {
+  const repo = HISTORY_REPO
+
+  it('resolves HEAD, ~N and a short sha in show and diff', async () => {
+    const { c, first, second } = await historyRepo()
+    const head = String(await showTool(c).execute!({ repo, ref: 'HEAD' } as never, {} as never))
+    assert.match(head, /third/, 'HEAD is the checked-out commit')
+    const prev = String(await showTool(c).execute!({ repo, ref: 'HEAD~1' } as never, {} as never))
+    assert.match(prev, /second/)
+    const short = String(await showTool(c).execute!({ repo, ref: second.slice(0, 7) } as never, {} as never))
+    assert.match(short, /second/)
+
+    const d = String(await diffTool(c).execute!({ repo, from: 'HEAD' } as never, {} as never))
+    assert.match(d, /unrelated\.txt/)
+    const between = String(
+      await diffTool(c).execute!({ repo, from: first, to: second } as never, {} as never),
+    )
+    assert.match(between, /second line/)
+  })
+
+  it('refuses a symlink that points outside the checkout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-link-'))
+    await writeFile(join(dir, 'ok.txt'), 'fine\n')
+    await symlink('/etc/passwd', join(dir, 'leak'))
+    const c = { [repo]: { repo, dir, sha: 'a'.repeat(40) } } as Checkouts
+    await assert.rejects(
+      async () => readFileTool(c).execute!({ repo, path: 'leak' } as never, {} as never),
+      /escapes the checkout/,
+    )
+    const ok = await readFileTool(c).execute!({ repo, path: 'ok.txt' } as never, {} as never)
+    assert.equal(String(ok).trim(), 'fine')
+  })
+
+  it('logs commits that touched a directory, not only a file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'repo-dir-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await mkdir(join(dir, 'pkg'))
+    await writeFile(join(dir, 'pkg', 'a.txt'), 'a\n')
+    await git.add({ fs, dir, filepath: 'pkg/a.txt' })
+    await git.commit({ fs, dir, message: 'add pkg', author })
+    await writeFile(join(dir, 'other.txt'), 'x\n')
+    await git.add({ fs, dir, filepath: 'other.txt' })
+    const second = await git.commit({ fs, dir, message: 'touch other', author })
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(await logTool(c).execute!({ repo, path: 'pkg', maxCount: 5 } as never, {} as never))
+    assert.match(out, /add pkg/)
   })
 })
