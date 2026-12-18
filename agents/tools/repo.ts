@@ -335,9 +335,19 @@ export const logTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, path, maxCount = 20 }) => {
       const checkout = describe(repo, checkouts)
-      const entries = await git.log({ fs, dir: checkout.dir, ref: checkout.sha, depth: maxCount })
+      // With a path, walk the whole fetched history before capping the result:
+      // `git log -n N -- path` stops after N *matching* commits, and limiting
+      // the walk to N first would answer "no history" for a file the last N
+      // commits did not touch.
+      const entries = await git.log({
+        fs,
+        dir: checkout.dir,
+        ref: checkout.sha,
+        depth: path ? HISTORY_DEPTH : maxCount,
+      })
       const lines: string[] = []
       for (const entry of entries) {
+        if (lines.length >= maxCount) break
         if (path) {
           // `log -- path` only keeps commits that touched the path. Compare the
           // blob id of the path between this commit and its parent.
@@ -383,8 +393,16 @@ export const showTool = (checkouts: Checkouts) =>
       const checkout = describe(repo, checkouts)
       const target = ref === 'HEAD' ? checkout.sha : ref
       if (path) {
-        const content = await readFile(insideCheckout(checkout, path), 'utf8')
-        return clipped(content)
+        // Read the file at `target`, not from the working tree: a `ref` here is
+        // the point of the call, and a ref that resolved to the checked-out
+        // commit would return the same bytes for both sides of a comparison.
+        const { blob } = await git.readBlob({
+          fs,
+          dir: checkout.dir,
+          oid: target,
+          filepath: path,
+        })
+        return clipped(Buffer.from(blob).toString('utf8'))
       }
       const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: target })
       const message = commit.message
@@ -482,17 +500,23 @@ export const blameTool = (checkouts: Checkouts) =>
       if (head === undefined) return `${path} does not exist at the checked-out commit`
       const lines = head.split('\n')
       const owners: (string | undefined)[] = new Array(lines.length).fill(undefined)
-      let remaining = lines.length
+      // Walk newest to oldest. A line is attributed to the OLDEST commit in the
+      // unbroken run that still contains it, and stops being tracked the first
+      // time a commit does not have it — so a line added at HEAD is HEAD's, and
+      // one that was present throughout the fetched history stays unattributed
+      // because the commit that introduced it is older than the window.
+      const alive = lines.map(() => true)
       for (const entry of commits) {
-        if (remaining === 0) break
         const text = await at(entry.oid)
-        if (text === undefined) continue
-        const seen = new Set(text.split('\n'))
+        const seen = text === undefined ? new Set<string>() : new Set(text.split('\n'))
+        const label = `${entry.oid.slice(0, 12)} ${entry.commit.committer.timestamp ? new Date(entry.commit.committer.timestamp * 1000).toISOString().slice(0, 10) : ''}`
         for (const [index, line] of lines.entries()) {
-          if (owners[index] === undefined && seen.has(line)) {
-            owners[index] = `${entry.oid.slice(0, 12)} ${entry.commit.committer.timestamp ? new Date(entry.commit.committer.timestamp * 1000).toISOString().slice(0, 10) : ''}`
-            remaining -= 1
+          if (!alive[index]) continue
+          if (!seen.has(line)) {
+            alive[index] = false
+            continue
           }
+          owners[index] = label
         }
       }
       return clipped(
