@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { agentIds } from "./index";
+import { agentIds, agentLambdaPolicy, AGENT_BEDROCK_MODELS } from "./index";
 
 // Discovery is the whole contract: a directory under `agents/` holding an
 // `agent.ts` is an agent, and it gets a Lambda. A deploy that silently skips one
@@ -88,23 +88,38 @@ describe("agent deployment", () => {
   });
 
   it("gives each agent its own secret, readable only by that agent", () => {
-    // One agent's credentials must not be readable by another: the role's read
-    // grant names that agent's own secret and nothing else.
-    assert.match(source(), /agentSecretName = \(agentId: string\) => `agent-\$\{agentId\}`/);
+    // Read the policy itself, not a regex over the source: a second statement
+    // allowing `secretsmanager:GetSecretValue` on `*` would leave a source grep
+    // green and let one agent read every other agent's secret.
+    const policy = agentLambdaPolicy("arn:aws:secretsmanager:us-west-2:394151827159:secret:agent-example");
+    const secretStatements = policy.Statement.filter((s) =>
+      (Array.isArray(s.Action) ? s.Action : [s.Action]).some((a: string) =>
+        a.startsWith("secretsmanager:"),
+      ),
+    );
+    assert.equal(secretStatements.length, 1, "one secrets statement, no other");
+    assert.deepEqual(secretStatements[0].Resource, [
+      "arn:aws:secretsmanager:us-west-2:394151827159:secret:agent-example",
+    ]);
     assert.match(source(), /AGENT_SECRET_ARN: agentSecret\.arn/);
-    assert.match(source(), /Resource: \[agentSecretArn\]/);
-    assert.doesNotMatch(source(), /sharedSecretArn|AGENT_SHARED_SECRET/);
   });
 
   it("grants Bedrock only on the agent models, and no browser actions", () => {
-    // The function's own role is the model credential, so the grant is the
-    // whole allowlist. A wildcard would match Delegate's tagged production
-    // profiles; the browser actions have no browser tool to call them.
-    assert.match(source(), /AGENT_BEDROCK_MODELS/);
-    assert.match(source(), /global\.anthropic\.claude-opus-5-5/);
-    assert.match(source(), /global\.anthropic\.claude-sonnet-5-5/);
-    assert.match(source(), /InferenceProfileArn|inference-profile\/\$\{m\.invokeId\}/);
-    assert.doesNotMatch(source(), /bedrock-agentcore|BrowserSession/);
-    assert.doesNotMatch(source(), /foundation-model\/\*/);
+    // The function's own role is the model credential, so the grant is the whole
+    // allowlist. A wildcard would match Delegate's tagged production profiles.
+    const policy = agentLambdaPolicy("arn:aws:secretsmanager:us-west-2:394495727159:secret:agent-example");
+    const bedrock = policy.Statement.filter((s) =>
+      (Array.isArray(s.Action) ? s.Action : [s.Action]).some((a: string) => a.startsWith("bedrock:")),
+    );
+    assert.equal(bedrock.length, 1);
+    const resources = Array.isArray(bedrock[0].Resource)
+      ? bedrock[0].Resource
+      : [bedrock[0].Resource];
+    assert.equal(resources.length, AGENT_BEDROCK_MODELS.length * 2);
+    for (const resource of resources) {
+      assert.doesNotMatch(resource, /\*$|:\*$/);
+      assert.match(resource, /^(arn:aws:bedrock:\*::foundation-model\/|arn:aws:bedrock:\*:\d+:inference-profile\/global\.)/);
+    }
+    assert.doesNotMatch(JSON.stringify(policy), /bedrock-agentcore|BrowserSession/);
   });
 });

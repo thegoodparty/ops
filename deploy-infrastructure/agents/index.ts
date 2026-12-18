@@ -1,7 +1,6 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import * as esbuild from "esbuild";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 
@@ -24,8 +23,6 @@ import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 
 /** The per-agent secret holding whatever that agent alone needs, named `agent-<id>`. */
 export const agentSecretName = (agentId: string) => `agent-${agentId}`;
-
-export const AGENT_RUNS_BUCKET = "goodparty-agent-runs";
 
 export const agentFunctionName = (agentId: string) => `agent-${agentId}`;
 
@@ -83,7 +80,7 @@ export const agentBedrockResources = (): string[] => [
  * tool would need. There is no browser tool, and a grant no caller can exercise
  * is permission for nothing.
  */
-export const agentLambdaPolicy = (bucketArn: string, agentSecretArn: string) => ({
+export const agentLambdaPolicy = (agentSecretArn: string) => ({
   Version: "2012-10-17",
   Statement: [
     {
@@ -91,18 +88,6 @@ export const agentLambdaPolicy = (bucketArn: string, agentSecretArn: string) => 
       Effect: "Allow",
       Action: AGENT_BEDROCK_ACTIONS,
       Resource: agentBedrockResources(),
-    },
-    {
-      Sid: "ReadWriteRunRecords",
-      Effect: "Allow",
-      Action: ["s3:PutObject", "s3:GetObject"],
-      Resource: [`${bucketArn}/*`],
-    },
-    {
-      Sid: "ListRunRecords",
-      Effect: "Allow",
-      Action: ["s3:ListBucket"],
-      Resource: [bucketArn],
     },
     {
       // This agent's own secret only: the resource list is one ARN.
@@ -142,49 +127,6 @@ export const createAgents = (args: CreateAgentsArgs) => {
   const root = args.root ?? join(__dirname, "..", "..");
   const ids = agentIds(join(root, "agents"));
   const code = args.code ?? buildAgentsCode(root);
-
-  // One bucket for every agent's run record, keyed by agent and run, so a verdict
-  // and its transcript are found together. This account has no other S3 usage, so
-  // the name does not need a stack suffix to be unique.
-  const runs = new aws.s3.Bucket(
-    "agent-runs",
-    {
-      bucket: AGENT_RUNS_BUCKET,
-      forceDestroy: false,
-    },
-    { provider },
-  );
-
-  new aws.s3.BucketPublicAccessBlock(
-    "agent-runs-pab",
-    {
-      bucket: runs.id,
-      blockPublicAcls: true,
-      blockPublicPolicy: true,
-      ignorePublicAcls: true,
-      restrictPublicBuckets: true,
-    },
-    { provider },
-  );
-
-  new aws.s3.BucketLifecycleConfiguration(
-    "agent-runs-lifecycle",
-    {
-      bucket: runs.id,
-      rules: [
-        {
-          id: "expire-run-records",
-          status: "Enabled",
-          filter: {},
-          // A quarter is long enough for a bug rotation's memory and short enough
-          // that the bucket does not become an archive nobody owns.
-          expiration: { days: 90 },
-          abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },
-        },
-      ],
-    },
-    { provider },
-  );
 
   const lambdas = ids.map((agentId) => {
     const logGroup = new aws.cloudwatch.LogGroup(
@@ -232,9 +174,9 @@ export const createAgents = (args: CreateAgentsArgs) => {
         name: agentFunctionName(agentId),
         role: role.name,
         policy: pulumi
-          .all([runs.arn, agentSecret.arn])
-          .apply(([bucketArn, agentSecretArn]) =>
-            JSON.stringify(agentLambdaPolicy(bucketArn, agentSecretArn)),
+          .all([agentSecret.arn])
+          .apply(([agentSecretArn]) =>
+            JSON.stringify(agentLambdaPolicy(agentSecretArn)),
           ),
       },
       { provider },
@@ -257,10 +199,12 @@ export const createAgents = (args: CreateAgentsArgs) => {
         ephemeralStorage: { size: 2048 },
         environment: {
           variables: {
+            // Which agent this function may run. The bundle holds every agent,
+            // so without this a payload could name another one and run under
+            // this function's role and secret.
+            AGENT_ID: agentId,
             // The container filesystem is read-only except /tmp.
             HOME: "/tmp",
-            AGENT_RUN_RECORD_DIR: "/tmp/agent-runs",
-            AGENT_RUN_RECORD_BUCKET: runs.bucket,
             // The agent's own secret, read into the environment before the run.
             AGENT_SECRET_ARN: agentSecret.arn,
           },
@@ -292,5 +236,5 @@ export const createAgents = (args: CreateAgentsArgs) => {
     return { agentId, fn, role, logGroup };
   });
 
-  return { runs, lambdas };
+  return { lambdas };
 };

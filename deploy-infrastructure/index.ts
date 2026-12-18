@@ -220,7 +220,6 @@ const groupSync = createGroupSync({ provider });
 // The names, grants and per-agent secrets are in `agents/index.ts`.
 const agents = createAgents({ provider });
 
-export const agentRunsBucket = agents.runs.bucket;
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 
 export const groupSyncFunctionName = groupSync.fn.name;

@@ -40,7 +40,11 @@ export const logRunEnd = (
   const fields = {
     status: result.status,
     steps: result.steps,
-    ...(result.status === 'failed' ? { reason: result.reason } : {}),
+    inputTokens: result.usage.inputTokens,
+    outputTokens: result.usage.outputTokens,
+    ...(result.status === 'complete'
+      ? { output: result.output }
+      : { reason: result.reason }),
   }
   if (result.status === 'complete') log.info(fields, 'run complete')
   else log.error(fields, 'run failed')
