@@ -38,6 +38,11 @@
 
 import { WORKBENCH_ACCOUNT_ID } from "../../utils/accounts";
 import {
+  identityGovernanceBody,
+  type InferenceProfile,
+} from "./inference-identities";
+import { isEmailShaped } from "./key-name";
+import {
   governanceBody,
   governanceDesiredState,
   type GovernanceOverrides,
@@ -121,7 +126,12 @@ export type MintFailureCode =
   | "membership-unavailable"
   | "template-unavailable"
   | "gateway-unavailable"
-  | "key-not-returned";
+  | "key-not-returned"
+  | "key-not-managed"
+  | "identities-unavailable"
+  | "invalid-token"
+  | "unknown-identity"
+  | "ambiguous-identity";
 
 const FAILURE_STATUS: Record<MintFailureCode, number> = {
   "not-a-member": 403,
@@ -135,6 +145,19 @@ const FAILURE_STATUS: Record<MintFailureCode, number> = {
   // The create lost a race and the winner's key could not be read back. Rare,
   // and the honest answer is that no key was returned.
   "key-not-returned": 502,
+  // A key with the identity role's name exists but was not minted by this
+  // path (hand-made or a person key). The mint never takes over a key it does
+  // not manage.
+  "key-not-managed": 409,
+  // The identity document could not be read: a deployment fault.
+  "identities-unavailable": 500,
+  // The presented token failed verification or its claims.
+  "invalid-token": 401,
+  // A verified token whose (iss, sub) no role names.
+  "unknown-identity": 403,
+  // A verified token that matches two roles: the document no longer says
+  // which profile applies, so it mints nothing.
+  "ambiguous-identity": 403,
 };
 
 export class MintFailure extends Error {
@@ -419,6 +442,126 @@ const requireKeyValue = (key: VirtualKey): string => {
   }
   return value;
 };
+/**
+ * The description an identity-minted key carries. Same `lambda-managed` prefix
+ * as a person key, because the janitor's match is that prefix, with the role
+ * named after it so the reconciler can tell an identity key from a person key
+ * and find the role it belongs to without a second registry.
+ */
+export const IDENTITY_KEY_DESCRIPTION_PREFIX = "lambda-managed identity:";
+
+export const identityKeyDescription = (roleName: string): string =>
+  `${IDENTITY_KEY_DESCRIPTION_PREFIX}${roleName} key, minted from a verified token`;
+
+/** The role an identity key belongs to, from its description, or `undefined`. */
+export const identityKeyRole = (
+  description: string | null | undefined,
+): string | undefined => {
+  if (typeof description !== "string") return undefined;
+  if (!description.startsWith(IDENTITY_KEY_DESCRIPTION_PREFIX)) return undefined;
+  const rest = description.slice(IDENTITY_KEY_DESCRIPTION_PREFIX.length);
+  const role = rest.split(" ")[0];
+  return role.length > 0 ? role : undefined;
+};
+
+export type IdentityMintResult = {
+  key: string;
+  keyName: string;
+  role: string;
+  expiresAt: string;
+  action: MintAction;
+  usage: KeyUsage;
+};
+
+/**
+ * The identity door's mint: a role's key, created already at its profile and
+ * with an expiry.
+ *
+ * Unlike the person path, an existing key's reactivation **sets** the expiry
+ * rather than clearing it. The key's lifetime is the point of the role's ttl:
+ * the caller re-mints with a fresh token before the deadline, which is the
+ * refresh the design rests on. Governance is left to the reconciler once the
+ * key exists, the same split the person path follows.
+ */
+export const mintIdentityKey = async (args: {
+  gateway: VirtualKeyGateway;
+  roleName: string;
+  keyName: string;
+  profile: InferenceProfile;
+  expiresAt: string;
+}): Promise<IdentityMintResult> => {
+  const { gateway, roleName, keyName, profile, expiresAt } = args;
+
+  const settle = async (
+    existing: VirtualKey,
+  ): Promise<IdentityMintResult> => {
+    const role = identityKeyRole(existing.description);
+    if (role === undefined) {
+      throw new MintFailure(
+        "key-not-managed",
+        "a key with this name exists and was not minted by the identity path",
+      );
+    }
+    if (role !== roleName) {
+      throw new MintFailure(
+        "key-not-managed",
+        "a key with this name belongs to a different role",
+      );
+    }
+    // Re-minting is how a caller refreshes: the expiry always moves forward,
+    // and a key the janitor deactivated is reactivated in the same call.
+    const reactivating = existing.is_active !== true;
+    const updated = await gateway.update(existing.id, {
+      is_active: true,
+      expires_at: expiresAt,
+    });
+    const value =
+      typeof updated.value === "string" && updated.value.length > 0
+        ? updated.value
+        : requireKeyValue(existing);
+    return {
+      key: value,
+      keyName,
+      role: roleName,
+      expiresAt,
+      action: reactivating ? "reactivated" : "existing",
+      usage: keyUsage(hasGovernance(updated) ? updated : existing),
+    };
+  };
+
+  const existing = await listExactKey(gateway, keyName);
+  if (existing) return settle(existing);
+
+  let created: VirtualKey;
+  try {
+    created = await gateway.create({
+      ...identityGovernanceBody(profile),
+      description: identityKeyDescription(roleName),
+      is_active: true,
+      expires_at: expiresAt,
+      name: keyName,
+    });
+  } catch (error) {
+    if (!(error instanceof KeyNameConflict)) throw error;
+    const winner = await listExactKey(gateway, keyName);
+    if (!winner) {
+      throw new MintFailure(
+        "key-not-returned",
+        "a concurrent create won the name and the key could not be read back",
+      );
+    }
+    return settle(winner);
+  }
+  return {
+    key: requireKeyValue(created),
+    keyName,
+    role: roleName,
+    expiresAt,
+    action: "created",
+    usage: keyUsage(created),
+  };
+};
+
 /**
  * Returns an existing key, reactivating it first when it is inactive or still
  * carries an expiry. The reactivation is the same call a returning member

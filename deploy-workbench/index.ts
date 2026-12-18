@@ -21,6 +21,7 @@ import { createBifrostDiscovery } from "./discovery";
 import { createBifrostGovernanceParameters } from "./governance-parameters";
 import { createModelMetadataOverridesParameter } from "./model-metadata-parameters";
 import { createBifrostVkMint } from "./bifrost-vk-mint";
+import { createBifrostMintIngress } from "./mint-ingress";
 import { createBifrostVkJanitor } from "./bifrost-vk-janitor";
 import { WORKBENCH_ALERT_EMAIL } from "./alert-email";
 import { createBifrostGatewayAlarms } from "./alarms";
@@ -683,7 +684,27 @@ const vkMint = createBifrostVkMint({
   // `docs/bifrost-reconciler.md`). Two arguments rather than one object keeps the
   // grant's ARNs bound to the parameters this apply actually creates.
   overridesParameter: governance.overrides,
+  identitiesParameter: governance.identities,
 });
+
+// ---------------------------------------------------------------------------
+// The token door's route.
+//
+// The second way into the mint: `POST /mint` on the gateway's own hostname,
+// forwarded to the same Lambda as an ALB target, for callers holding a JWT from
+// an issuer the inference identities document trusts. The handler decides
+// whether the token is one of those; the ALB only carries the request. See
+// `mint-ingress.ts` for why the ALB and not a second Function URL, and
+// `bifrost/inference-identities.ts` for the contract.
+const mintIngress = createBifrostMintIngress({
+  provider,
+  ingress,
+  functionArn: vkMint.function.arn,
+  functionName: vkMint.function.name,
+});
+
+/** The mint's public route, for a human and for a caller's config. */
+export const bifrostMintUrl = `https://${BIFROST_HOSTNAME}/mint`;
 
 /** The IAM-gated endpoint step 4 grants people permission to call. */
 export const vkBifrostMintUrl = vkMint.functionUrl;

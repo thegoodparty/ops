@@ -67,14 +67,28 @@ import {
   GatewayFailure,
   KeyNameConflict,
   MintFailure,
+  mintIdentityKey,
   mintVirtualKey,
   requireEngineer,
   workbenchAccessCaller,
+  type Caller,
   type MembershipDirectory,
   type VirtualKey,
   type VirtualKeyGateway,
   type VirtualKeyTemplate,
 } from "./vk-mint-core";
+import { isEmailShaped } from "./key-name";
+import {
+  MINT_AUDIENCE,
+  checkJwtClaims,
+  configuredIssuers,
+  createJwksFetcher,
+  decodeJwt,
+  identityExpiry,
+  resolveIdentity,
+  verifyJwtSignature,
+  type InferenceIdentitiesDocument,
+} from "./inference-identities";
 import type { GovernanceOverrides } from "./governance-desired-state";
 
 export const SETUP_TOKEN_JSON_KEY = "BIFROST_SETUP_TOKEN";
@@ -110,6 +124,16 @@ export type HandlerDeps = {
   createDirectory: () => Promise<MembershipDirectory>;
   /** The gateway client, carrying the setup token. */
   createGateway: (setupToken: string) => VirtualKeyGateway;
+  /**
+   * The inference identities document: the profiles and roles the token door
+   * resolves against. Optional so the person-path tests need not supply it;
+   * absent, the token door refuses with 500 rather than admitting anyone.
+   */
+  readIdentities?: () => Promise<InferenceIdentitiesDocument>;
+  /** Fetches one issuer's OIDC discovery and JWKS. Optional for the same reason. */
+  fetchJson?: (url: string) => Promise<unknown>;
+  /** The clock the token's `exp` and the key's `expires_at` are read against. */
+  now?: () => Date;
   /** One structured line per invocation; never given a key or a body. */
   log: (entry: Record<string, unknown>) => void;
 };
@@ -133,10 +157,16 @@ export const createHandler =
   async (event: unknown): Promise<HttpResponse> => {
     const caller = workbenchAccessCaller(event);
     if (!caller) {
-      // No email to log: the ARN did not parse as one of ours. Direct
-      // `lambda:Invoke` calls arrive here, since they carry no authorizer.
+      // Not a WorkbenchAccess session. The second door: a verified JWT from an
+      // identity role. Anything else, including a direct `lambda:Invoke` with
+      // no authorizer and no token, is refused.
+      const token = bearerToken(event);
+      if (token) return identityDoor(event, token, deps);
       deps.log({ event: "vk-mint", outcome: "refused", reason: "caller" });
-      return json(403, { error: "this endpoint mints a key for a WorkbenchAccess session only" });
+      return json(403, {
+        error:
+          "this endpoint mints a key for a WorkbenchAccess session or a verified identity token only",
+      });
     }
 
     try {
@@ -199,33 +229,274 @@ export const createHandler =
         usage: result.usage,
       });
     } catch (error) {
-      if (error instanceof MintFailure) {
-        deps.log({
-          event: "vk-mint",
-          outcome: "refused",
-          reason: error.code,
-          email: caller.email,
-        });
-        return json(error.status, { error: error.message });
-      }
-      // Anything else is a bug or an outage. The message is the error's class
-      // and, for a GatewayFailure, its status — never a body, because a body
-      // could be a key.
-      const reason =
-        error instanceof GatewayFailure
-          ? `gateway-${error.status}`
-          : error instanceof Error
-            ? error.name
-            : "unknown";
-      deps.log({
-        event: "vk-mint",
-        outcome: "failed",
-        reason,
-        email: caller.email,
-      });
-      return json(502, { error: "could not mint a key" });
+      return failureResponse(deps, error, { email: caller.email });
     }
   };
+
+/**
+ * The `Authorization: Bearer <jwt>` header of an event, if any.
+ *
+ * ALB lambda-target events carry `headers` (case varies) and, when
+ * multi-value header mode is on, `multiValueHeaders`. Both are read; the
+ * bearer scheme is matched case-insensitively per RFC 6750.
+ */
+export const bearerToken = (event: unknown): string | undefined => {
+  if (typeof event !== "object" || event === null) return undefined;
+  const headers = (event as { headers?: unknown }).headers;
+  const multi = (event as { multiValueHeaders?: unknown }).multiValueHeaders;
+  const values: string[] = [];
+  const collect = (source: unknown): void => {
+    if (typeof source !== "object" || source === null) return;
+    for (const [name, value] of Object.entries(source)) {
+      if (name.toLowerCase() !== "authorization") continue;
+      if (typeof value === "string") values.push(value);
+      else if (Array.isArray(value)) {
+        for (const entry of value) if (typeof entry === "string") values.push(entry);
+      }
+    }
+  };
+  collect(headers);
+  collect(multi);
+  for (const value of values) {
+    const match = /^Bearer\s+(\S+)$/i.exec(value.trim());
+    if (match) return match[1];
+  }
+  return undefined;
+};
+
+/**
+ * The token door: verify the JWT, resolve the role, mint the role's key.
+ *
+ * Every failure is a refusal before the gateway is reached, and no log line
+ * carries the token. A captured key name (`$1`) is the person key: it gets the
+ * same `Engineers` membership check and the same template + overrides as the
+ * Function URL door, so a person has one key with one policy whichever door
+ * they came through. A literal key name gets the role's profile and the role's
+ * ttl as `expires_at`, so the caller re-mints with a fresh token to refresh.
+ */
+const identityDoor = async (
+  event: unknown,
+  token: string,
+  deps: HandlerDeps,
+): Promise<HttpResponse> => {
+  try {
+    const decoded = decodeJwt(token);
+    if (!decoded) {
+      throw new MintFailure("invalid-token", "the bearer token is not a JWT");
+    }
+    const now = deps.now ? deps.now() : new Date();
+
+    let identities: InferenceIdentitiesDocument | undefined;
+    try {
+      identities = deps.readIdentities ? await deps.readIdentities() : undefined;
+    } catch {
+      throw new MintFailure(
+        "identities-unavailable",
+        "could not read the inference identities document",
+      );
+    }
+    if (!identities) {
+      throw new MintFailure(
+        "identities-unavailable",
+        "the inference identities document is not configured",
+      );
+    }
+
+    const issuer =
+      typeof decoded.payload.iss === "string" ? decoded.payload.iss : undefined;
+    if (!issuer || !configuredIssuers(identities).includes(issuer)) {
+      throw new MintFailure(
+        "invalid-token",
+        "the token's issuer is not one the mint trusts",
+      );
+    }
+
+    let jwks;
+    try {
+      const fetcher = createJwksFetcher({
+        now: () => now.getTime(),
+        fetchJson: deps.fetchJson ?? defaultFetchJson,
+      });
+      jwks = await fetcher(issuer);
+    } catch {
+      throw new MintFailure(
+        "identities-unavailable",
+        "could not read the issuer's signing keys",
+      );
+    }
+    if (!verifyJwtSignature(decoded, jwks)) {
+      throw new MintFailure(
+        "invalid-token",
+        "the token's signature did not verify",
+      );
+    }
+    const claims = checkJwtClaims({
+      payload: decoded.payload,
+      issuer,
+      audience: MINT_AUDIENCE,
+      now,
+    });
+    if (!claims.ok) {
+      throw new MintFailure("invalid-token", `token ${claims.reason}`);
+    }
+
+    const sub = decoded.payload.sub as string;
+    const resolution = resolveIdentity(identities, { iss: issuer, sub });
+    if (resolution.kind === "none") {
+      throw new MintFailure(
+        "unknown-identity",
+        "no role in the inference identities document matches this token",
+      );
+    }
+    if (resolution.kind === "ambiguous") {
+      throw new MintFailure(
+        "ambiguous-identity",
+        "more than one role matches this token",
+      );
+    }
+    if (resolution.kind === "invalid-key-name") {
+      throw new MintFailure(
+        "invalid-token",
+        "the token's subject did not produce a usable key name",
+      );
+    }
+    const identity = resolution.identity;
+
+    let governance: {
+      template: VirtualKeyTemplate;
+      overrides: GovernanceOverrides;
+    };
+    try {
+      governance = await deps.readGovernance();
+    } catch {
+      throw new MintFailure(
+        "template-unavailable",
+        "could not read the governance documents",
+      );
+    }
+
+    let setupToken: string;
+    try {
+      setupToken = await deps.readSetupToken();
+    } catch {
+      throw new MintFailure(
+        "template-unavailable",
+        "could not read the setup token",
+      );
+    }
+    const gateway = deps.createGateway(setupToken);
+
+    if (identity.profile === undefined) {
+      // A captured key name: the person key. Membership and template govern it,
+      // exactly as the Function URL door does.
+      if (!isEmailShaped(identity.keyName)) {
+        throw new MintFailure(
+          "invalid-token",
+          "the token's subject did not produce an email key name",
+        );
+      }
+      let directory: MembershipDirectory;
+      try {
+        directory = await deps.createDirectory();
+      } catch {
+        throw new MintFailure(
+          "membership-unavailable",
+          "could not assume the directory role",
+        );
+      }
+      await requireEngineer(directory, identity.keyName);
+      const result = await mintVirtualKey({
+        gateway,
+        template: governance.template,
+        overrides: governance.overrides,
+        email: identity.keyName,
+      });
+      deps.log({
+        event: "vk-mint",
+        door: "identity",
+        role: identity.roleName,
+        outcome: result.action,
+        email: result.email,
+      });
+      return json(200, {
+        key: result.key,
+        email: result.email,
+        usage: result.usage,
+      });
+    }
+
+    const expiresAt = identityExpiry(identity.role, now);
+    if (!expiresAt) {
+      throw new MintFailure(
+        "invalid-token",
+        "the matched role carries no usable ttl",
+      );
+    }
+    const result = await mintIdentityKey({
+      gateway,
+      roleName: identity.roleName,
+      keyName: identity.keyName,
+      profile: identity.profile,
+      expiresAt,
+    });
+    deps.log({
+      event: "vk-mint",
+      door: "identity",
+      role: identity.roleName,
+      outcome: result.action,
+      keyName: result.keyName,
+    });
+    return json(200, {
+      key: result.key,
+      name: result.keyName,
+      role: result.role,
+      expires_at: result.expiresAt,
+      usage: result.usage,
+    });
+  } catch (error) {
+    return failureResponse(deps, error, { door: "identity" });
+  }
+};
+
+const defaultFetchJson = async (url: string): Promise<unknown> => {
+  const response = await fetch(url, {
+    headers: { accept: "application/json" },
+  });
+  if (!response.ok) throw new Error(`fetch ${url} answered ${response.status}`);
+  return (await response.json()) as unknown;
+};
+
+const failureResponse = (
+  deps: HandlerDeps,
+  error: unknown,
+  context: Record<string, unknown>,
+): HttpResponse => {
+  if (error instanceof MintFailure) {
+    deps.log({
+      event: "vk-mint",
+      outcome: "refused",
+      reason: error.code,
+      ...context,
+    });
+    return json(error.status, { error: error.message });
+  }
+  // Anything else is a bug or an outage. The message is the error's class and,
+  // for a GatewayFailure, its status — never a body, because a body could be
+  // a key.
+  const reason =
+    error instanceof GatewayFailure
+      ? `gateway-${error.status}`
+      : error instanceof Error
+        ? error.name
+        : "unknown";
+  deps.log({
+    event: "vk-mint",
+    outcome: "failed",
+    reason,
+    ...context,
+  });
+  return json(502, { error: "could not mint a key" });
+};
 
 /**
  * The Identity Store client, as the directory reads use it: the SDK class's
@@ -481,6 +752,16 @@ export const handler = createHandler({
         "OVERRIDES_PARAMETER_NAME",
       )) as GovernanceOverrides,
     };
+  },
+
+  readIdentities: async () => {
+    const ssm = new SSMClient({ region: AWS_REGION });
+    const response = await ssm.send(
+      new GetParameterCommand({ Name: requireEnv("IDENTITIES_PARAMETER_NAME") }),
+    );
+    const value = response.Parameter?.Value;
+    if (!value) throw new Error("IDENTITIES_PARAMETER_NAME has no value");
+    return JSON.parse(value) as InferenceIdentitiesDocument;
   },
 
   readSetupToken: async () => {

@@ -12,7 +12,10 @@ import {
   GOVERNANCE_OVERRIDES_PARAMETER_NAME,
   GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES,
   GOVERNANCE_OVERRIDES_PATH,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PATH,
   RECONCILER_PARAMETER_NAMES,
+  readInferenceIdentities,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
   createBifrostGovernanceParameters,
   parameterValue,
@@ -745,7 +748,9 @@ describe("the committed documents and their parameters", () => {
     assert.deepEqual([...RECONCILER_PARAMETER_NAMES], [
       VK_MINT_TEMPLATE_PARAMETER_NAME,
       GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+      INFERENCE_IDENTITIES_PARAMETER_NAME,
     ]);
+    assert.equal(INFERENCE_IDENTITIES_PARAMETER_NAME, "/bifrost/inference-identities");
     // The override name must not be the template's, and neither may collide with
     // the config store's own parameter.
     assert.notEqual(VK_MINT_TEMPLATE_PARAMETER_NAME, GOVERNANCE_OVERRIDES_PARAMETER_NAME);
@@ -755,7 +760,11 @@ describe("the committed documents and their parameters", () => {
   });
 
   it("publishes both documents as valid JSON with no secret in them, and no metadata", () => {
-    for (const text of [readVkMintTemplate(), readGovernanceOverrides()]) {
+    for (const text of [
+      readVkMintTemplate(),
+      readGovernanceOverrides(),
+      readInferenceIdentities(),
+    ]) {
       assert.doesNotThrow(() => JSON.parse(text));
       assert.doesNotThrow(() => parameterValue(text));
       // A credential in a `String` parameter is readable by anything that can

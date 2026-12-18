@@ -9,6 +9,7 @@ import { BIFROST_DISCOVERY_DNS_NAME, type BifrostDiscovery } from "./discovery";
 import { GATEWAY_SECRET_NAME, secretArnPattern } from "./ecs";
 import {
   GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
 } from "./governance-parameters";
 import {
@@ -108,7 +109,11 @@ export const VK_MINT_LOG_RETENTION_DAYS = 30;
  * — the template for the shape and the overrides for the caller's delta (step 5)
  * — and the names, the tier and the read grant are the same for each.
  */
-export { VK_MINT_TEMPLATE_PARAMETER_NAME, GOVERNANCE_OVERRIDES_PARAMETER_NAME };
+export {
+  VK_MINT_TEMPLATE_PARAMETER_NAME,
+  GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
+};
 
 /**
  * The gateway's own container, read for `BIFROST_SETUP_TOKEN` (decision 3).
@@ -172,6 +177,9 @@ export const vkMintEnvironment = (): Record<string, string> => ({
   // `docs/bifrost-reconciler.md`), which is what leaves the first tick after a
   // mint nothing to do.
   OVERRIDES_PARAMETER_NAME: GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  // The inference identities document the token door resolves against. A name,
+  // never a value, like the two above.
+  IDENTITIES_PARAMETER_NAME: INFERENCE_IDENTITIES_PARAMETER_NAME,
   SETUP_TOKEN_SECRET_NAME,
   SETUP_TOKEN_SECRET_JSON_KEY,
   READER_ROLE_ARN: VK_READER_ROLE_ARN,
@@ -311,9 +319,17 @@ export const createBifrostVkMint = (args: {
    */
   templateParameter: aws.ssm.Parameter;
   overridesParameter: aws.ssm.Parameter;
+  /** The inference identities document, read only by the token door. */
+  identitiesParameter: aws.ssm.Parameter;
 }) => {
-  const { provider, network, discovery, templateParameter, overridesParameter } =
-    args;
+  const {
+    provider,
+    network,
+    discovery,
+    templateParameter,
+    overridesParameter,
+    identitiesParameter,
+  } = args;
   const tags = { Name: VK_MINT_NAME, Project: "bifrost-virtual-keys" };
 
   // The function's own group, created bare with each rule as its own resource
@@ -439,17 +455,29 @@ export const createBifrostVkMint = (args: {
       name: VK_MINT_NAME,
       role: role.name,
       policy: pulumi
-        .all([templateParameter.arn, overridesParameter.arn, logGroup.arn])
-        .apply(([templateParameterArn, overridesParameterArn, logGroupArn]) =>
-          JSON.stringify(
-            vkMintExecutionPolicy({
-              governanceParameterArns: [
-                templateParameterArn,
-                overridesParameterArn,
-              ],
-              logGroupArn,
-            }),
-          ),
+        .all([
+          templateParameter.arn,
+          overridesParameter.arn,
+          identitiesParameter.arn,
+          logGroup.arn,
+        ])
+        .apply(
+          ([
+            templateParameterArn,
+            overridesParameterArn,
+            identitiesParameterArn,
+            logGroupArn,
+          ]) =>
+            JSON.stringify(
+              vkMintExecutionPolicy({
+                governanceParameterArns: [
+                  templateParameterArn,
+                  overridesParameterArn,
+                  identitiesParameterArn,
+                ],
+                logGroupArn,
+              }),
+            ),
         ),
     },
     { provider },
@@ -481,7 +509,16 @@ export const createBifrostVkMint = (args: {
     // The log group and the inline policy must exist before the first
     // invocation: without the group the function logs to an implicit one, and
     // without the policy the missing grant is invisible until a caller tries.
-    { provider, dependsOn: [logGroup, rolePolicy, templateParameter, overridesParameter] },
+    {
+      provider,
+      dependsOn: [
+        logGroup,
+        rolePolicy,
+        templateParameter,
+        overridesParameter,
+        identitiesParameter,
+      ],
+    },
   );
 
   // The URL, IAM-gated. No `lambda:Permission` resource: `AWS_IAM` means AWS

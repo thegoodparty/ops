@@ -65,6 +65,7 @@ const policy = () =>
     governanceParameterArns: [
       `arn:aws:ssm:us-west-2:${WORKBENCH_ACCOUNT_ID}:parameter${VK_MINT_TEMPLATE_PARAMETER_NAME}`,
       `arn:aws:ssm:us-west-2:${WORKBENCH_ACCOUNT_ID}:parameter${GOVERNANCE_OVERRIDES_PARAMETER_NAME}`,
+      `arn:aws:ssm:us-west-2:${WORKBENCH_ACCOUNT_ID}:parameter/bifrost/inference-identities`,
     ],
     logGroupArn: `arn:aws:logs:us-west-2:${WORKBENCH_ACCOUNT_ID}:log-group:${VK_MINT_LOG_GROUP_NAME}`,
   });
@@ -244,6 +245,7 @@ describe("the template, the secret and the logs", () => {
     const environment = vkMintEnvironment();
     assert.deepEqual(Object.keys(environment).sort(), [
       "BIFROST_BASE_URL",
+      "IDENTITIES_PARAMETER_NAME",
       "OVERRIDES_PARAMETER_NAME",
       "READER_ROLE_ARN",
       "READER_SESSION_NAME",
@@ -269,6 +271,7 @@ describe("the template, the secret and the logs", () => {
     assert.deepEqual(read[0].Resource, [
       `arn:aws:ssm:us-west-2:${WORKBENCH_ACCOUNT_ID}:parameter${VK_MINT_TEMPLATE_PARAMETER_NAME}`,
       `arn:aws:ssm:us-west-2:${WORKBENCH_ACCOUNT_ID}:parameter${GOVERNANCE_OVERRIDES_PARAMETER_NAME}`,
+      `arn:aws:ssm:us-west-2:${WORKBENCH_ACCOUNT_ID}:parameter/bifrost/inference-identities`,
     ]);
     // Named parameters, never a path walk or a wildcard: the read is the two
     // documents and nothing else in the account's namespace.

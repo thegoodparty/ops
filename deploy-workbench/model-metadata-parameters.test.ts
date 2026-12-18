@@ -69,6 +69,7 @@ describe("the model metadata parameter", () => {
     assert.deepEqual(jsonSiblings.sort(), [
       "config.json",
       "governance-overrides.json",
+      "identity-roles.json",
       "model-metadata-overrides.json",
       "vk-mint-template.json",
     ]);

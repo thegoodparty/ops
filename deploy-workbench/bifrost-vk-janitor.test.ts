@@ -414,6 +414,7 @@ describe("the shared secret and the grants", () => {
     assert.deepEqual(Object.keys(vkJanitorEnvironment()).sort(), [
       "BIFROST_BASE_URL",
       "CONFIG_PARAMETER_NAME",
+      "IDENTITIES_PARAMETER_NAME",
       "METADATA_PARAMETER_NAME",
       "OVERRIDES_PARAMETER_NAME",
       "READER_ROLE_ARN",
@@ -482,12 +483,14 @@ describe("the shared secret and the grants", () => {
       MODEL_METADATA_OVERRIDES_PARAMETER_NAME,
       VK_MINT_TEMPLATE_PARAMETER_NAME,
       GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+      "/bifrost/inference-identities",
     ]);
     assert.deepEqual([...RECONCILER_PARAMETERS], [
       "/bifrost/config",
       "/bifrost/model-metadata-overrides",
       "/bifrost/vk-mint-template",
       "/bifrost/governance-overrides",
+      "/bifrost/inference-identities",
     ]);
 
     const actions = policy().Statement.flatMap((s) => s.Action);

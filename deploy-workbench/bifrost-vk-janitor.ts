@@ -7,6 +7,7 @@ import { WORKBENCH_ACCOUNT_ID } from "../utils/accounts";
 import { VK_READER_SESSION_NAME } from "../deploy/components/bifrost-vk-reader";
 import {
   GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
   RECONCILER_PARAMETER_NAMES,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
 } from "./governance-parameters";
@@ -323,6 +324,7 @@ export const vkJanitorEnvironment = (): Record<string, string> => ({
   // reason the setup token is not here either.
   TEMPLATE_PARAMETER_NAME: VK_MINT_TEMPLATE_PARAMETER_NAME,
   OVERRIDES_PARAMETER_NAME: GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  IDENTITIES_PARAMETER_NAME: INFERENCE_IDENTITIES_PARAMETER_NAME,
   CONFIG_PARAMETER_NAME: BIFROST_CONFIG_PARAMETER_NAME,
   // The committed model metadata, and the fourth parameter the grant below
   // covers. Same rule as the three above: a name, never a value.
