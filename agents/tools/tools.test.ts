@@ -384,6 +384,32 @@ describe('refs, symlinks and diffs', () => {
     assert.match(out, /sub\/b\.txt/, 'a trailing slash must not silently match nothing')
   })
 
+  it('diffs a nested directory through its ancestors, and nothing outside it', async () => {
+    // `walk` prunes on `null`, so the filter must keep walking through an
+    // ancestor of the path (`a`, then `a/b`) and prune everything else.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-nested-'))
+    const author = { name: 't', email: 't@t' }
+    await git.init({ fs, dir, defaultBranch: 'main' })
+    await mkdir(join(dir, 'a/b'), { recursive: true })
+    await writeFile(join(dir, 'a/b/deep.txt'), 'one\n')
+    await writeFile(join(dir, 'other.txt'), 'x\n')
+    await git.add({ fs, dir, filepath: 'a/b/deep.txt' })
+    await git.add({ fs, dir, filepath: 'other.txt' })
+    const first = await git.commit({ fs, dir, message: 'first', author })
+    await writeFile(join(dir, 'a/b/deep.txt'), 'one\ntwo\n')
+    await writeFile(join(dir, 'other.txt'), 'x\ny\n')
+    await git.add({ fs, dir, filepath: 'a/b/deep.txt' })
+    await git.add({ fs, dir, filepath: 'other.txt' })
+    const second = await git.commit({ fs, dir, message: 'second', author })
+    const c = { [repo]: { repo, dir, sha: second } } as Checkouts
+    const out = String(
+      await diffTool(c).execute!({ repo, from: first, to: second, path: 'a/b' } as never, {} as never),
+    )
+    assert.match(out, /a\/b\/deep\.txt/)
+    assert.match(out, /\+two/)
+    assert.doesNotMatch(out, /other\.txt/, 'a path outside the filter must not be in the diff')
+  })
+
   it('diffs a commit that adds a directory', async () => {
     // A tree present on only one side must not be read as a blob.
     const dir = await mkdtemp(join(tmpdir(), 'repo-adddir-'))

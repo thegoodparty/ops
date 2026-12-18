@@ -613,18 +613,26 @@ const diffTree = async (checkout: Checkout, from: string, to: string, only?: str
     cache: checkout.cache,
     trees: [git.TREE({ ref: from }), git.TREE({ ref: to })],
     map: async (filepath, [a, b]) => {
+      // `walk`'s map prunes a subtree only on `null`; `undefined` still descends.
+      // Every return below is deliberate about which one it means.
       if (filepath === '.') return
       // Normalise a trailing slash: `path: 'agents/tools/'` would otherwise
       // become `agents/tools//`, no file matches, and the diff reads as "no
       // changes" for a directory that did change.
       const dir = only?.replace(/\/+$/, '')
-      if (dir && filepath !== dir && !filepath.startsWith(`${dir}/`)) return
+      if (dir && filepath !== dir && !filepath.startsWith(`${dir}/`)) {
+        // An ancestor of the filter must still be walked through to reach it;
+        // anything else outside it is pruned.
+        return dir.startsWith(`${filepath}/`) ? undefined : null
+      }
       const [oidA, oidB] = await Promise.all([a?.oid(), b?.oid()])
-      if (oidA === oidB) return
+      // Identical in both trees: neither a changed file nor a changed subtree,
+      // so there is nothing below it to look at.
+      if (oidA === oidB) return null
       const [typeA, typeB] = await Promise.all([a?.type(), b?.type()])
       // A directory is not a change of its own: its files are walked separately.
       // A tree that exists on only one side (an added or removed directory)
-      // would otherwise be handed to `readBlob` and throw, so skip it too — its
+      // would otherwise be handed to `readBlob` and throw, so descend — its
       // files appear as added or deleted entries of their own.
       if (typeA === 'tree' || typeB === 'tree') return
       const [blobA, blobB] = await Promise.all([
