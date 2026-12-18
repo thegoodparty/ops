@@ -9,8 +9,7 @@ import {
   commitSha,
   gitRef,
   checkoutAt,
-  MAX_CHECKOUTS,
-  withRunCheckouts,
+  removeCheckouts,
   readFileTool,
   grepTool,
   globTool,
@@ -44,167 +43,38 @@ describe('repo input schemas', () => {
   })
 })
 
-// The cache is exercised with a fetch that materialises files on disk instead of
-// hitting GitHub, so these run offline and in milliseconds.
-describe('checkout cache and eviction', () => {
-  const fetched: { dir: string; repo: string; sha: string }[] = []
-  const noFetch = async (dir: string, repo: string, sha: string) => {
-    fetched.push({ dir, repo, sha })
-    await writeFile(join(dir, 'FILE'), `${repo}@${sha}`)
-  }
-  const exists = async (path: string) => {
-    try {
-      await access(path)
-      return true
-    } catch {
-      return false
-    }
-  }
-  const waitGone = async (path: string) => {
-    for (let i = 0; i < 100; i++) {
-      if (!(await exists(path))) return true
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
+// A fetch that materialises a file instead of hitting GitHub, so these run
+// offline and in milliseconds.
+const noFetch = async (dir: string, _repo: string, sha: string) => {
+  await writeFile(join(dir, 'FILE'), sha)
+}
+const exists = async (path: string) => {
+  try {
+    await access(path)
+    return true
+  } catch {
     return false
   }
+}
 
-  it('dedupes the same repo@sha', async () => {
+describe('checkout', () => {
+  it('writes a fresh directory per call and returns it', async () => {
+    // No cache: two calls for the same repo@sha are two directories. The run
+    // that owns each one deletes it.
     const a = await checkoutAt('o/r', sha(1), {}, noFetch)
     const b = await checkoutAt('o/r', sha(1), {}, noFetch)
-    assert.equal(a.dir, b.dir)
+    assert.notEqual(a.dir, b.dir)
     assert.equal(await exists(a.dir), true)
+    await removeCheckouts({ a, b })
+    assert.equal(await exists(a.dir), false)
+    assert.equal(await exists(b.dir), false)
   })
 
-  it('does not cache a failed checkout, so a retry can succeed', async () => {
-    let fail = true
-    const flaky = async (dir: string, repo: string, sha: string) => {
-      if (fail) {
-        fail = false
-        throw new Error('transient fetch failure')
-      }
-      await writeFile(join(dir, 'FILE'), `${repo}@${sha}`)
+  it('removes the directory when the fetch fails, and the error says why', async () => {
+    const failing = async () => {
+      throw new Error('transient fetch failure')
     }
-    await assert.rejects(() => checkoutAt('o/r', sha(999), {}, flaky))
-    const retry = await checkoutAt('o/r', sha(999), {}, flaky)
-    assert.equal(await exists(retry.dir), true)
-  })
-
-  it('evicts and removes the oldest checkout past the cap', async () => {
-    // A fresh sha so this test's entries are not already in the batch cache.
-    const first = await checkoutAt('o/r', sha(100), {}, noFetch)
-    assert.equal(await exists(first.dir), true)
-    for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
-      await checkoutAt('o/r', sha(100 + i), {}, noFetch)
-    }
-    assert.equal(await waitGone(first.dir), true, 'evicted checkout directory should be removed')
-    const newest = await checkoutAt('o/r', sha(100 + MAX_CHECKOUTS + 1), {}, noFetch)
-    assert.equal(await exists(newest.dir), true)
-  })
-
-  it('dedupes concurrent calls for the same repo@sha', async () => {
-    // An eval runs a case's attempts together, so the same repo@sha is asked for
-    // in parallel. Without a check before the awaits, both would fetch and one
-    // directory would leak.
-    let fetches = 0
-    const countingFetch = async (dir: string, repo: string, sha: string) => {
-      fetches += 1
-      await writeFile(join(dir, 'FILE'), `${repo}@${sha}`)
-    }
-    const [a, b] = await Promise.all([
-      checkoutAt('o/r', sha(700), {}, countingFetch),
-      checkoutAt('o/r', sha(700), {}, countingFetch),
-    ])
-    assert.equal(fetches, 1)
-    assert.equal(a.dir, b.dir)
-  })
-
-  it('does not evict a checkout a run holds, even when a later fetch exceeds the cap', async () => {
-    // A run that fetches several repos can push the total over MAX_CHECKOUT_BYTES
-    // with its own earlier checkout still listed; eviction must skip a pinned one.
-    const fetched = await withRunCheckouts(async () => {
-      const held = await checkoutAt('o/r', sha(900), {}, noFetch)
-      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
-        await checkoutAt('o/r', sha(900 + i), {}, noFetch)
-      }
-      return held
-    })
-    assert.equal(await exists(fetched.dir), true, 'the held checkout survives while its run holds it')
-  })
-
-  it('pins a checkout a run got from the cache, not only one it fetched', async () => {
-    // A warm Lambda serves run 1 from a fetch and run 2 from the cache. Run 2's
-    // hit must pin too, or its own later fetch evicts what it is reading.
-    const seeded = await checkoutAt('o/r', sha(800), {}, noFetch)
-    const fromCache = await withRunCheckouts(async () => {
-      const held = await checkoutAt('o/r', sha(800), {}, noFetch)
-      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
-        await checkoutAt('o/r', sha(800 + i), {}, noFetch)
-      }
-      return held
-    })
-    assert.equal(fromCache.dir, seeded.dir)
-    assert.equal(await exists(fromCache.dir), true, 'a cache hit is pinned for the run holding it')
-  })
-
-  it('keeps the pin while another run still holds the same checkout', async () => {
-    // An eval runs a case's attempts concurrently on one repo@sha. The first to
-    // finish must not unpin it for the others: B ends its scope first, then A
-    // (still holding) asks for something big that would evict it.
-    const first = await checkoutAt('o/r', sha(850), {}, noFetch)
-    let releaseA = () => {}
-    const holdA = new Promise<void>((resolve) => {
-      releaseA = resolve
-    })
-    const a = withRunCheckouts(async () => {
-      const hit = await checkoutAt('o/r', sha(850), {}, noFetch)
-      await holdA
-      // A is still inside its scope here. B already ended, and must not have
-      // dropped the pin A shares with it.
-      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
-        await checkoutAt('o/r', sha(850 + i), {}, noFetch)
-      }
-      return hit
-    })
-    const b = withRunCheckouts(async () => checkoutAt('o/r', sha(850), {}, noFetch))
-    await b
-    releaseA()
-    const held = await a
-    assert.equal(held.dir, first.dir)
-    assert.equal(await exists(held.dir), true, 'the checkout survives while A still holds it')
-  })
-
-  it('does not evict a checkout that becomes pinned while eviction is measuring it', async () => {
-    // `evictToBytes` walks a checkout's files (async) before deleting it; a
-    // concurrent run can pin that checkout during the walk, and the delete must
-    // check again or the pin is for nothing.
-    const keep = await checkoutAt('o/r', sha(950), {}, noFetch)
-    // Fill, then trigger a byte-eviction pass while pinning `keep` mid-walk.
-    const holding = withRunCheckouts(async () => checkoutAt('o/r', sha(950), {}, noFetch))
-    await holding
-    const pinnedHit = await withRunCheckouts(async () => {
-      const hit = await checkoutAt('o/r', sha(950), {}, noFetch)
-      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
-        await checkoutAt('o/r', sha(950 + i), {}, noFetch)
-      }
-      return hit
-    })
-    assert.equal(pinnedHit.dir, keep.dir)
-    assert.equal(await exists(pinnedHit.dir), true)
-  })
-
-  it('does not evict a checkout a run has just asked for', async () => {
-    // A run holds several repos at once. Evicting by pure insertion order would
-    // delete the directory of the repo it named first, and every later tool
-    // call on that repo would read a directory that no longer exists.
-    const inUse = await checkoutAt('o/r', sha(500), {}, noFetch)
-    for (let i = 1; i < MAX_CHECKOUTS; i++) {
-      await checkoutAt('o/r', sha(500 + i), {}, noFetch)
-    }
-    // Ask for the oldest again: a hit, so it is the most recently used.
-    await checkoutAt('o/r', sha(500), {}, noFetch)
-    // Adding one more evicts something other than the in-use checkout.
-    await checkoutAt('o/r', sha(500 + MAX_CHECKOUTS), {}, noFetch)
-    assert.equal(await exists(inUse.dir), true, 'the in-use checkout must survive')
+    await assert.rejects(() => checkoutAt('o/r', sha(2), {}, failing), /could not check out o\/r/)
   })
 })
 

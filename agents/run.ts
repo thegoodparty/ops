@@ -2,7 +2,7 @@ import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { PROVIDER_OPTIONS } from './providers'
-import { withRunCheckouts } from './tools/repo'
+import { removeCheckouts } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -58,16 +58,6 @@ const contextFor = <Input>(
 ): RunContext<Input> => ({ runId, instant: world.instant, input, world, log })
 
 export const runAgent = async <Input, Prompt, Output>(
-  agent: Agent<Input, Prompt, Output>,
-  request: Input,
-  log: RunContext['log'],
-  options: RunOptions<Prompt>,
-): Promise<RunResult<Output>> =>
-  // One scope per run: the checkouts it asks for are pinned until it ends, so
-  // eviction cannot delete a directory its tools are still reading.
-  withRunCheckouts(() => runAgentWithinScope(agent, request, log, options))
-
-const runAgentWithinScope = async <Input, Prompt, Output>(
   agent: Agent<Input, Prompt, Output>,
   request: Input,
   log: RunContext['log'],
@@ -131,7 +121,14 @@ const runAgentWithinScope = async <Input, Prompt, Output>(
     },
   }
 
-  const answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
+  // The checkouts this run fetched are its own and go when it ends, whether it
+  // answered or failed. Nothing outside this function holds them.
+  let answer: RunResult<Output>
+  try {
+    answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
+  } finally {
+    await removeCheckouts(world.checkouts)
+  }
   if (answer.status === 'failed') return answer
 
   if (agent.onComplete && !options.skipOnComplete) {
