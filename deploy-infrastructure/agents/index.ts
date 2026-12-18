@@ -159,13 +159,18 @@ export const createAgents = (args: CreateAgentsArgs) => {
       { provider },
     );
 
+    // Removed from the program when an agent directory is removed, and that is a
+    // normal edit. `protect` would make `pulumi up` refuse to delete it and so
+    // fail every deploy of this shared stack (DNS, sheriff, group sync, swarm);
+    // `retainOnDelete` keeps the hand-filled value in AWS without blocking it,
+    // the same trade `agent-swarm.ts` makes for its data volume.
     const agentSecret = new aws.secretsmanager.Secret(
       `agent-${agentId}-secret`,
       {
         name: agentSecretName(agentId),
         description: `Secret only the ${agentId} agent reads. Filled by hand.`,
       },
-      { provider, protect: true },
+      { provider, retainOnDelete: true },
     );
 
     const rolePolicy = new aws.iam.RolePolicy(
