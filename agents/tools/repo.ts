@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { diffLines } from 'diff'
 import vm from 'node:vm'
-import { AsyncLocalStorage } from 'node:async_hooks'
 
 // The code an agent reads, checked out deterministically before the loop runs
 // and read with plain Node, no git binary and no shell.
@@ -70,124 +69,12 @@ export type Checkout = {
   cache?: object
 }
 
-const checkouts = new Map<string, Promise<Checkout>>()
-
-// How many distinct checkouts a single process keeps on disk, and how large they
-// may be together. A count alone is not enough: a monorepo checkout with a
-// depth-50 `.git` pack is a few hundred MB, so a handful of them can fill a
-// 2 GB /tmp before the count cap is reached. Dedupe is still on, so an eval that
-// asks for the same repo@sha three times pays for one checkout.
-export const MAX_CHECKOUTS = 8
-export const MAX_CHECKOUT_BYTES = 600 * 1024 * 1024
-
-const dirBytes = async (dir: string): Promise<number> => {
-  let total = 0
-  const walk = async (d: string) => {
-    for (const entry of await readdir(d, { withFileTypes: true })) {
-      const full = join(d, entry.name)
-      if (entry.isDirectory()) await walk(full)
-      else total += (await stat(full).catch(() => ({ size: 0 }))).size
-    }
-  }
-  await walk(dir).catch(() => {})
-  return total
-}
-
 // How much history is fetched behind the checked-out commit. The boundary is the
 // whole reason these tools exist: an agent must not read code from after the
 // world it was given, but past history is allowed. `log` and `diff` need a parent
 // to say anything, so 50 commits are fetched and the checkout is detached at the
 // exact sha.
 export const HISTORY_DEPTH = 50
-
-const settled = new Map<string, Checkout>()
-
-// Checkouts a live run is holding. A run that fetches A, B and C can push the
-// total over the byte cap while fetching C — and evicting A would leave every
-// later tool call reading a deleted directory. So each run has a scope: the
-// checkouts it asks for while inside it are pinned, eviction skips pinned ones,
-// and the pin is dropped when the scope ends.
-//
-// AsyncLocalStorage rather than an explicit list because `prepare` fetches its
-// checkouts and the loop reads them in different places; the scope is the one
-// thing that covers both without threading a handle through every call.
-const runScopes = new AsyncLocalStorage<Set<string>>()
-const pins = new Map<string, number>()
-
-export const withRunCheckouts = async <T>(body: () => Promise<T>): Promise<T> => {
-  const pinned = new Set<string>()
-  try {
-    return await runScopes.run(pinned, body)
-  } finally {
-    // Decrement, not delete: two concurrent runs (an eval's attempts) can hold
-    // the same repo@sha, and the first to finish must not unpin it for the other.
-    for (const key of pinned) {
-      const count = (pins.get(key) ?? 1) - 1
-      if (count > 0) pins.set(key, count)
-      else pins.delete(key)
-    }
-  }
-}
-
-const pin = (key: string) => {
-  const scope = runScopes.getStore()
-  if (!scope || scope.has(key)) return
-  scope.add(key)
-  pins.set(key, (pins.get(key) ?? 0) + 1)
-}
-
-const evictable = (key: string): boolean => settled.has(key) && !pins.has(key)
-
-// Drop an entry and delete its directory. Awaited so a caller that evicts to
-// free space waits for the space; the fire-and-forget version left the bytes on
-// disk while the next fetch already needed the room.
-const forget = async (key: string): Promise<void> => {
-  const pending = checkouts.get(key)
-  checkouts.delete(key)
-  settled.delete(key)
-  if (pending) {
-    await pending.then(
-      (checkout) => rm(checkout.dir, { recursive: true, force: true }),
-      () => {},
-    )
-  }
-}
-
-// Move a key to the back of the insertion order. A cache hit is a use, so an
-// entry a run just asked for must not be the one eviction takes next.
-const touch = (key: string) => {
-  const pending = checkouts.get(key)
-  if (pending === undefined) return
-  checkouts.delete(key)
-  checkouts.set(key, pending)
-}
-
-const evictOldest = async () => {
-  while (checkouts.size > MAX_CHECKOUTS) {
-    // Evict a settled, unpinned entry in insertion order, skipping any still in
-    // flight and any a live run holds.
-    const victim = [...checkouts.keys()].find(evictable)
-    if (victim === undefined) return
-    await forget(victim)
-  }
-}
-
-// Drop the oldest settled checkouts until the total on disk is under the cap.
-const evictToBytes = async () => {
-  let total = 0
-  for (const checkout of settled.values()) total += await dirBytes(checkout.dir)
-  while (total > MAX_CHECKOUT_BYTES) {
-    const victim = [...checkouts.keys()].find(evictable)
-    if (victim === undefined) return
-    const entry = settled.get(victim)
-    if (entry) total -= await dirBytes(entry.dir)
-    // `dirBytes` is a recursive walk that yields; a concurrent run can have
-    // pinned this checkout in the meantime. Re-check before deleting, or the pin
-    // is for nothing.
-    if (!evictable(victim)) continue
-    await forget(victim)
-  }
-}
 
 // The commit that was the default branch's tip at an instant.
 //
@@ -229,7 +116,7 @@ export const refAt = async (
 }
 
 // How a checkout is fetched. Production fetches over HTTPS with isomorphic-git;
-// a test passes its own so the cache can be exercised without the network.
+// a test passes its own so the fetch can be driven without the network.
 export type FetchDir = (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv) => Promise<void>
 
 // Bounded because a stalled fetch would hang `prepare` until the Lambda kills
@@ -263,53 +150,40 @@ const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.Pro
   await git.checkout({ fs, dir, ref: sha, force: true })
 }
 
-// A checkout at one commit, with its recent past, written to disk.
+// A checkout at one commit, with its recent past, written to a fresh directory.
+//
+// Fresh every time: nothing is cached between runs and nothing is shared between
+// one run's fetches. `runAgent` deletes the directory when the run ends, so the
+// only lifetime to reason about is one run's — no cap, no eviction and no
+// pinning. What that costs is a second fetch of the same commit when an eval's
+// three attempts run together, which is a few seconds against a process-wide
+// cache that had to be told which directories were still in use.
 export const checkoutAt = async (
   repo: string,
   sha: string,
   env: NodeJS.ProcessEnv = process.env,
   fetch: FetchDir = fetchInto,
 ): Promise<Checkout> => {
-  const key = `${repo}@${sha}`
-  const cached = checkouts.get(key)
-  if (cached) {
-    touch(key)
-    pin(key)
-    return cached
+  const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
+  try {
+    await fetch(dir, repo, sha, env)
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true })
+    throw new Error(
+      `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
+    )
   }
+  return { repo, dir, sha, cache: {} }
+}
 
-  // Register the fetch before any await, so a concurrent call for the same key
-  // finds this promise and dedupes instead of starting a second fetch whose
-  // directory nothing would ever evict. Eviction runs after, and only touches
-  // settled entries, so it cannot evict this one.
-  const pending = (async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
-    try {
-      await fetch(dir, repo, sha, env)
-    } catch (error) {
-      await rm(dir, { recursive: true, force: true })
-      throw new Error(
-        `could not check out ${repo} at ${sha}: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
-    return { repo, dir, sha, cache: {} }
-  })()
-
-  checkouts.set(key, pending)
-  // A checkout this run asks for is pinned for the run's lifetime, so eviction
-  // cannot delete it while the run is still reading it.
-  pin(key)
-  pending.then(
-    (checkout) => settled.set(key, checkout),
-    () => {},
-  )
-  pending.catch(() => {
-    if (checkouts.get(key) === pending) checkouts.delete(key)
-    settled.delete(key)
-  })
-  await evictOldest()
-  await evictToBytes()
-  return pending
+// Delete the directories a run's checkouts were fetched into. Called when the
+// run ends, whether it answered or failed.
+export const removeCheckouts = async (
+  checkouts: Record<string, { dir: string }> | undefined,
+): Promise<void> => {
+  for (const checkout of Object.values(checkouts ?? {})) {
+    await rm(checkout.dir, { recursive: true, force: true }).catch(() => {})
+  }
 }
 
 // The checkouts a run was given, keyed by repo. A tool call names the repo it
