@@ -100,6 +100,23 @@ describe('checkout cache and eviction', () => {
     assert.equal(await exists(newest.dir), true)
   })
 
+  it('dedupes concurrent calls for the same repo@sha', async () => {
+    // An eval runs a case's attempts together, so the same repo@sha is asked for
+    // in parallel. Without a check before the awaits, both would fetch and one
+    // directory would leak.
+    let fetches = 0
+    const countingFetch = async (dir: string, repo: string, sha: string) => {
+      fetches += 1
+      await writeFile(join(dir, 'FILE'), `${repo}@${sha}`)
+    }
+    const [a, b] = await Promise.all([
+      checkoutAt('o/r', sha(700), {}, countingFetch),
+      checkoutAt('o/r', sha(700), {}, countingFetch),
+    ])
+    assert.equal(fetches, 1)
+    assert.equal(a.dir, b.dir)
+  })
+
   it('does not evict a checkout a run has just asked for', async () => {
     // A run holds several repos at once. Evicting by pure insertion order would
     // delete the directory of the repo it named first, and every later tool
@@ -153,6 +170,19 @@ describe('the repo tools over a local directory', () => {
     const only = String(await grepTool(c).execute!({ repo, pattern: 'needle', path: 'src' } as never, {} as never))
     assert.match(only, /src\/a\.ts:2:/)
     assert.doesNotMatch(only, /README/)
+  })
+
+  it('gives up on a backtracking pattern instead of blocking the run', async () => {
+    // `^(a+)+$` against a long non-matching line is exponential in JavaScript's
+    // engine. The match runs in a worker with a budget, so the tool returns a
+    // clear message rather than hanging until the Lambda kills the invocation.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-redos-'))
+    await writeFile(join(dir, 'evil.txt'), `${'a'.repeat(40)}!\n`)
+    const c = { [repo]: { repo, dir, sha: 'a'.repeat(40) } } as Checkouts
+    const out = String(
+      await grepTool(c).execute!({ repo, pattern: '^(a+)+$' } as never, {} as never),
+    )
+    assert.match(out, /did not finish within the time budget/)
   })
 
   it('globs the tracked files', async () => {
