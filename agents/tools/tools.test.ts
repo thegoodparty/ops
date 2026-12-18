@@ -173,6 +173,25 @@ describe('checkout cache and eviction', () => {
     assert.equal(await exists(held.dir), true, 'the checkout survives while A still holds it')
   })
 
+  it('does not evict a checkout that becomes pinned while eviction is measuring it', async () => {
+    // `evictToBytes` walks a checkout's files (async) before deleting it; a
+    // concurrent run can pin that checkout during the walk, and the delete must
+    // check again or the pin is for nothing.
+    const keep = await checkoutAt('o/r', sha(950), {}, noFetch)
+    // Fill, then trigger a byte-eviction pass while pinning `keep` mid-walk.
+    const holding = withRunCheckouts(async () => checkoutAt('o/r', sha(950), {}, noFetch))
+    await holding
+    const pinnedHit = await withRunCheckouts(async () => {
+      const hit = await checkoutAt('o/r', sha(950), {}, noFetch)
+      for (let i = 1; i <= MAX_CHECKOUTS + 1; i++) {
+        await checkoutAt('o/r', sha(950 + i), {}, noFetch)
+      }
+      return hit
+    })
+    assert.equal(pinnedHit.dir, keep.dir)
+    assert.equal(await exists(pinnedHit.dir), true)
+  })
+
   it('does not evict a checkout a run has just asked for', async () => {
     // A run holds several repos at once. Evicting by pure insertion order would
     // delete the directory of the repo it named first, and every later tool
@@ -226,6 +245,30 @@ describe('the repo tools over a local directory', () => {
     const only = String(await grepTool(c).execute!({ repo, pattern: 'needle', path: 'src' } as never, {} as never))
     assert.match(only, /src\/a\.ts:2:/)
     assert.doesNotMatch(only, /README/)
+  })
+
+  it('keeps the hits it found before a pattern ran out of budget', async () => {
+    // The budget charges only regex time, and a timeout keeps what it matched.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-partial-'))
+    await writeFile(join(dir, 'a.txt'), 'needle here\n')
+    await writeFile(join(dir, 'evil.txt'), `${'a'.repeat(40)}!\n`)
+    const c = { [repo]: { repo, dir, sha: 'a'.repeat(40) } } as Checkouts
+    const out = String(
+      await grepTool(c).execute!({ repo, pattern: 'needle|^(a+)+$' } as never, {} as never),
+    )
+    assert.match(out, /a\.txt:1:needle here/)
+  })
+
+  it('does not charge file reading against the regex budget', async () => {
+    // A harmless pattern over many files must not be reported as backtracking.
+    const dir = await mkdtemp(join(tmpdir(), 'repo-manyfiles-'))
+    for (let i = 0; i < 300; i++) {
+      await writeFile(join(dir, `f${i}.txt`), `${'line\n'.repeat(200)}TODO\n`)
+    }
+    const c = { [repo]: { repo, dir, sha: 'a'.repeat(40) } } as Checkouts
+    const out = String(await grepTool(c).execute!({ repo, pattern: 'TODO' } as never, {} as never))
+    assert.match(out, /TODO/)
+    assert.doesNotMatch(out, /did not finish/)
   })
 
   it('gives up on a backtracking pattern instead of blocking the run', async () => {
