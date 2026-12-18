@@ -3,7 +3,7 @@ import { z } from 'zod'
 import * as git from 'isomorphic-git'
 import http from 'isomorphic-git/http/node'
 import * as fs from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { diffLines } from 'diff'
@@ -65,11 +65,26 @@ export type Checkout = {
 
 const checkouts = new Map<string, Promise<Checkout>>()
 
-// How many distinct checkouts a single process keeps on disk. A warm Lambda
-// handles many runs at different commits; without a cap /tmp fills up. Dedupe is
-// still on, so an eval that asks for the same repo@sha three times pays for one
-// checkout.
+// How many distinct checkouts a single process keeps on disk, and how large they
+// may be together. A count alone is not enough: a monorepo checkout with a
+// depth-50 `.git` pack is a few hundred MB, so a handful of them can fill a
+// 2 GB /tmp before the count cap is reached. Dedupe is still on, so an eval that
+// asks for the same repo@sha three times pays for one checkout.
 export const MAX_CHECKOUTS = 8
+export const MAX_CHECKOUT_BYTES = 600 * 1024 * 1024
+
+const dirBytes = async (dir: string): Promise<number> => {
+  let total = 0
+  const walk = async (d: string) => {
+    for (const entry of await readdir(d, { withFileTypes: true })) {
+      const full = join(d, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else total += (await stat(full).catch(() => ({ size: 0 }))).size
+    }
+  }
+  await walk(dir).catch(() => {})
+  return total
+}
 
 // How much history is fetched behind the checked-out commit. The boundary is the
 // whole reason these tools exist: an agent must not read code from after the
@@ -80,14 +95,19 @@ export const HISTORY_DEPTH = 50
 
 const settled = new Map<string, Checkout>()
 
-const forget = (key: string) => {
+// Drop an entry and delete its directory. Awaited so a caller that evicts to
+// free space waits for the space; the fire-and-forget version left the bytes on
+// disk while the next fetch already needed the room.
+const forget = async (key: string): Promise<void> => {
   const pending = checkouts.get(key)
   checkouts.delete(key)
   settled.delete(key)
-  void pending?.then(
-    (checkout) => rm(checkout.dir, { recursive: true, force: true }),
-    () => {},
-  )
+  if (pending) {
+    await pending.then(
+      (checkout) => rm(checkout.dir, { recursive: true, force: true }),
+      () => {},
+    )
+  }
 }
 
 // Move a key to the back of the insertion order. A cache hit is a use, so an
@@ -99,12 +119,25 @@ const touch = (key: string) => {
   checkouts.set(key, pending)
 }
 
-const evictOldest = () => {
+const evictOldest = async () => {
   while (checkouts.size >= MAX_CHECKOUTS) {
     // Evict a settled entry in insertion order, skipping any still in flight.
     const victim = [...checkouts.keys()].find((key) => settled.has(key))
     if (victim === undefined) return
-    forget(victim)
+    await forget(victim)
+  }
+}
+
+// Drop the oldest settled checkouts until the total on disk is under the cap.
+const evictToBytes = async () => {
+  let total = 0
+  for (const checkout of settled.values()) total += await dirBytes(checkout.dir)
+  while (total > MAX_CHECKOUT_BYTES) {
+    const victim = [...checkouts.keys()].find((key) => settled.has(key))
+    if (victim === undefined) return
+    const entry = settled.get(victim)
+    if (entry) total -= await dirBytes(entry.dir)
+    await forget(victim)
   }
 }
 
@@ -183,7 +216,8 @@ export const checkoutAt = async (
     return cached
   }
 
-  evictOldest()
+  await evictOldest()
+  await evictToBytes()
 
   const pending = (async () => {
     const dir = await mkdtemp(join(tmpdir(), 'agent-repo-'))
@@ -227,12 +261,53 @@ const describe = (key: string, checkouts: Checkouts) => {
 const repoRef = (checkouts: Checkouts) =>
   z.enum(Object.keys(checkouts) as [string, ...string[]])
 
-// A path the model gave us, resolved inside the checkout. `..` cannot walk out.
-const insideCheckout = (checkout: Checkout, path: string): string => {
+// Resolve a ref the model wrote to a full commit sha in this checkout.
+//
+// `HEAD` maps to the checked-out commit, `~N` walks first parents, and a short
+// id is expanded. Nothing here hands a string to a shell: `gitRef` already
+// refused a leading dash, and this only ever compares or walks.
+export const resolveCommit = async (checkout: Checkout, ref: string): Promise<string> => {
+  if (ref === 'HEAD') return checkout.sha
+  const tilde = ref.match(/^(.+?)(~\d*)?$/)
+  const base = tilde?.[1] ?? ref
+  const steps = tilde?.[2] ? Number(tilde[2].slice(1) || 1) : 0
+  // A full sha or an unambiguous prefix resolves by oid; a branch or tag name
+  // resolves as a ref. Both are only looked up, never handed to a shell.
+  let resolved: string | undefined = await git
+    .expandOid({ fs, dir: checkout.dir, oid: base })
+    .catch(() => undefined)
+  if (!resolved) {
+    resolved = await git.resolveRef({ fs, dir: checkout.dir, ref: base }).catch(() => undefined)
+  }
+  if (!resolved) {
+    throw new Error(`could not resolve "${ref}" in ${checkout.repo} at ${checkout.sha.slice(0, 12)}`)
+  }
+  for (let i = 0; i < steps; i++) {
+    const { commit } = await git.readCommit({ fs, dir: checkout.dir, oid: resolved })
+    const parent = commit.parent[0]
+    if (!parent) throw new Error(`"${ref}" walks past the root commit`)
+    resolved = parent
+  }
+  return resolved
+}
+
+// A path the model gave us, resolved inside the checkout. `..` cannot walk out,
+// and a symlink committed to the repo cannot carry the read outside either:
+// `readFile` follows links, and isomorphic-git writes a committed symlink as a
+// real one, so a link to /proc/self/environ would otherwise read the Lambda's
+// environment.
+const insideCheckout = async (checkout: Checkout, path: string): Promise<string> => {
   const full = join(checkout.dir, path)
   const rel = relative(checkout.dir, full)
   if (rel.startsWith('..')) {
     throw new Error(`path "${path}" is outside the checkout`)
+  }
+  const [realRoot, realTarget] = await Promise.all([
+    realpath(checkout.dir),
+    realpath(full).catch(() => full),
+  ])
+  if (relative(realRoot, realTarget).startsWith('..')) {
+    throw new Error(`path "${path}" escapes the checkout through a symlink`)
   }
   return full
 }
@@ -272,7 +347,7 @@ export const readFileTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, path, offset = 1, limit = 2_000 }) => {
       const checkout = describe(repo, checkouts)
-      const content = await readFile(insideCheckout(checkout, path), 'utf8')
+      const content = await readFile(await insideCheckout(checkout, path), 'utf8')
       return clipped(content.split('\n').slice(offset - 1, offset - 1 + limit).join('\n'))
     },
   })
@@ -363,20 +438,39 @@ export const logTool = (checkouts: Checkouts) =>
     },
   })
 
-// Whether `path` differs between a commit and its first parent.
+// Whether `path` differs between a commit and its first parent. A directory is
+// compared by the list of its files, since `readBlob` only reads files and would
+// otherwise report "unchanged" for every commit that touched something in it.
 const pathChangedBetween = async (checkout: Checkout, oid: string, path: string): Promise<boolean> => {
   const commits = await git.readCommit({ fs, dir: checkout.dir, oid })
   const parent = commits.commit.parent[0]
   if (!parent) return true
-  const blobAt = async (ref: string): Promise<string | undefined> => {
+  const prefix = path.endsWith('/') ? path : `${path}/`
+  const stateAt = async (ref: string): Promise<string> => {
     try {
       const { oid } = await git.readBlob({ fs, dir: checkout.dir, oid: ref, filepath: path })
-      return oid
+      return `file:${oid}`
     } catch {
-      return undefined
+      // Not a file: list what is under it, as a directory.
+      const listing: string[] = []
+      try {
+        await git.walk({
+          fs,
+          dir: checkout.dir,
+          trees: [git.TREE({ ref })],
+          map: async (filepath, [entry]) => {
+            if (!filepath.startsWith(prefix)) return
+            const entryOid = await entry?.oid()
+            if (entryOid) listing.push(`${filepath}:${entryOid}`)
+          },
+        })
+      } catch {
+        return 'absent'
+      }
+      return listing.length === 0 ? 'absent' : listing.sort().join(',')
     }
   }
-  const [before, after] = await Promise.all([blobAt(parent), blobAt(oid)])
+  const [before, after] = await Promise.all([stateAt(parent), stateAt(oid)])
   return before !== after
 }
 
@@ -391,7 +485,7 @@ export const showTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, ref = 'HEAD', path }) => {
       const checkout = describe(repo, checkouts)
-      const target = ref === 'HEAD' ? checkout.sha : ref
+      const target = await resolveCommit(checkout, ref)
       if (path) {
         // Read the file at `target`, not from the working tree: a `ref` here is
         // the point of the call, and a ref that resolved to the checked-out
@@ -465,8 +559,10 @@ export const diffTool = (checkouts: Checkouts) =>
     }),
     execute: async ({ repo, from, to, path }) => {
       const checkout = describe(repo, checkouts)
-      const target = to ?? from
-      const base = to ? from : (await git.readCommit({ fs, dir: checkout.dir, oid: from })).commit.parent[0]
+      const target = await resolveCommit(checkout, to ?? from)
+      const base = to
+        ? await resolveCommit(checkout, from)
+        : (await git.readCommit({ fs, dir: checkout.dir, oid: target })).commit.parent[0]
       if (!base) return clipped('(root commit, nothing to diff against)')
       return clipped(await diffTree(checkout, base, target, path))
     },
