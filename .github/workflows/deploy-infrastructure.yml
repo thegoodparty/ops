@@ -27,6 +27,13 @@ on:
       - "utils/accounts.ts"
       # The swarm host's files and first-boot script, synced by the stack.
       - "agent-swarm/**"
+      # The agents tree: the deploy discovers an agent by its directory, so a
+      # new agent or a changed one is a change to this stack.
+      - "agents/**"
+      # `build:agents` bundles the dependencies into the handler, so a dependency
+      # change is an image change too.
+      - "package.json"
+      - "package-lock.json"
 
 # Its own group: a different stack with a different S3 lock from the other
 # deploy workflows, so there is nothing to serialize between them.
@@ -61,9 +68,16 @@ jobs:
       # Install BEFORE assuming the role, the ordering deploy.yml documents.
       # `npm ci` runs dependency install scripts, and the credentials below
       # reach administrator in the infrastructure account, so nothing that
-      # does not need them should run after them. Nothing else here needs a
-      # build: Pulumi compiles index.ts itself.
+      # does not need them should run after them.
       - run: npm ci
+
+      # The agent Lambda runs from the zip `npm run build:agents` writes: the
+      # shared repo tools are pure JavaScript, so the stock Node runtime needs no
+      # container image. The bundle is built here, before the credentials, so
+      # nothing in it is produced by a process holding this account's admin role.
+      # `build:agents` runs codegen first, because `agents/index.ts` is generated
+      # and the bundle is a single file that includes it.
+      - run: npm run build:agents
 
       - name: Install Pulumi
         uses: pulumi/actions@v6

@@ -7,6 +7,7 @@ import { createAgentSwarm } from "./agent-swarm";
 import { createDelegateBedrock } from "./delegate-bedrock";
 import { createSheriff } from "./sheriff-lambda";
 import { createGroupSync } from "./group-sync-lambda";
+import { createAgents } from "./agents";
 import { createInfraZone } from "./dns";
 
 /**
@@ -212,6 +213,14 @@ export const sheriffTableName = sheriff.table.name;
 // must be applied first: a missing role is an AccessDenied at the first run,
 // not an apply-time error, which is why the plan orders those two steps.
 const groupSync = createGroupSync({ provider });
+
+// The internal agents: one Lambda per directory under `agents/`, discovered at
+// deploy time, so an agent is added by adding its directory. They run from a zip
+// of the bundle `npm run build:agents` writes, which CI builds before the apply.
+// The names, grants and per-agent secrets are in `agents/index.ts`.
+const agents = createAgents({ provider });
+
+export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 
 export const groupSyncFunctionName = groupSync.fn.name;
 export const groupSyncParameterName = groupSync.parameter.name;

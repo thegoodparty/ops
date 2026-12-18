@@ -1,6 +1,7 @@
 #!/bin/sh
 set -e
 
+
 # See deploy/deploy.sh for why preview mode is an explicit variable and never
 # writes. This project has no image to resolve. The one preview-specific
 # setting is which role the provider assumes: the read-only `pulumi-preview`
