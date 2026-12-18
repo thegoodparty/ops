@@ -176,12 +176,23 @@ export const checkoutAt = async (
   return { repo, dir, sha, cache: {} }
 }
 
+// Every file in the checkout, minus `.git`. Read from disk once per wall-clock
+// minute so a model that globs five times does not walk the tree five times.
+// Keyed by the checkout's directory, which no later run reuses, so
+// `removeCheckouts` drops the entry with the directory.
+const fileCache = new Map<string, { at: number; files: string[] }>()
+const FILE_CACHE_MS = 60_000
+
 // Delete the directories a run's checkouts were fetched into. Called when the
 // run ends, whether it answered or failed.
 export const removeCheckouts = async (
   checkouts: Record<string, { dir: string }> | undefined,
 ): Promise<void> => {
   for (const checkout of Object.values(checkouts ?? {})) {
+    // Drop the tracked-file list too: its key is the checkout's directory, which
+    // no later run will ever reuse, so the entry would live for the life of the
+    // process — tens of thousands of strings per run on a monorepo.
+    fileCache.delete(checkout.dir)
     await rm(checkout.dir, { recursive: true, force: true }).catch(() => {})
   }
 }
@@ -253,11 +264,6 @@ const insideCheckout = async (checkout: Checkout, path: string): Promise<string>
   }
   return full
 }
-
-// Every file in the checkout, minus `.git`. Read from disk once per wall-clock
-// minute so a model that globs five times does not walk the tree five times.
-const fileCache = new Map<string, { at: number; files: string[] }>()
-const FILE_CACHE_MS = 60_000
 
 const trackedFiles = async (checkout: Checkout): Promise<string[]> => {
   const cached = fileCache.get(checkout.dir)
