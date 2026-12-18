@@ -1,21 +1,17 @@
 import { createProviderRegistry } from 'ai'
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
-import { createFireworks } from '@ai-sdk/fireworks'
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 import type { LanguageModel } from 'ai'
 
-// Two providers behind one registry. An agent names `<provider>:<model>` and the
-// registry resolves it, so nothing in our code switches on a provider and adding
-// one is a line.
+// One provider behind one registry: Bedrock. An agent names `bedrock:<model>`
+// and the registry resolves it.
 //
 // Bedrock is where model spend is accounted. Its credentials come from the
 // standard AWS chain, which the SDK's Bedrock client does not walk on its own: it
 // reads static AWS_ACCESS_KEY_ID or a bearer token and otherwise reports no
-// credentials, so an SSO profile would fail as though there were none.
-//
-// Fireworks is the cheap, high-throughput option on FIREWORKS_API_KEY. Its US
-// endpoint is fixed rather than configurable: a knob would be a way to send a call
-// somewhere it must not go.
+// credentials, so an SSO profile would fail as though there were none. In the
+// deployed Lambda that chain is the function's own role, which is why the deploy
+// grants it invoke on exactly the models an agent may use.
 
 const bedrockRegion = process.env.AWS_REGION ?? 'us-west-2'
 
@@ -27,14 +23,11 @@ const baseProviders = {
       ? { apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK }
       : {}),
   }),
-  fireworks: createFireworks({
-    baseURL: 'https://us.api.fireworks.ai/inference/v1',
-  }),
 }
 
 // A gitignored module a developer may add beside this file, merged into the
-// registry at import time. Production has two providers and a laptop sometimes has
-// a third, and keeping the extra out of this file means the deployed provider list
+// registry at import time. Production has one provider and a laptop sometimes has
+// another, and keeping the extra out of this file means the deployed provider list
 // is exactly what is written above.
 //
 // The module name is held in a variable so esbuild cannot resolve it. A literal
@@ -49,8 +42,8 @@ const local = (): Record<string, unknown> => {
     return mod.providers ?? {}
   } catch (error) {
     // Only a missing local file is expected. A syntax error or a throw inside a
-    // present one is a real failure and must not silently fall back to the two
-    // base providers.
+    // present one is a real failure and must not silently fall back to the base
+    // provider.
     if ((error as { code?: string }).code === 'MODULE_NOT_FOUND') return {}
     throw error
   }

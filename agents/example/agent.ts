@@ -45,7 +45,7 @@ export default defineAgent({
   description:
     'Answers a question about a repository by reading the code checked out for the run.',
   instructions: PROMPT,
-  model: modelFor('example', 'fireworks:accounts/fireworks/routers/deepseek-v4p1-flash-1214-us'),
+  model: modelFor('example', 'bedrock:global.anthropic.claude-opus-5-5'),
   input: ExampleInput,
   prepare: async (input, ctx) => {
     const checkouts: Checkouts = {
