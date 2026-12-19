@@ -148,16 +148,28 @@ export const VK_MINT_TIMEOUT_SECONDS = 30;
 export const VK_MINT_MEMORY_MB = 256;
 
 /**
- * The mint's concurrency cap. Low, for the same reason the janitor's is a
- * handful: a flood of unauthenticated bearer values (the route is public and
- * the token door reads SSM and fetches an issuer's JWKS before it can refuse
- * one) must not spend the account's shared SSM read throughput that the person
- * path's governance read also needs. Twenty is far above the real mint rate
- * (one call per person per container, one per agent per ttl) and small enough
- * that a flood 429s instead of saturating. Function URLs and the ALB both
- * return 429 at the cap.
+ * The token door is a separate Lambda with its own concurrency cap.
+ *
+ * It serves the same bundle as the person door (`handler.handler`, the same
+ * entry point) but a different trigger: the internet-facing ALB at `POST /mint`,
+ * where anyone can present a bearer value. Sharing one function with the
+ * Function URL would make one concurrency cap cover both doors, and a flood of
+ * junk tokens would then 429 engineers' mints. Two functions, two caps.
+ *
+ * The token function keeps the person function's VPC attachment, role shape and
+ * environment; it differs only in name, description and the ALB permission.
  */
-export const VK_MINT_RESERVED_CONCURRENCY = 20;
+export const VK_MINT_TOKEN_FUNCTION_NAME = "bifrost-vk-mint-token";
+export const VK_MINT_TOKEN_ROLE_NAME = VK_MINT_TOKEN_FUNCTION_NAME;
+export const VK_MINT_TOKEN_LOG_GROUP_NAME = `/aws/lambda/${VK_MINT_TOKEN_FUNCTION_NAME}`;
+
+/**
+ * The token door's cap: twenty concurrent invocations, far above the real
+ * mint rate (one per agent per ttl) and small enough that a flood 429s at the
+ * ALB instead of spending the account's shared SSM read throughput the person
+ * path's governance read also needs.
+ */
+export const VK_MINT_TOKEN_RESERVED_CONCURRENCY = 20;
 
 /**
  * The repo file the template is read from lives beside
@@ -507,7 +519,6 @@ export const createBifrostVkMint = (args: {
       code: buildVkMintCode(),
       timeout: VK_MINT_TIMEOUT_SECONDS,
       memorySize: VK_MINT_MEMORY_MB,
-      reservedConcurrentExecutions: VK_MINT_RESERVED_CONCURRENCY,
       // The same private subnets the gateway runs in: the whole point is to
       // reach the task on 8080 without the ALB, and the subnets' NAT gives the
       // function Secrets Manager, SSM and CloudWatch (open item 1 of the
@@ -554,8 +565,91 @@ export const createBifrostVkMint = (args: {
     { provider },
   );
 
+  const tokenLogGroup = new aws.cloudwatch.LogGroup(
+    "bifrostVkMintTokenLogGroup",
+    {
+      name: VK_MINT_TOKEN_LOG_GROUP_NAME,
+      retentionInDays: VK_MINT_LOG_RETENTION_DAYS,
+      tags,
+    },
+    { provider },
+  );
+
+  // Both functions share the one execution role, so both inline policies
+  // attach to it; the token policy only widens the log-group grant to the
+  // token function's own group. Its grants are otherwise the person
+  // function's, which is what the `$1` captured-email path needs too (the
+  // reader role and the governance documents).
+  const tokenRolePolicy = new aws.iam.RolePolicy(
+    "bifrostVkMintTokenRolePolicy",
+    {
+      name: VK_MINT_TOKEN_ROLE_NAME,
+      role: role.name,
+      policy: pulumi
+        .all([
+          templateParameter.arn,
+          overridesParameter.arn,
+          identitiesParameter.arn,
+          tokenLogGroup.arn,
+        ])
+        .apply(
+          ([
+            templateParameterArn,
+            overridesParameterArn,
+            identitiesParameterArn,
+            tokenLogGroupArn,
+          ]) =>
+            JSON.stringify(
+              vkMintExecutionPolicy({
+                governanceParameterArns: [
+                  templateParameterArn,
+                  overridesParameterArn,
+                  identitiesParameterArn,
+                ],
+                logGroupArn: tokenLogGroupArn,
+              }),
+            ),
+        ),
+    },
+    { provider },
+  );
+
+  const tokenFn = new aws.lambda.Function(
+    "bifrostVkMintToken",
+    {
+      name: VK_MINT_TOKEN_FUNCTION_NAME,
+      description:
+        "The token door: mints an identity role's Bifrost key from a verified JWT (deploy-workbench/bifrost/identity-roles.json).",
+      role: role.arn,
+      runtime: aws.lambda.Runtime.NodeJS22dX,
+      handler: "handler.handler",
+      code: buildVkMintCode(),
+      timeout: VK_MINT_TIMEOUT_SECONDS,
+      memorySize: VK_MINT_MEMORY_MB,
+      reservedConcurrentExecutions: VK_MINT_TOKEN_RESERVED_CONCURRENCY,
+      vpcConfig: {
+        subnetIds: network.privateSubnetIds,
+        securityGroupIds: [securityGroup.id],
+      },
+      environment: { variables: vkMintEnvironment() },
+      tags,
+    },
+    {
+      provider,
+      dependsOn: [
+        tokenLogGroup,
+        tokenRolePolicy,
+        templateParameter,
+        overridesParameter,
+        identitiesParameter,
+      ],
+    },
+  );
+
   return {
     function: fn,
+    tokenFunction: tokenFn,
+    tokenLogGroup,
     role,
     rolePolicy,
     securityGroup,

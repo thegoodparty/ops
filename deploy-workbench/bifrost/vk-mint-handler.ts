@@ -318,6 +318,7 @@ const identityDoor = async (
     }
 
     let jwks;
+    let verified = false;
     try {
       const fetcher =
         deps.jwksFetcher ??
@@ -328,13 +329,20 @@ const identityDoor = async (
             })
           : defaultJwksFetcher);
       jwks = await fetcher(issuer);
+      verified = verifyJwtSignature(decoded, jwks);
+      if (!verified) {
+        // A key the issuer rotated in since the cache was filled: one forced
+        // refetch, rate-limited by the fetcher, before refusing.
+        jwks = await fetcher(issuer, { force: true });
+        verified = verifyJwtSignature(decoded, jwks);
+      }
     } catch {
       throw new MintFailure(
         "identities-unavailable",
         "could not read the issuer's signing keys",
       );
     }
-    if (!verifyJwtSignature(decoded, jwks)) {
+    if (!verified) {
       throw new MintFailure(
         "invalid-token",
         "the token's signature did not verify",

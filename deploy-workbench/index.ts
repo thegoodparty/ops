@@ -699,8 +699,8 @@ const vkMint = createBifrostVkMint({
 const mintIngress = createBifrostMintIngress({
   provider,
   ingress,
-  functionArn: vkMint.function.arn,
-  functionName: vkMint.function.name,
+  functionArn: vkMint.tokenFunction.arn,
+  functionName: vkMint.tokenFunction.name,
 });
 
 /** The mint's public route, for a human and for a caller's config. */

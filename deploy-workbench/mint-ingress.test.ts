@@ -62,8 +62,8 @@ describe("the mint's ALB route", () => {
 
   it("is wired into the stack with the mint function", () => {
     assert.match(INDEX_SOURCE, /createBifrostMintIngress\(\{/);
-    assert.match(INDEX_SOURCE, /functionArn:\s*vkMint\.function\.arn/);
-    assert.match(INDEX_SOURCE, /functionName:\s*vkMint\.function\.name/);
+    assert.match(INDEX_SOURCE, /functionArn:\s*vkMint\.tokenFunction\.arn/);
+    assert.match(INDEX_SOURCE, /functionName:\s*vkMint\.tokenFunction\.name/);
     assert.match(INDEX_SOURCE, /identitiesParameter:\s*governance\.identities/);
     assert.equal(
       /\bexport const bifrostMintUrl = `https:\/\/\$\{BIFROST_HOSTNAME\}\/mint`/.test(
@@ -78,5 +78,28 @@ describe("the mint's ALB route", () => {
     assert.match(MINT, /authorizationType:\s*"AWS_IAM"/);
     // The one new permission is the ALB invoke; it names the ALB principal only.
     assert.doesNotMatch(MINT, /elasticloadbalancing/);
+  });
+});
+
+describe("the token door's own function", () => {
+  const MINT = fs.readFileSync(
+    path.resolve(__dirname, "bifrost-vk-mint.ts"),
+    "utf8",
+  );
+
+  it("is a second function with its own cap, so a flood cannot 429 the person door", () => {
+    // Lambda concurrency caps are per function. Sharing one function between
+    // the Function URL and the public ALB route would let a flood of junk
+    // bearer values hold every slot while engineers' mints get 429.
+    assert.match(MINT, /name:\s*VK_MINT_TOKEN_FUNCTION_NAME/);
+    assert.match(MINT, /reservedConcurrentExecutions:\s*VK_MINT_TOKEN_RESERVED_CONCURRENCY/);
+    assert.equal(MINT.includes("reservedConcurrentExecutions: VK_MINT_RESERVED_CONCURRENCY"), false);
+    assert.match(INDEX_SOURCE, /functionArn:\s*vkMint\.tokenFunction\.arn/);
+  });
+
+  it("has its own log group, and shares the execution role and environment", () => {
+    assert.match(MINT, /name:\s*VK_MINT_TOKEN_LOG_GROUP_NAME/);
+    assert.match(MINT, /role:\s*role\.arn/);
+    assert.match(MINT, /environment:\s*\{\s*variables:\s*vkMintEnvironment\(\)\s*\}/);
   });
 });

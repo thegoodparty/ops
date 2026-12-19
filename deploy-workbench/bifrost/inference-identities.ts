@@ -711,15 +711,34 @@ export const JWKS_TTL_MS = 5 * 60 * 1000;
  * The JWKS fetcher, through the issuer's OIDC discovery document and cached
  * per issuer. A failed discovery is not cached, so the next mint retries.
  */
+/**
+ * How soon a forced refetch may repeat for one issuer, so a storm of random
+ * `kid`s cannot turn into a fetch storm against the issuer.
+ */
+export const JWKS_FORCED_REFRESH_MIN_MS = 30 * 1000;
+
 export const createJwksFetcher = (args: {
   now: () => number;
   fetchJson: (url: string) => Promise<unknown>;
   cache?: Map<string, CachedJwks>;
-}): ((issuer: string) => Promise<JsonWebKeySet>) => {
+}): ((
+  issuer: string,
+  options?: { force?: boolean },
+) => Promise<JsonWebKeySet>) => {
   const cache = args.cache ?? new Map<string, CachedJwks>();
-  return async (issuer) => {
+  const lastForced = new Map<string, number>();
+  return async (issuer, options = {}) => {
     const cached = cache.get(issuer);
-    if (cached && args.now() - cached.at < JWKS_TTL_MS) return cached.keys;
+    if (cached && args.now() - cached.at < JWKS_TTL_MS) {
+      const last = lastForced.get(issuer);
+      const canForce =
+        options.force === true &&
+        (last === undefined || args.now() - last >= JWKS_FORCED_REFRESH_MIN_MS);
+      if (!canForce) return cached.keys;
+      lastForced.set(issuer, args.now());
+    } else if (options.force === true) {
+      lastForced.set(issuer, args.now());
+    }
 
     const discovery = await args.fetchJson(
       `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
