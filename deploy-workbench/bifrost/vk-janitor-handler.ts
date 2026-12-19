@@ -71,6 +71,7 @@ import {
   type MembershipDirectory,
   type VirtualKey,
 } from "./vk-mint-core";
+import type { InferenceIdentitiesDocument } from "./inference-identities";
 import {
   createMembershipDirectory,
   SETUP_TOKEN_JSON_KEY,
@@ -133,6 +134,14 @@ export type JanitorDeps = {
     template: GovernanceTemplate;
     overrides: GovernanceOverrides;
   }>;
+  /**
+   * Reads `/bifrost/inference-identities`: the profiles and roles the token
+   * door mints against, and the document that says which identity keys should
+   * exist. Optional so the person-path tests stand alone; absent (or a read
+   * that throws), identity keys are skipped and person keys are still
+   * reconciled.
+   */
+  readIdentities?: () => Promise<InferenceIdentitiesDocument>;
   /**
    * Reads `/bifrost/config`, the committed gateway file step 1's digest covers
    * and step 4 converges the live half of.
@@ -337,10 +346,21 @@ export const createJanitorHandler =
       }
 
       const gateway = deps.createGateway(setupToken);
+      // Read before revocation so an identity key whose role left the document
+      // is revoked in the same run rather than after a permission error. A
+      // failed read is not fatal: the person loop is the fail-closed control
+      // and keeps running.
+      let identities: InferenceIdentitiesDocument | undefined;
+      try {
+        identities = deps.readIdentities ? await deps.readIdentities() : undefined;
+      } catch {
+        identities = undefined;
+      }
       revocation = await reconcileVirtualKeys({
         directory,
         gateway,
         now: deps.now(),
+        identities,
       });
 
       // The revocation half is logged the moment it returns, before the
@@ -411,6 +431,7 @@ export const createJanitorHandler =
         gateway,
         template: governanceDocuments.template,
         overrides: governanceDocuments.overrides,
+        identities,
       });
       // Logged the moment it returns, for the same reason `logRevocation` is:
       // the governance loop has already written to the gateway, and the halves
@@ -1599,6 +1620,16 @@ export const handler = createJanitorHandler({
         "OVERRIDES_PARAMETER_NAME",
       )) as GovernanceOverrides,
     };
+  },
+
+  readIdentities: async () => {
+    const ssm = new SSMClient({ region: AWS_REGION });
+    const response = await ssm.send(
+      new GetParameterCommand({ Name: requireEnv("IDENTITIES_PARAMETER_NAME") }),
+    );
+    const value = response.Parameter?.Value;
+    if (!value) throw new Error("IDENTITIES_PARAMETER_NAME has no value");
+    return JSON.parse(value) as InferenceIdentitiesDocument;
   },
 
   createGateway: (setupToken: string) =>
