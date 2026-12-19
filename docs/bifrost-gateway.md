@@ -445,7 +445,7 @@ through Google SSO, so the future scraper has to read `/metrics` over loopback
 from a sidecar in the task — not over the ALB, where the default action sends
 it to the proxy's sign-in flow.
 
-At `transports/v2.4.0` — the tag this list was read at; the pin is now `v2.9.1`
+At `transports/v2.4.0` — the tag this list was read at; the pin is now `v2.9.2`
 and the list has not been re-walked at it — the routes Bifrost registers are
 `/api/*`, `/v1/*`,
 `/anthropic/*`, `/openai/*`, `/genai/*`, `/cohere/*`, `/litellm/*`,
@@ -1166,7 +1166,7 @@ Two causes, both fixed:
   discarded a top-level `cache_control` and nested a `cachePoint` inside
   `toolResult.content` instead, which Bedrock accepts while caching nothing
   (maximhq/bifrost#8541, fixed by #8595 in `v2.3.1`). The image is pinned at
-  `v2.9.1`, so the marker that reaches the converter becomes a `cachePoint`
+  `v2.9.2`, so the marker that reaches the converter becomes a `cachePoint`
   after the last cacheable block. A config-only fix on `v2.3.0` would have
   looked applied and cached nothing.
 
@@ -1218,7 +1218,7 @@ and not the config — it was when the catalog is read.
 | Otherwise | the gateway's own sync worker | `framework.pricing.pricing_sync_interval`, 3600s |
 
 The last rung is the ceiling, not a choice, and at the pinned tag
-(`v2.9.1`) it only applies when the reconciler is off. `MinimumPricingSyncIntervalSec`
+(`v2.9.2`) it only applies when the reconciler is off. `MinimumPricingSyncIntervalSec`
 (3600) refuses anything smaller on `PUT /api/config` (`handlers/config.go`,
 plus the framework resolver's clamp), the sync worker's ticker is five minutes
 but the effective frequency is `max(syncWorkerTickerPeriod, SyncInterval)`, and
@@ -1534,7 +1534,7 @@ Virtual keys are Bifrost's primary governance entity
   "snapshot into the same VPC plus the same Secrets Manager values". A
   restore must be rehearsed once, because a backup nobody has restored is a
   belief.
-- **Upgrade.** Pin the image by tag and digest (`maximhq/bifrost:v2.9.1` at
+- **Upgrade.** Pin the image by tag and digest (`maximhq/bifrost:v2.9.2` at
   the time of writing) and update it in a PR that also bumps the digest. The
   procedure is: RDS snapshot, register a new task definition, update the
   service, watch `/health` and the logs. Bifrost runs store migrations at
@@ -2036,28 +2036,32 @@ network or a permission can land before the item that creates it.
 The plan is based on the upstream repository at tag **`transports/v2.3.0`**
 (2026-10-13) and the matching container image
 **`docker.io/maximhq/bifrost:v2.3.0`** (published 2026-10-13). The image the
-gateway runs is pinned at **`v2.9.1`** (`transports/v2.9.1`), which carries
-the datasheet entry overrides the reconciler's metadata half uses and the
-v2.9.0 security fixes (Go 1.27.4, `golang.org/x/net` 0.62.0, and the
-passthrough/origin tightening that this deployment's config already satisfies);
+gateway runs is pinned at **`v2.9.2`** (`transports/v2.9.2`), which keeps the
+datasheet entry overrides the reconciler's metadata half uses and the v2.9.0
+security fixes (Go 1.27.4, `golang.org/x/net` 0.62.0, and the
+passthrough/origin tightening that this deployment's config already satisfies),
+and adds v2.9.2's governance-sync deadlock/atomic-sync fixes, Pi per-message
+effort forwarding and the Bedrock, Kimi, Ergo and Claude stream/tool fixes;
 `deploy-workbench/bifrost-image.ts` records the digest resolution and the
-migration-by-migration comparison from the previous pin (`v2.7.0`, and before
-that `v2.4.0`, which carried the v2.3.1 Bedrock cache-point fix and the v2.3.2
-`crypto/x509` security release). The store migrations the jump adds are
-additive or widenings — not one drops a table or column an earlier version
-created, and none deletes or rewrites stored rows this deployment holds. An
-older binary therefore ignores what it did not write, and the pin can be rolled
-back on the previous digest alone — the mechanism is that `framework/migrator`
-does not reject a migration ledger ahead of the binary's list
-(`ValidateUnknownMigrations` defaults to false at `v2.4.0`, `v2.7.0` and
-`v2.9.1`). The RDS snapshot stays item 24's rollback of last resort, and that
-rehearsal is still outstanding. The facts this plan states were read at
-`v2.3.0` and re-checked at `v2.4.0`, `v2.7.0` and `v2.9.1` where a bump could
-have changed them: the injected `config.json` against
-`transports/config.schema.json`, and the Bedrock cache-point functions behind
-the two `prompt_cache` blocks, neither of which moved. See "Prompt caching"
-under Provider configuration. Its docs under `docs/`. The Helm chart at
-`transports/v2.9.1` is `2.1.53` with a stale `appVersion: 2.4.0`; the image
+migration-by-migration comparison from the previous pin (`v2.9.1`, and before
+that `v2.7.0` and `v2.4.0`, which carried the v2.3.1 Bedrock cache-point fix
+and the v2.3.2 `crypto/x509` security release). The store migrations the jumps
+add are additive or widenings (v2.9.1 -> v2.9.2 adds nullable columns, nullable
+sequence-numbered log columns and concurrent indexes) — not one drops a table
+or column an earlier version created, and none deletes or rewrites stored rows
+this deployment holds. An older binary therefore ignores what it did not
+write, and the pin can be rolled back on the previous digest alone — the
+mechanism is that `framework/migrator` does not reject a migration ledger
+ahead of the binary's list (`ValidateUnknownMigrations` defaults to false at
+`v2.4.0`, `v2.7.0`, `v2.9.1` and `v2.9.2`). The RDS snapshot stays item 24's
+rollback of last resort, and that rehearsal is still outstanding. The facts
+this plan states were read at `v2.3.0` and re-checked at `v2.4.0`, `v2.7.0`,
+`v2.9.1` and `v2.9.2` where a bump could have changed them: the injected
+`config.json` against `transports/config.schema.json`, and the Bedrock
+cache-point functions behind the two `prompt_cache` blocks, neither of which
+moved at v2.9.2. See "Prompt caching" under Provider configuration. Its docs
+under `docs/`. The Helm chart at `transports/v2.9.2` is `2.1.54` with a stale
+`appVersion: 2.4.0`; the image
 tag, not the chart `appVersion`, is the version that matters. The repository's default branch is `dev`, and the
 `docs/quickstart/cli/coding-agents.mdx` page cited above was fetched from
 `main`, which is ahead of the tag; the harness table is stable but should be

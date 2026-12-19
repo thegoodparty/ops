@@ -57,11 +57,13 @@ env:
   # TypeScript module, and `bifrost-image.test.ts` fails if any of them drift.
   # The ECR URI itself is deliberately not a fourth literal: the mirror step
   # builds it from the ECR login registry plus BIFROST_REPOSITORY and
-  # BIFROST_TAG, so it cannot point at a stale tag or repository. The upgrade
-  # cadence is deliberate and reviewed, not automatic; see that file.
-  BIFROST_UPSTREAM: maximhq/bifrost:v2.9.1@sha256:f258ac001ad64e708be5b477f1648683cc1edc6dbe693aa48195a0526caa7fac
+  # BIFROST_TAG, so it cannot point at a stale tag or repository. A scheduled
+  # agent watches upstream `transports/v*` daily and opens a reviewed bump PR
+  # (never auto-merges); the reviewed PR still carries the digest resolution
+  # and migration audit. See that file.
+  BIFROST_UPSTREAM: maximhq/bifrost:v2.9.2@sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e
   BIFROST_REPOSITORY: bifrost
-  BIFROST_TAG: v2.9.1
+  BIFROST_TAG: v2.9.2
   # The derived oauth2-proxy image built below. The repository name and the
   # upstream tag are duplicated from `deploy-workbench/oauth2-proxy-image.ts`
   # because Actions cannot import a TypeScript module, and

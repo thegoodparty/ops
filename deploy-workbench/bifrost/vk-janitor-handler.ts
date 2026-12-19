@@ -1258,7 +1258,7 @@ export const createConfigGateway = (args: {
     listRoutingRules: async () => {
       // `GET /api/routing/rules` without `limit`, `offset` or `search` takes the
       // non-paginated branch (`getRoutingRules` in
-      // `transports/bifrost-http/handlers/routing.go` at v2.9.1) and returns
+      // `transports/bifrost-http/handlers/routing.go` at v2.9.2) and returns
       // every rule with `total_count` equal to its length. A response whose
       // `total_count` says there are more rules than it returned is completed
       // page by page with `limit`/`offset` rather than read as the whole set:
@@ -1297,7 +1297,7 @@ export const createConfigGateway = (args: {
     createRoutingRule: async (body) => {
       const { status } = await call("POST", "/api/routing/rules", body);
       // `201 Created` is the route's success answer (`createRoutingRule` in
-      // `transports/bifrost-http/handlers/routing.go` at v2.9.1); accept any 2xx
+      // `transports/bifrost-http/handlers/routing.go` at v2.9.2); accept any 2xx
       // so a later change to 200 does not fail a converge.
       if (status < 200 || status >= 300) throw new GatewayFailure(status);
     },

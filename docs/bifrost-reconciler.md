@@ -98,7 +98,7 @@ restart remains, and "What this is not" says so.
 
 Established from the source at `transports/v2.3.2` (git tag
 `transports/v2.3.2`, commit `a05ea20`), not from the docs. Those are the tags
-and line numbers the table was read at; the image is now pinned at `v2.9.1`
+and line numbers the table was read at; the image is now pinned at `v2.9.2`
 (`deploy-workbench/bifrost-image.ts`), and the citations below have **not** been
 re-walked at it. What was re-checked at `v2.4.0` is that every route the
 reconciler calls still exists with the same shape (`PUT /api/config`,
@@ -335,7 +335,7 @@ within the hour. So the reconciler also applies
 `bifrost/model-metadata-overrides.json` to the gateway as **datasheet entry
 overrides**, and retires each entry when upstream carries the same values. That
 mechanism is `v2.6.0`-and-later, which is why `deploy-workbench/bifrost-image.ts`
-first pinned `v2.7.0` (now `v2.9.1`). It runs on both triggers for the same reason the pricing
+first pinned `v2.7.0` (now `v2.9.2`). It runs on both triggers for the same reason the pricing
 refresh does. The design is below ("Committed model metadata") and the decision
 is 19.
 
@@ -568,7 +568,7 @@ file when upstream disagrees (that is a review, and decision 19 says why).
 `UpdateVirtualKeyRequest` at `governance.go:436-479` — line numbers in this
 paragraph are `transports/v2.4.0`'s, the tag this list was read at, because a
 provider entry now carries a `budgets` field that the older ones did not. Re-read
-at `v2.7.0` (and again at `v2.9.1`), the struct is unchanged and every field line below
+at `v2.7.0` (and again at `v2.9.1` and `v2.9.2`), the struct is unchanged and every field line below
 is the same — accepts, and the
 handler applies: `budgets` as `[]CreateBudgetRequest`, which "replaces all VK-level
 budgets" (`:458`); `provider_configs[]` with `allowed_models`,
@@ -1012,7 +1012,7 @@ Bedrock is where the expensive models are, and a person who has exhausted
 Bedrock for the month can still reach Fireworks.
 
 **What it enforces, and what it does not.** At `transports/v2.4.0` (the tag this
-was read at; the pin has since moved to `v2.9.1`) the create and
+was read at; the pin has since moved to `v2.9.2`) the create and
 update routes both take `budgets` inside a `provider_configs` entry
 (`transports/bifrost-http/handlers/governance.go:379` and `:445`), and the entry's
 budgets are written to that entry's virtual-key-scoped model config
@@ -1097,7 +1097,7 @@ metadata as well as key governance, and the lifecycle is the part that is new.
   decision 20's, and deliberately so: an override this deployment failed to apply
   is our own breakage, while a row upstream has not published is theirs.
 - **The image moves with it.** Datasheet entry overrides arrive in the
-  `v2.6.0` line, so the pin moved to `v2.7.0` (now `v2.9.1`); the migration review, the digest
+  `v2.6.0` line, so the pin moved to `v2.7.0` (now `v2.9.2`); the migration review, the digest
   re-resolution and the rollback consequences are in
   `deploy-workbench/bifrost-image.ts`.
 
@@ -1392,7 +1392,7 @@ In this repository:
 | The spend-alert wiring an alarm would join | `deploy-workbench/index.ts:290-352`; `deploy-infrastructure/group-sync-lambda.ts:355-400` (the topic and its CloudWatch policy) |
 
 In Bifrost, at `transports/v2.3.2` (commit `a05ea20`), which is the tag these
-lines were read at; the pin has since moved to `v2.9.1` and the line numbers
+lines were read at; the pin has since moved to `v2.9.2` and the line numbers
 below are the `v2.3.2` ones:
 
 | Fact | Source |
@@ -1417,7 +1417,7 @@ below are the `v2.3.2` ones:
 | There are 66 config-store tables at this tag | `framework/configstore/tables/`, 66 `TableName()` methods |
 
 At `transports/v2.4.0`, read for decision 18 (the pin has since moved to
-`v2.9.1`; this table is the `v2.4.0` reading, and the line numbers above
+`v2.9.2`; this table is the `v2.4.0` reading, and the line numbers above
 describe `v2.3.2` and have drifted):
 
 | Fact | Source |

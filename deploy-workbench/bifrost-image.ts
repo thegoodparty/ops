@@ -28,27 +28,29 @@ export const BIFROST_REPOSITORY_NAME = "bifrost";
 
 /** The upstream repository and release tag the digest below was resolved from. */
 export const BIFROST_UPSTREAM_REPOSITORY = "maximhq/bifrost";
-export const BIFROST_UPSTREAM_TAG = "v2.9.1";
+export const BIFROST_UPSTREAM_TAG = "v2.9.2";
 
 /**
- * The OCI image index digest that `maximhq/bifrost:v2.9.1` resolved to on
- * 2026-12-15. This is the multi-arch index, so it pins both the arm64 and the
+ * The OCI image index digest that `maximhq/bifrost:v2.9.2` resolved to on
+ * 2026-12-19. This is the multi-arch index, so it pins both the arm64 and the
  * amd64 manifests; the mirror pulls `--platform linux/amd64` for Fargate. The
  * amd64 manifest digest at that time was
- * `sha256:1163dd91d606be1eaa2c39a5a84f0e3d49e2be50511101bbc0ce9a9e5fc34918`
- * (the arm64 manifest is `sha256:3bc42942b739bcbaab8402f2e49ab73851aa2241eef018de49fcf07b0a18c398`).
+ * `sha256:16b9fde0365c502d1b5a385d3c1b35b4e62b26e6eaa68161748d94ceaaf39778`
+ * (the arm64 manifest is `sha256:172a28a83f1e9d3abfc85484a7a64f1532ee4cd8f9f5e660cc299068aec19a62`).
  *
  * Resolved from the Docker Hub registry API (there is no docker, crane or
  * skopeo here): a pull token from `auth.docker.io`, then a manifest GET on
- * `registry-1.docker.io/v2/maximhq/bifrost/manifests/v2.9.1` with both the OCI
+ * `registry-1.docker.io/v2/maximhq/bifrost/manifests/v2.9.2` with both the OCI
  * index and manifest-list `Accept` headers, reading `Docker-Content-Digest` and
  * re-hashing the body to confirm it. Re-resolving a tag later is the only way to
  * prove the digest a re-push would produce, so a future bump repeats that rather
- * than guessing. The per-platform `v2.9.1-amd64` and `v2.9.1-arm64` tags were
+ * than guessing. The per-platform `v2.9.2-amd64` and `v2.9.2-arm64` tags were
  * cross-checked against the index entries and agree (each per-platform index
- * carries the same platform manifest digest plus an attestation manifest). As a
- * control on the method, the old `v2.7.0` tag re-resolved to the digest the file
- * already held.
+ * carries the same platform manifest digest plus an attestation manifest; their
+ * own index digests are `sha256:a94c8fa6a3ecd86f918547c890a42183f8f6f963ef71addcd3453e6bd610e60b`
+ * and `sha256:a8f08369f8f3dfaaa2eb36c0cfa10c7106e06f5566f4436da314c653c9460bc9`).
+ * As a control on the method, re-resolving `v2.9.1` returned the digest this
+ * file previously held, `sha256:f258ac001ad64e708be5b477f1648683cc1edc6dbe693aa48195a0526caa7fac`.
  *
  * v2.3.1 rather than v2.3.0 is the floor for Bedrock prompt caching: at v2.3.0
  * the Bedrock converter dropped a top-level `cache_control` and instead nested
@@ -89,13 +91,15 @@ export const BIFROST_UPSTREAM_TAG = "v2.9.1";
  * nothing in this deployment creates a relay. The RDS snapshot is still the
  * rollback of last resort for a schema move, per the plan's upgrade procedure.
  *
- * Upgrade cadence: deliberately, in a reviewed PR that bumps this digest and
- * the `BIFROST_UPSTREAM` reference in `.github/workflows/deploy-workbench.yml`
- * together (the test fails if they disagree). Not automatically, and not on
- * every upstream release: Bifrost ships weekly, and a gateway every harness
- * depends on should move on our schedule. The upgrade procedure in the plan
- * is an RDS snapshot, a new task definition and a watched `/health`; revisit
- * monthly, or sooner when a release carries a fix the fleet needs.
+ * Upgrade cadence: a scheduled agent watches upstream `transports/v*` daily
+ * and, when a newer tag exists, opens one reviewed bump PR that updates this
+ * digest, the `BIFROST_UPSTREAM` reference in
+ * `.github/workflows/deploy-workbench.yml` and the other pin sites together
+ * (the test fails if they disagree). It never auto-merges. The reviewed PR
+ * still carries the digest resolution and the migration/schema/breaking-change
+ * audit; the human merge is what decides when a gateway every harness depends
+ * on moves. The upgrade procedure in the plan is an RDS snapshot, a new task
+ * definition and a watched `/health`.
  *
  * ## Why v2.7.0, and what was compared
  *
@@ -292,14 +296,136 @@ export const BIFROST_UPSTREAM_TAG = "v2.9.1";
  * log columns, which a v2.7.0 binary simply ignores. The relay route/grant
  * backfills touch no row here. The RDS snapshot remains the rollback of last
  * resort for a schema move, per the plan's upgrade procedure.
+ *
+ * ## Why v2.9.2, and what was compared
+ *
+ * v2.9.1 -> v2.9.2 is one tag, with no intermediate `transports/v*` tag:
+ * `git ls-remote --tags https://github.com/maximhq/bifrost.git
+ * 'refs/tags/transports/v*'` sorted numerically puts v2.9.1 immediately before
+ * v2.9.2, and v2.9.2 is the newest on 2026-12-19. The bump is for the v2.9.2
+ * fixes this deployment wants: the startup `config.json` governance sync no
+ * longer deadlocks with the usage dump on Postgres and runs atomically in one
+ * transaction, under the `source_of_truth: "config.json"` mode this
+ * deployment uses; per-message effort from Pi is forwarded natively on
+ * Azure/Foundry and Bedrock InvokeModel for the Claude models in this set
+ * instead of failing the request; and the Bedrock, Kimi, Ergo and Claude
+ * stream, reasoning-effort, empty tool description, cache-write TTL usage,
+ * count-token and tool-schema fixes reach the models in `config.json`. The
+ * behavior-changing additions are opt-in or inactive in this config:
+ * `on_client_disconnect` defaults to `cancel`, regional-uplift pricing needs an
+ * OpenAI regional endpoint (none configured), deferred-tier pricing needs a
+ * Vertex deferred-tier request (none configured), Vertex native structured
+ * output defaults false, MCP OAuth `return_url` and last-signed-in-user need
+ * MCP configuration (none configured), and `"never"` reset duration is not
+ * used.
+ *
+ * **Migrations, reviewed migration by migration.** 6 new config-store
+ * migrations and 3 new log-store migrations, read from
+ * `framework/configstore/migrations.go` and
+ * `framework/logstore/migrations.go` at both tags. No existing migration was
+ * removed or renumbered (the old step list is a prefix of the new one in both
+ * stores, and `framework/queue/sqlmigrations.go` is unchanged). Every new
+ * config-store step is additive and has a rollback that drops only the columns
+ * it added; every new log-store step is additive, adds a nullable `inc_number`
+ * with a per-table sequence default, leaves existing rows NULL (no backfill),
+ * runs in its own bounded lock-wait transaction, and has a rollback that drops
+ * the default, sequence and column. None is a widening, destructive
+ * (`DROP`/`DELETE`/`TRUNCATE`) or row-rewriting migration, and none touches a
+ * lock table.
+ *
+ * The config-store additions, in list order:
+ * - `add_regional_processing_uplift_columns` — nullable
+ *   `governance_model_pricing.regional_processing_uplift_multiplier_us` and
+ *   `_eu`; existing rows stay NULL until the next datasheet sync, and the
+ *   metadata overrides file needs no new key.
+ * - `add_mcp_oauth_return_url_columns` — nullable
+ *   `mcp_oauth_flows.return_url` and
+ *   `config_client.mcp_oauth_return_url_allowlist_json`; MCP is unused here.
+ * - `add_vertex_use_native_structured_output_column` — nullable
+ *   `config_keys.vertex_use_native_structured_output`; Vertex is unused here.
+ * - `add_deferred_tier_pricing_columns` — six nullable deferred-tier rate
+ *   columns on `governance_model_pricing`.
+ * - `add_on_client_disconnect_json_column` — nullable
+ *   `config_providers.on_client_disconnect_json`.
+ * - `add_mcp_last_user_credential_columns` — nullable
+ *   `config_mcp_clients.last_user_credential`,
+ *   `config_client.mcp_last_user_credential`, plus `mcp_oauth_tokens.signed_in_at`
+ *   and `mcp_oauth_tokens.stood_in_at`; MCP is unused here.
+ *
+ * The log-store additions:
+ * - `mcp_tool_logs_add_inc_number_column`,
+ *   `agent_logs_add_inc_number_column` and
+ *   `relay_logs_add_inc_number_column` — nullable `inc_number` plus a sequence
+ *   and default on each table, no backfill. The release notes do not list
+ *   these three; the source does. Those three tables hold no rows here (only
+ *   `logs` is written by this deployment's request logging).
+ * - `performanceIndexes` also gains four concurrent btrees built post-startup
+ *   in a background goroutine (`framework/logstore/postgres.go`):
+ *   `idx_logs_inc_number`, `idx_mcp_logs_inc_number`,
+ *   `idx_agent_logs_inc_number` and `idx_relay_logs_inc_number`. The `logs`
+ *   table does hold this deployment's rows, so expect one concurrent index
+ *   build there; it uses gentle worker/memory settings, rewrites nothing and
+ *   does not block writes or reads. `CheckUsageIndexes` waits on it for the
+ *   usage sync, not for inference.
+ *
+ * The only new columns on tables that hold data here are on
+ * `governance_model_pricing` (nullable; existing rows NULL), `config_providers`,
+ * `config_client` and `config_keys` (nullable settings); the pricing rows and
+ * config rows keep their names, keys and values, and the MCP tables are empty.
+ *
+ * **Config schema.** The injected `config.json` is still valid at v2.9.2.
+ * Read `transports/config.schema.json` at both tags: no property path was
+ * removed or renamed (the old property-path set is a subset of the new one,
+ * with 41 additive paths: the new client MCP fields, SCIM claim fields, vertex
+ * key option and provider `on_client_disconnect`/`openai_config` blocks), and
+ * `$defs/prompt_cache`, `$defs/cache_control_injection_point` and
+ * `$defs/network_config` are byte-identical. Validating with ajv draft
+ * 2019-09 (formats off) gives the identical single result at v2.9.1 and
+ * v2.9.2: the pre-existing upstream gap that
+ * `$defs/provider_with_bedrock_config` does not `$ref` `prompt_cache`, while
+ * the loader parses the field into `ProviderConfig.PromptCache`; it is not a
+ * v2.9.2 regression. No `config.json` change is required.
+ *
+ * **Breaking-change audit.** The eight v2.9.2 breaking-change notes do not
+ * reach this deployment: the Go SDK nil-context, interface and helper changes
+ * do not apply to this TypeScript repo's HTTP callers; the histogram timezone
+ * validation and Monday week boundaries have no `/api/logs/histogram/*` caller
+ * in the repo (only the gateway dashboard/log charts change weekly buckets);
+ * malformed Gemini output and Gemini call-ID changes do not apply because
+ * Gemini/Vertex are not configured; OpenAI background-create usage does not
+ * apply because there is no OpenAI provider and no `background: true` caller;
+ * and `"never"` reset duration is single-node here (service is stop-before-start)
+ * and unused by config.json and the virtual-key template. The v2.9.0/v2.9.1
+ * constraints this deployment already satisfies still hold: no `passthrough`
+ * policy, no `batch_s3_config`/Bedrock S3 use, no `server.base_path`, and
+ * `client.allowed_origins` is the exact public origin. Provider and stream
+ * changes are compatibility fixes; note the Anthropic chat stream now returns
+ * `stop_reason: stop_sequence` when a custom stop sequence matches instead of
+ * `end_turn`, and with `disable_content_logging: true` failed-request log rows
+ * now keep a trimmed provider error message capped at 2 KB (plus type, code,
+ * status, provider and model) instead of dropping it; raw bodies, `param` and
+ * the wrapped error are dropped, but a provider message can quote request
+ * content. That trade-off is called out in the PR.
+ *
+ * **Rollback.** Dropping back to the v2.9.1 digest still works:
+ * `ValidateUnknownMigrations` remains `false` by default at v2.9.2
+ * (`framework/migrator/migrator.go`, unchanged between tags), so a v2.9.1
+ * binary does not refuse a ledger ahead of its list and ignores columns and
+ * tables it does not know. Every new column is nullable or has a default;
+ * v2.9.1 simply ignores the new pricing/config columns, the new log-store
+ * `inc_number` columns and the concurrent indexes. The MCP tables are empty so
+ * their columns carry no data, and the values written into the new nullable
+ * pricing columns (regional uplift/deferred rates) are data this v2.9.1 did not
+ * read. The RDS snapshot remains the rollback of last resort for a schema move,
+ * per the plan's upgrade procedure.
  */
 export const BIFROST_UPSTREAM_DIGEST =
-  "sha256:f258ac001ad64e708be5b477f1648683cc1edc6dbe693aa48195a0526caa7fac";
+  "sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e";
 
 /**
  * The repository, with tag immutability on.
  *
- * Immutable tags are the point of mirroring: once `bifrost:v2.9.1` is here it
+ * Immutable tags are the point of mirroring: once `bifrost:v2.9.2` is here it
  * cannot be repointed at different content. The mirror workflow skips a push
  * when the tag already exists, because an immutable repository rejects a
  * re-push and the workflow runs on every workbench change rather than only on

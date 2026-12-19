@@ -1391,10 +1391,10 @@ describe("bifrost ecs", () => {
       ECS_SOURCE.includes("${gatewayRepositoryUrl}:${BIFROST_GATEWAY_TAG}"),
       ECS_SOURCE,
     );
-    assert.match(BIFROST_GATEWAY_TAG, /^v2\.9\.1-[0-9a-f]{12}$/);
+    assert.match(BIFROST_GATEWAY_TAG, /^v2\.9\.2-[0-9a-f]{12}$/);
     // That tag starts from the upstream release the mirror pins, so a bump still
     // moves one version and not two.
-    assert.equal(BIFROST_UPSTREAM_TAG, "v2.9.1");
+    assert.equal(BIFROST_UPSTREAM_TAG, "v2.9.2");
     assert.ok(ECS_SOURCE.includes('cpuArchitecture: "X86_64"'));
     // The sidecar's tag is content-addressed on the allowlist, so it comes
     // from oauth2-proxy-image.ts rather than a literal in the task definition.
@@ -1626,7 +1626,7 @@ describe("bifrost ecs", () => {
 
   it("classifies model_routers boot-only, and the digest sees it", () => {
     // The opt-in complexity-routing pilot. Bifrost applies `model_routers` only
-    // at boot (`syncModelRoutersFromFile` at the pinned v2.9.1), and the config
+    // at boot (`syncModelRoutersFromFile` at the pinned v2.9.2), and the config
     // reconciler has no route for it (`config-convergence-core.ts`), so it is
     // boot-only. Unclaimed would treat an edit as live: the SSM parameter would
     // update, no task revision would register, and nothing would converge it.
