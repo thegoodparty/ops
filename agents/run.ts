@@ -183,8 +183,8 @@ const runLoop = async <Prompt, Output>(
       // model can return. `toolChoice` is left alone: Bedrock's `outputFormat`
       // mode delivers the object through the response format, and naming a tool
       // choice here makes the SDK add a competing json tool instead.
-      // The answering step gets no tools. Bedrock also needs a cache point on
-      // the step's last message, moved forward each step.
+      // Bedrock also needs a cache point on the step's last message, moved
+      // forward each step.
       prepareStep: ({ stepNumber, messages: stepMessages }) => ({
         ...(stepNumber >= maxSteps ? { activeTools: [] } : {}),
         ...(isBedrockModel(agent.model) ? { messages: withBedrockCachePoint(stepMessages) } : {}),

@@ -77,11 +77,11 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 // not grading a sibling.
 //
 // Overridable by environment because the one thing that can force a different
-// judge is which provider the caller can reach: the CI eval job has a Fireworks
-// key and no AWS credentials, so a suite with a judged check would fail there on
-// a Bedrock call before it ever graded anything. `AGENT_MODEL` does not move it:
-// that names the agent's model, and a judge that followed the agent would let a
-// suite grade its own output with the same lens.
+// judge is which provider the caller can reach: the CI eval job has an Anthropic
+// key and no AWS credentials, so it names the same model through Anthropic
+// direct. `AGENT_MODEL` does not move it: that names the agent's model, and a
+// judge that followed the agent would let a suite grade its own output with the
+// same lens.
 const JUDGE_MODEL =
   process.env.AGENT_JUDGE_MODEL?.trim() || 'bedrock:global.anthropic.claude-sonnet-5-5'
 

@@ -187,6 +187,73 @@ describe('the world a run builds', () => {
   })
 })
 
+describe('a Bedrock run', () => {
+  it('sends a cache point on the step it asks the model for', async () => {
+    // `@ai-sdk/amazon-bedrock` writes a cachePoint only where a message asks for
+    // one. Without it every step of a multi-step run pays the full input rate
+    // for the whole conversation, and nothing else in the suite would notice.
+    let sent: { prompt?: unknown[] } | undefined
+    const agent = fakeAgent('cache-point', {
+      model: 'bedrock:global.anthropic.claude-opus-5-5',
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async (options: { prompt?: unknown[] }) => {
+            sent = options
+            return {
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+              content: [{ type: 'text', text: '{"resolved":true}' }],
+              warnings: [],
+            }
+          },
+          doStream: async () => {
+            throw new Error('not streamed')
+          },
+        }) as never,
+    })
+    const last = (sent?.prompt ?? []).at(-1) as
+      | { providerOptions?: { bedrock?: { cachePoint?: unknown } } }
+      | undefined
+    assert.deepEqual(last?.providerOptions?.bedrock?.cachePoint, { type: 'default' })
+  })
+
+  it('does not send a cache point for an Anthropic direct model', async () => {
+    let sent: { prompt?: unknown[] } | undefined
+    const agent = fakeAgent('no-cache-point', { model: 'anthropic:claude-opus-5-5' })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async (options: { prompt?: unknown[] }) => {
+            sent = options
+            return {
+              finishReason: { unified: 'stop', raw: 'stop' },
+              usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+              content: [{ type: 'text', text: '{"resolved":true}' }],
+              warnings: [],
+            }
+          },
+          doStream: async () => {
+            throw new Error('not streamed')
+          },
+        }) as never,
+    })
+    const last = (sent?.prompt ?? []).at(-1) as
+      | { providerOptions?: { bedrock?: unknown } }
+      | undefined
+    assert.equal(last?.providerOptions?.bedrock, undefined)
+  })
+})
+
 describe('onComplete', () => {
   it('sees the run\'s checkouts before they are removed', async () => {
     // `onComplete` acts on the same world as the loop and may read the checkout
