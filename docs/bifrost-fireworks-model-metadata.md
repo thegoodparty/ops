@@ -494,7 +494,34 @@ token). On 2026-12-18 the datasheet carries
 neither is under the served `models/...` name, so both overrides stay
 `is_custom: true` until a later change or upstream row covers the served names.
 
-Both entries also carry the same six-flag `params_patch` (2026-12-19): the
+### Checked 2026-12-21: the role aliases list at the wire-id row, not the Spot override
+
+`GET /v1/models` on 2026-12-21 showed the served catalog names carrying the
+override values (`models/...-1214-us` 2.25e-7 / 4.5e-9 / 9e-7 and
+`models/...-1214-us-spot` 1.125e-7 / 2.25e-9 / 4.5e-7), but the two role aliases
+`fireworks/worker-default` and `fireworks/coordinator-default` listing the
+upstream Spot wire-id row instead:
+
+```json
+{"id":"fireworks/worker-default","normalized_name":"Accounts/Fireworks/Routers/Deepseek V4.1 Flash 1214 Us Spot","alias":"accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot","context_length":1048576,"max_input_tokens":1048576,"max_output_tokens":393216,"pricing":{"prompt":"0.0000000938","completion":"0.0000003750","input_cache_read":"0.0000000019"}}
+```
+
+(and the same pricing for `fireworks/coordinator-default`; `fireworks/router-default`
+lists the standard wire-id row at 1.875e-7 / 3.75e-9 / 7.5e-7). At the pinned
+Bifrost tag (`transports/v2.9.2`, `framework/modelcatalog/modelinfo.go`),
+`enrichModel` resolves a listed id by its own name and then by `model.Alias`,
+which is the wire id from the key alias's `model_id`. It never reads the alias
+`model_name`. So the role aliases cannot see an override keyed on the served
+catalog name; they only see the upstream row keyed on the wire id
+`accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` (9.375e-8 /
+1.875e-9 / 3.75e-7, 50% of the published standard US row). Request cost is a
+different path: `resolvePricing` tries `AliasModelName` first, which is the
+served Spot catalog name, so logged request cost should use the override
+(1.125e-7 / 2.25e-9 / 4.5e-7). The role aliases listing and the cost path
+therefore disagree until an override also targets the wire id or upstream
+agrees with the served name; recorded here, not fixed in this change.
+
+Both entries also carry the same six-flag `params_patch` (2026-12-21): the
 datasheet carries no params row under either served `models/...` catalog name
 (the rows it has are for the `routers/...` wire ids and the undecorated model),
 and the role aliases `worker-default` and `coordinator-default` resolve to the

@@ -910,22 +910,6 @@ they diverged rather than averaging them:
   in the repo says the swarm's pair was chosen; it came from the `1017` row
   that also carried it, and it is left alone in this change.
 
-  **Amended 2026-12-18: the role defaults prefer the US-only Spot router.**
-  `worker-default` and `coordinator-default` now resolve to
-  `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` with the served
-  catalog-named Spot alias
-  `accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot` as their
-  `model_name` and metadata sibling. A `governance.routing_rules` entry matching
-  the two role names targets `fireworks` (keeping the incoming name, so its key
-  alias resolves to Spot) with a fallback naming
-  `fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us`; the
-  complexity-pilot router's SIMPLE target (`worker-default`) carries the same
-  fallback chain because a router target's fallbacks replace the rule's. The US
-  Spot router is a US-only router on the same US endpoint and is priced at 50%
-  of Standard; capacity is best-effort and returns 429 or 503, which Bifrost
-  classifies as retryable and falls over after the provider retry budget
-  (`max_retries: 2`).
-
   **Amended again 2026-12-15: `1214` also needs a `params_patch`, and `/v1/models` still cannot advertise reasoning.**
   A harness discovers a model's capability surface from `/v1/models`, not only
   its price and window: pi's `gp-bifrost` extension reads `entry.reasoning`
@@ -968,9 +952,12 @@ they diverged rather than averaging them:
     `...-1214-us` router row, not the `models/...-1214-us` id the gateway serves)
     gets a params row synthesized from the patch alone; the compat allowlist is
     then derived from those flags, so a patch carrying only `supports_reasoning`
-    would drop tools (`tools` requires `supports_function_calling`). The 1214
-    entry therefore asserts all six flags its model page/release notes support.
-    This is the gateway-side half that is supported today.
+    would drop tools (`tools` requires `supports_function_calling`). Both served
+    1214 catalog names (`models/...-1214-us` and `models/...-1214-us-spot`, the
+    latter the one the role aliases resolve to via their `model_name`) carry the
+    same six-flag `params_patch`, because neither has a params row and the compat
+    allowlist is per served name. This is the gateway-side half that is
+    supported today.
 
   **At the next model upgrade, check reasoning explicitly.** A new model not in
   the harness's bundled catalogue lists with no reasoning capability and the
@@ -982,6 +969,23 @@ they diverged rather than averaging them:
   id and the model reasons (or tools must keep working), add a `params_patch`
   with every flag the model supports, and know that neither will make
   `/v1/models` report reasoning until Bifrost changes `ApplyModelInfo`.
+
+  **Amended 2026-12-18: the role defaults prefer the US-only Spot router.**
+  `worker-default` and `coordinator-default` now resolve to
+  `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` with the served
+  catalog-named Spot alias
+  `accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot` as their
+  `model_name` and metadata sibling. A `governance.routing_rules` entry matching
+  the two role names targets `fireworks` (keeping the incoming name, so its key
+  alias resolves to Spot) with a fallback naming
+  `fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us`; the
+  complexity-pilot router's SIMPLE target (`worker-default`) carries the same
+  fallback chain because a router target's fallbacks replace the rule's. The US
+  Spot router is a US-only router on the same US endpoint and is priced at 50%
+  of Standard; capacity is best-effort and returns 429 or 503, which Bifrost
+  classifies as retryable and falls over after the provider retry budget
+  (`max_retries: 2`). Both served catalog names carry the same six-flag
+  `params_patch` described above.
 
 - **Bedrock moved to `global.` profiles on 2026-11-04, reversing the earlier
   US-geo convention.** Every entry in the list is a `global.` cross-region
