@@ -1,5 +1,4 @@
 import * as aws from "@pulumi/aws";
-import { WORKBENCH_ACCOUNT_ID } from "../utils/accounts";
 
 /**
  * Outbound identity federation for the workbench account.
@@ -9,25 +8,20 @@ import { WORKBENCH_ACCOUNT_ID } from "../utils/accounts";
  * verifies. That is how the engineers role is meant to reach the token door:
  * one issuer, one verification path, for people and workloads alike.
  *
- * The feature was enabled by hand while checking what a token's claims look
- * like, so this resource is imported rather than created: `import` on the
- * account id (the resource's identity is the account) adopts the existing
- * federation instead of failing on `FeatureEnabled` once per apply. The
- * import is the account id, which is immutable.
+ * Created here rather than imported: the feature was enabled by hand while
+ * checking what a token's claims look like, and it was disabled again so the
+ * apply owns it from creation. An `import` would make a read-only preview call
+ * `iam:GetOutboundWebIdentityFederationInfo`, which the preview role is not
+ * granted (it holds no IAM read at all by design).
  *
  * The issuer URL is assigned by AWS at enable time and is what the mint's
  * `identity-roles.json` names for the engineers role, so it is exported.
  */
-export const OUTBOUND_WEB_IDENTITY_IMPORT_ID = WORKBENCH_ACCOUNT_ID;
-
 export const createWorkbenchOutboundWebIdentity = (args: {
   provider: aws.Provider;
 }) =>
   new aws.iam.OutboundWebIdentityFederation(
     "workbenchOutboundWebIdentity",
     {},
-    {
-      provider: args.provider,
-      import: OUTBOUND_WEB_IDENTITY_IMPORT_ID,
-    },
+    { provider: args.provider },
   );

@@ -3,16 +3,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { WORKBENCH_ACCOUNT_ID } from "../utils/accounts";
-import { OUTBOUND_WEB_IDENTITY_IMPORT_ID } from "./outbound-web-identity";
-
 /**
  * The workbench account's outbound identity federation, pinned without Pulumi.
  *
- * It was enabled by hand while checking what a token's claims look like, so
- * the resource must import the existing federation rather than try to create
- * it: a create against an account that already has it fails with
- * `FeatureEnabled` on every apply.
+ * Created by this stack, not imported: the preview role holds no IAM read, so
+ * an import would make a preview call `GetOutboundWebIdentityFederationInfo`
+ * and fail. The feature was disabled in the account by hand so the apply owns
+ * it from creation.
  */
 
 const SOURCE = fs.readFileSync(
@@ -22,10 +19,9 @@ const SOURCE = fs.readFileSync(
 const INDEX_SOURCE = fs.readFileSync(path.resolve(__dirname, "index.ts"), "utf8");
 
 describe("workbench outbound identity federation", () => {
-  it("imports the existing federation by account id rather than creating it", () => {
-    assert.equal(OUTBOUND_WEB_IDENTITY_IMPORT_ID, WORKBENCH_ACCOUNT_ID);
-    assert.match(SOURCE, /import:\s*OUTBOUND_WEB_IDENTITY_IMPORT_ID/);
+  it("creates the federation with the explicit provider and no import", () => {
     assert.match(SOURCE, /new aws\.iam\.OutboundWebIdentityFederation\(/);
+    assert.doesNotMatch(SOURCE, /import:/);
   });
 
   it("takes the explicit provider and is wired into the stack, exporting its issuer", () => {
