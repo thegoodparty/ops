@@ -413,7 +413,11 @@ export const claimValue = (
   path: string,
 ): string | undefined => {
   const found = lookupClaim(payload, path);
-  return typeof found === "string" ? found : undefined;
+  // Numeric claims such as GitHub's `run_id` are legitimate identity values:
+  // accept them as their decimal string rather than refusing the role.
+  if (typeof found === "string") return found;
+  if (typeof found === "number" && Number.isFinite(found)) return String(found);
+  return undefined;
 };
 
 /**

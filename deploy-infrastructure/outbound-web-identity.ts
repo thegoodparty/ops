@@ -26,6 +26,17 @@ import * as aws from "@pulumi/aws";
  *   identity from a claim other than `sub`; that is the mint's business, not
  *   this stack's.
  */
+/**
+ * The issuer URL AWS assigned when the feature was enabled in 394495727159 (read
+ * from `aws iam get-outbound-web-identity-federation-info`). AWS assigns it at
+ * enable time and it is stable across disable/enable (verified), so the value
+ * is written down here and the identity role that matches a token from this
+ * account names it. A drift test in deploy-workbench compares the document's
+ * literal against this constant.
+ */
+export const INFRASTRUCTURE_STS_ISSUER =
+  "https://a1f43f8a-383f-4b73-bbab-f3d98f4d2e3e.tokens.sts.global.api.aws";
+
 export const createOutboundWebIdentity = (args: { provider: aws.Provider }) =>
   new aws.iam.OutboundWebIdentityFederation(
     "infrastructureOutboundWebIdentity",

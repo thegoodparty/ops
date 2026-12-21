@@ -489,6 +489,12 @@ export const mintIdentityKey = async (args: {
   keyName: string;
   policy: InferencePolicy;
   expiresAt: string;
+  /**
+   * Whether the gateway deletes the key once `expires_at` passes. Set for a
+   * role that derives one identity per caller (GitHub PR runs): each run's key
+   * would otherwise accumulate forever in the gateway's table.
+   */
+  deleteOnExpire?: boolean;
 }): Promise<IdentityMintResult> => {
   const { gateway, roleName, keyName, policy, expiresAt } = args;
 
@@ -543,6 +549,7 @@ export const mintIdentityKey = async (args: {
       description: identityKeyDescription(roleName),
       is_active: true,
       expires_at: expiresAt,
+      ...(args.deleteOnExpire === true ? { delete_after_expire: true } : {}),
       name: keyName,
     });
   } catch (error) {

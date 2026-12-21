@@ -487,6 +487,18 @@ describe("the committed identity roles", () => {
     }
   });
 
+  it("names the infra account's real STS issuer, not a stale literal", () => {
+    // The value is assigned by AWS when federation is enabled and is stable, so
+    // it is written down in the infra stack as a constant. If the two disagree
+    // every agent Lambda token is a 403 unknown-identity with nothing saying why.
+    const { INFRASTRUCTURE_STS_ISSUER } = require("../../deploy-infrastructure/outbound-web-identity") as {
+      INFRASTRUCTURE_STS_ISSUER: string;
+    };
+    const role = committed.roles["agent-example"];
+    assert.ok(role, "agent-example role is missing");
+    assert.equal(role.issuer, INFRASTRUCTURE_STS_ISSUER);
+  });
+
   it("does not carry a budget on the workload policy, which is rate-limited instead", () => {
     const policy = committed.policies["workload-default"];
     assert.ok(policy, "workload-default is missing");
@@ -496,5 +508,54 @@ describe("the committed identity roles", () => {
       assert.equal(entry.budgets, undefined, "no provider budget on the workload policy");
     }
     assert.ok(policy.rate_limit, "the workload policy carries a rate limit");
+  });
+});
+
+describe("the JWKS cache under key rotation", () => {
+  const first = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const second = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwkFor = (pair: typeof first, kid: string): Record<string, unknown> => ({
+    ...(pair.publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+    kid,
+  });
+
+  it("forces one refetch on an unknown kid and rate-limits it", async () => {
+    let now = 0;
+    let fetches = 0;
+    let keys = [jwkFor(first, "k1")];
+    const fetchJson = async (url: string): Promise<unknown> => {
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return { jwks_uri: `${ISSUER}/keys` };
+      }
+      fetches++;
+      return { keys };
+    };
+    const fetcher = createJwksFetcher({ now: () => now, fetchJson });
+
+    // Prime the cache with the old key set.
+    const initial = await fetcher(ISSUER);
+    assert.equal(initial.keys.length, 1);
+    const afterPrime = fetches;
+
+    // The issuer rotates: the cached set is still served inside the ttl...
+    keys = [jwkFor(first, "k1"), jwkFor(second, "k2")];
+    const cached = await fetcher(ISSUER);
+    assert.equal(cached.keys.length, 1, "the ttl cache still returns the old set");
+
+    // ...and a forced refetch picks the new key up.
+    const forced = await fetcher(ISSUER, { force: true });
+    assert.equal(forced.keys.length, 2);
+    assert.equal(fetches, afterPrime + 1);
+
+    // A second forced call inside the rate-limit window is served from cache.
+    now += 5_000;
+    const again = await fetcher(ISSUER, { force: true });
+    assert.equal(again.keys.length, 2);
+    assert.equal(fetches, afterPrime + 1, "no second fetch inside the window");
+
+    // After the window, a forced refetch fetches again.
+    now += 31_000;
+    await fetcher(ISSUER, { force: true });
+    assert.equal(fetches, afterPrime + 2);
   });
 });

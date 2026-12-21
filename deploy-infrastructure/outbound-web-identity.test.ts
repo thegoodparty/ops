@@ -32,10 +32,12 @@ describe("infrastructure outbound identity federation", () => {
     assert.match(INDEX_SOURCE, /export const outboundWebIdentityIssuer/);
   });
 
-  it("does not name the issuer anywhere as a literal: it is assigned by AWS", () => {
-    // The issuer URL is generated when the feature is enabled and is unique to
-    // the account, so it cannot be written down here. The role that uses it
-    // reads the stack output.
-    assert.doesNotMatch(SOURCE, /tokens\.sts\.global\.api\.aws/);
+  it("pins the account's STS issuer as a constant the identity role is checked against", () => {
+    // AWS assigns the URL at enable time and it is stable across disable/enable,
+    // so it is written down once here. deploy-workbench's identity-role test
+    // compares the role's literal against this constant, so a drift fails the
+    // build rather than every agent token being refused.
+    assert.match(SOURCE, /INFRASTRUCTURE_STS_ISSUER/);
+    assert.match(SOURCE, /tokens\.sts\.global\.api\.aws/);
   });
 });

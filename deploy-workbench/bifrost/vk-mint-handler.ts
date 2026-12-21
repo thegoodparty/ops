@@ -415,6 +415,9 @@ const identityDoor = async (
       keyName: identity.keyName,
       policy: identity.policy,
       expiresAt,
+      // A role that derives an identity names one key per caller (a GitHub run
+      // id), so the key is deleted once it expires rather than accumulating.
+      deleteOnExpire: identity.role.identity !== undefined,
     });
     deps.log({
       event: "vk-mint",
