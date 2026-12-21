@@ -18,10 +18,12 @@
  * per person and role, so someone can hold `aws:admin` and
  * `databricks:pii_viewer` at once, but not two `pii_viewer` grants.
  *
- * `databricks:admin` is retired: the `data-engineers` Databricks group always
- * holds Assume on `admin`, in gp-terraform-dataplatform (`roles.tf`), which
- * owns that group's rule set. Everyone eligible to request it already has it,
- * and a per-person grant written here would be removed by the next apply.
+ * `databricks:admin` is retired for now: the `data-engineers` Databricks group
+ * always holds Assume on `admin`, in gp-terraform-dataplatform (`roles.tf`),
+ * which owns that group's rule set. Everyone eligible to request it already
+ * has it, and a per-person grant written here would be removed by the next
+ * apply. sheriff stays a manager of `admin` there, so data engineers can later
+ * be moved to elevating through `/breakglass` by moving it back into `ROLES`.
  */
 import {
   APPROVERS_GROUP_ID,

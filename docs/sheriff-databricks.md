@@ -27,11 +27,15 @@ part that lives in this repo: what changed, the setup, and how to check it.
 
 ## Who can request and approve
 
-Databricks `admin` is not a `/breakglass` role. The `data-engineers` Databricks
-group always holds Assume on it, with no approval, and that rule set is managed
-in `gp-terraform-dataplatform` (`roles.tf`). Everyone sheriff would let request
-it already has it, and an apply there replaces the rule set whole, so a
-per-person grant here would be removed.
+Databricks `admin` is not a `/breakglass` role for now. The `data-engineers`
+Databricks group always holds Assume on it, with no approval, and that rule set
+is managed in `gp-terraform-dataplatform` (`roles.tf`). Everyone sheriff would
+let request it already has it, and an apply there replaces the rule set whole,
+so a per-person grant here would be removed. `sheriff-databricks` stays a
+manager of `admin` in that rule set, because data engineers are eventually meant
+to elevate to `admin` through `/breakglass` too. Bringing it back means moving
+`databricks:admin` from `RETIRED_ROLES` to `ROLES`, and dropping the
+`data-engineers` rule and taking that rule set out of Terraform there.
 
 | Role | Request | Approve |
 |---|---|---|
@@ -96,11 +100,12 @@ principal's own OAuth credentials, which live in the existing `sheriff` secret.
 `sheriff-databricks` is an account-level service principal, created by
 `gp-terraform-dataplatform` (`service_principals.tf`). It holds:
 
-- `roles/group.manager` on exactly the two role groups, `pii_viewer` and
-  `transformer`. That is what lets it rewrite their rule sets. It is granted by
-  hand, below, because those rule sets stay out of Terraform, or every apply
-  would revert a live grant. It holds nothing on `admin`, whose rule set
-  Terraform owns.
+- `roles/group.manager` on the three role groups. That is what lets it rewrite
+  their rule sets. On `pii_viewer` and `transformer` it is granted by hand,
+  below, because those rule sets stay out of Terraform, or every apply would
+  revert a live grant. On `admin` it is in Terraform (`roles.tf` in
+  `gp-terraform-dataplatform`), which owns that rule set; sheriff does not
+  write to it while `databricks:admin` is retired.
 - `USER` on the workspace, for SCIM reads: finding the requester's Databricks
   user by email. It holds no data privileges and is not in `analyst` or
   `token-users`.
@@ -152,7 +157,8 @@ Each step needs the person named. Do them in order.
 
    The secret is shown once. Keep it for step 5 and nowhere else.
 
-4. **Make it a manager of the two role groups** (a Databricks account admin).
+4. **Make it a manager of `pii_viewer` and `transformer`** (a Databricks account
+   admin). `admin`'s manager rule comes from Terraform.
    Read each rule set, add one manager rule and write it back with the etag you
    read, so the rules already there are kept:
 

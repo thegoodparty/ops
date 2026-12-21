@@ -11,8 +11,9 @@
  * scoped to `access-management` and `scim:read`:
  *
  * - an account-level OAuth M2M token for the rule sets. The principal holds
- *   `roles/group.manager` on exactly the two role groups (`pii_viewer`,
- *   `transformer`), which is what lets it rewrite their rule sets.
+ *   `roles/group.manager` on the three role groups, which is what lets it
+ *   rewrite their rule sets. It writes only `pii_viewer` and `transformer`
+ *   while `databricks:admin` is retired.
  * - a workspace-level token from the same client id and secret, for SCIM
  *   reads: resolving a Slack email to a Databricks user. The principal is a
  *   plain workspace user, which can find users but cannot see group members,
