@@ -192,14 +192,17 @@ describe("the committed document", () => {
     });
   });
 
-  it("prices the Spot catalog name at 50% of the deployed standard 1214 US row", () => {
+  it("prices the Spot catalog name at 50% of the published standard 1214 US row", () => {
     // The role aliases resolve to the US-only Spot router, so the enriched
     // metadata sibling they copy from is the catalog-named Spot alias. Its
-    // price is half the deployed standard US numbers: Spot is 50% of Standard
-    // (docs.fireworks.ai/guides/spot-serverless.md), and the standard entry
-    // above pins $0.225 / $0.0045 / $0.90 per 1M. The same ratio must hold on
-    // every rate the harness reads so the Spot row can never silently drift
-    // away from half the standard row.
+    // price is exactly half the standard US numbers: Spot is 50% of Standard
+    // (docs.fireworks.ai/guides/spot-serverless.md). Both are the published
+    // 2026-12-18 rows: standard $0.1875 / $0.00375 / $0.75 per 1M
+    // (1.875e-7 / 3.75e-9 / 7.5e-7 per token) and Spot exactly half
+    // (9.375e-8 / 1.875e-9 / 3.75e-7 per token). The old 1.5x policy figures
+    // (2.25e-7 / 4.5e-9 / 9e-7 and half of those) were 20% high. The same ratio
+    // must hold on every rate the harness reads so the Spot row can never
+    // silently drift away from half the standard row.
     const standardModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us";
     const spotModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot";
     const config = JSON.parse(
@@ -219,7 +222,23 @@ describe("the committed document", () => {
     );
     assert.ok(standard, `${standardModel} has no metadata assertion`);
     assert.ok(spot, `${spotModel} has no metadata assertion`);
+    assert.equal(standard.is_custom, true);
     assert.equal(spot.is_custom, true);
+    // The served catalog names still have no upstream datasheet row, so both
+    // stay is_custom: true and do not retire; only the numbers agree with
+    // upstream's wire-id rows.
+    assert.equal(standard.pricing_patch.context_length, 1048576);
+    assert.equal(standard.pricing_patch.max_input_tokens, 1048576);
+    assert.equal(standard.pricing_patch.max_output_tokens, 393216);
+    assert.equal(standard.pricing_patch.input_cost_per_token, 0.0000001875);
+    assert.equal(standard.pricing_patch.output_cost_per_token, 0.00000075);
+    assert.equal(standard.pricing_patch.cache_read_input_token_cost, 0.00000000375);
+    assert.equal(spot.pricing_patch.context_length, 1048576);
+    assert.equal(spot.pricing_patch.max_input_tokens, 1048576);
+    assert.equal(spot.pricing_patch.max_output_tokens, 393216);
+    assert.equal(spot.pricing_patch.input_cost_per_token, 0.00000009375);
+    assert.equal(spot.pricing_patch.output_cost_per_token, 0.000000375);
+    assert.equal(spot.pricing_patch.cache_read_input_token_cost, 0.000000001875);
     for (const field of [
       "context_length",
       "max_input_tokens",

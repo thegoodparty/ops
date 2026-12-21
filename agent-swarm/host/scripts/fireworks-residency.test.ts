@@ -168,19 +168,19 @@ describe('agent-swarm inference residency', () => {
     assert.equal(models[0].maxTokens, 384000)
   })
 
-  it('prices the model at the US-only rate, not the global one', () => {
-    // US-only Serverless is 1.5x the base rate: $0.225 in / $0.0045 cached /
-    // $0.90 out per 1M tokens (docs/bifrost-gateway.md, "The Fireworks
-    // premium"), which is 1.5x the 1214 release's published $0.15 / $0.003 /
-    // $0.60. pi's catalogue carries no 1214 row at all, and the figures it does
-    // carry for the family (.3 / .006 / 1.2 on the -1017 entries) are the
-    // global rate of the previous release, so copying them would misprice by a
-    // third either way.
+  it('prices the model at the published US row, not the global one', () => {
+    // The published 2026-12-18 US row for 1214 is $0.1875 in / $0.00375 cached
+    // / $0.75 out per 1M tokens (1.25x the 1214 release's published $0.15 /
+    // $0.003 / $0.60, not the older 1.5x policy figures of $0.225 / $0.0045 /
+    // $0.90), see docs/bifrost-fireworks-model-metadata.md. pi's catalogue
+    // carries no 1214 row at all, and the figures it does carry for the family
+    // (.3 / .006 / 1.2 on the -1017 entries) are the global rate of the
+    // previous release, so copying them would misprice by a third either way.
     const model = provider(loadModels(), PROVIDER_ID).models![0]
     assert.deepEqual(model.cost, {
-      input: 0.225,
-      output: 0.9,
-      cacheRead: 0.0045,
+      input: 0.1875,
+      output: 0.75,
+      cacheRead: 0.00375,
       cacheWrite: 0,
     })
   })

@@ -1289,9 +1289,9 @@ describe("bifrost config.json", () => {
     // For 1214 the datasheet has no row under either name yet (checked
     // 2026-12-15: proxied `huggingface/fireworks-ai` and `openrouter` rows only),
     // so the enrichment comes from `model-metadata-overrides.json`: context
-    // 1,048,576, output 393,216, $0.225/M in, $0.90/M out, $0.0045/M cached
-    // input (the 1.5x US-only rate on Fireworks' published $0.15 / $0.60 for
-    // this release). 1M in + 1M out through the alias costs $1.125.
+    // 1,048,576, output 393,216, $0.1875/M in, $0.75/M out, $0.00375/M cached
+    // input (the published 2026-12-18 US row, 1.25x not 1.5x). 1M in + 1M out
+    // through the alias costs $0.9375.
     // `model-metadata.test.ts` ties that entry to this name.
     const key = provider(loadConfig(), "fireworks").keys[0];
     const alias = key.aliases?.["accounts/fireworks/models/deepseek-v4p1-flash-1214-us"];

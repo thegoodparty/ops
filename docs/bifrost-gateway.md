@@ -885,8 +885,10 @@ they diverged rather than averaging them:
   day after Fireworks published it (`createTime` 2026-12-14). The reasons are
   price and measured capability, not recency. On the model page 1214 is
   $0.15 / $0.003 / $0.60 per 1M base against 1017's $0.30 / $0.006 / $1.20, so
-  the US-only 1.5x rate puts the router at $0.225 / $0.0045 / $0.90, exactly
-  half of 1017's $0.45 / $0.009 / $1.80. DeepSeek's own coding-agent table,
+  the US-only 1.5x policy rate put the router at $0.225 / $0.0045 / $0.90,
+  exactly half of 1017's $0.45 / $0.009 / $1.80; the published 1214 US row
+  (checked 2026-12-18) is $0.1875 / $0.00375 / $0.75 (1.25x, not 1.5x), and the
+  metadata overrides were corrected to it on 2026-12-21. DeepSeek's own coding-agent table,
   run on the Claude Code harness, puts 1214 ahead on every long-horizon and
   tool-use row it reports: Terminal-Bench 4.1 61.1 vs 39.2, Terminal-Bench
   Science 0.1 46.5 vs 11.3, SWE-sweep 13.1 vs 4.9, OSWorld V2.1 83.3 vs 74.9.
@@ -899,8 +901,9 @@ they diverged rather than averaging them:
   The list above is the gateway's; the Delegate swarm reaches Fireworks
   directly, from its own host files, so it kept serving `1017` after this list
   moved. It now names `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us`
-  in `agent-swarm/host/render-env.sh` and prices it at
-  $0.225 / $0.0045 / $0.90 in the `models.json` heredoc in
+  in `agent-swarm/host/render-env.sh` and prices it at the published 2026-12-18
+  US row of $0.1875 / $0.00375 / $0.75 (1.25x, not the older 1.5x policy
+  figures of $0.225 / $0.0045 / $0.90) in the `models.json` heredoc in
   `agent-swarm/host/global-setup-script.sh`, which is the only place that pair
   is priced: pi's catalogue carries no `1214` entry at all (checked 1.5.2
   through 1.7.0), so a session would report $0 without it. Two numbers there
@@ -985,7 +988,10 @@ they diverged rather than averaging them:
   of Standard; capacity is best-effort and returns 429 or 503, which Bifrost
   classifies as retryable and falls over after the provider retry budget
   (`max_retries: 2`). Both served catalog names carry the same six-flag
-  `params_patch` described above.
+  `params_patch` described above. Their `pricing_patch` values are the
+  published 2026-12-18 rows (standard $0.1875 / $0.00375 / $0.75 per 1M, Spot
+  $0.09375 / $0.001875 / $0.375 per 1M), corrected on 2026-12-21 from the stale
+  1.5x policy figures ($0.225 / $0.0045 / $0.90 and half of those).
 
 - **Bedrock moved to `global.` profiles on 2026-11-04, reversing the earlier
   US-geo convention.** Every entry in the list is a `global.` cross-region

@@ -399,23 +399,32 @@ any fireworks id: `https://getbifrost.ai/datasheet` on 2026-12-15 had
 `fireworks` listing, and no `fireworks_ai/accounts/fireworks/...` row at all.
 `https://docs.fireworks.ai/serverless/pricing.md` likewise has no 1214 line yet.
 
+**Correction, 2026-12-21.** The figures this amendment originally recorded
+($0.225 / $0.0045 / $0.90 per 1M and, for Spot, $0.1125 / $0.00225 / $0.45)
+were the 1.5x US-only policy rate applied by hand, before the pricing table
+published a 1214 US line. The published 2026-12-18 rows are $0.1875 / $0.00375
+/ $0.75 per 1M for standard (1.875e-7 / 3.75e-9 / 7.5e-7 per token, 1.25x) and
+exactly half for Spot (9.375e-8 / 1.875e-9 / 3.75e-7 per token), and the
+overrides, the swarm `models.json` and delegate's pricing table were corrected
+to them on 2026-12-21. The old figures were 20% high.
+
 So the new model is exactly the case this document describes: one entry in
 `deploy-workbench/bifrost/model-metadata-overrides.json` with
 `is_custom: true`, asserting context and `max_input_tokens` 1,048,576, output
-393,216, $0.225/M input, $0.90/M output and $0.0045/M cached input. A second
-entry, added 2026-12-18 for the Spot amendment, asserts the same window and
-50% of those rates ($0.1125 / $0.00225 / $0.45 per 1M) for the served Spot
-catalog name. The base
-rates are Fireworks' published $0.15 / $0.003 / $0.60 per 1M for 1214, read off
-its model page
+393,216, and the published 2026-12-18 standard US row: $0.1875/M input
+(1.875e-7 per token), $0.00375/M cached input (3.75e-9 per token) and $0.75/M
+output (7.5e-7 per token). A second entry, added 2026-12-18 for the Spot
+amendment, asserts the same window and exactly half those rates
+($0.09375 / $0.001875 / $0.375 per 1M, or 9.375e-8 / 1.875e-9 / 3.75e-7 per
+token) for the served Spot catalog name; the datasheet's Spot wire-id row is at
+the same figures. The base rates are Fireworks' published $0.15 / $0.003 /
+$0.60 per 1M for 1214, read off its model page
 (`https://fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash-1214`, created
 2026-12-14, which also shows function calling supported and a `1040k` window,
-the same display 1017's page carries). The US-only figure is that base rate at
-the 1.5x premium in
-[us-only-serverless](https://docs.fireworks.ai/serverless/us-only-serverless.md),
-which is policy rather than a published row: the pricing table has no 1214 line
-yet, so the US number is the one field here that a published source does not
-confirm. The datasheet's own proxied row for the weights agrees on the base
+the same display 1017's page carries). The US-only row is the published 1.25x
+figure from the serverless pricing table (checked 2026-12-18), not the older
+1.5x [us-only-serverless](https://docs.fireworks.ai/serverless/us-only-serverless.md)
+policy rate. The datasheet's own proxied row for the weights agrees on the base
 price and on a 1,048,576 window, which is the second source for both.
 
 `max_output_tokens` is inherited from the 1017 row for the same 1M-context
@@ -485,22 +494,25 @@ the two role names and falls back to the standard served catalog name
 (`fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us`) after
 exhausting the provider retry budget, so the gateway prefers Spot per request
 and fails over to the standard US router without a gp-pi change. The Spot entry
-is imputed at half the deployed standard 1214 US numbers: $0.1125 input / $0.00225
-cached / $0.45 output per 1M (0.0000001125 / 0.00000000225 / 0.00000045 per
-token). On 2026-12-18 the datasheet carries
+asserts the published Spot row, exactly half the published standard 1214 US row:
+$0.09375 input / $0.001875 cached / $0.375 output per 1M (9.375e-8 / 1.875e-9 /
+3.75e-7 per token, 0.00000009375 / 0.000000001875 / 0.000000375). On 2026-12-18
+the datasheet carries
 `fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot` at
 9.375e-8 / 1.875e-9 / 3.75e-7 (50% of the published standard US row) and
 `.../routers/deepseek-v4p1-flash-1214-us` at 0.1875 / 0.00375 / 0.75 per 1M, but
 neither is under the served `models/...` name, so both overrides stay
-`is_custom: true` until a later change or upstream row covers the served names.
+`is_custom: true` and do not retire until upstream carries the served names;
+their numbers now agree with upstream's wire-id rows.
 
 ### Checked 2026-12-21: the role aliases list at the wire-id row, not the Spot override
 
 `GET /v1/models` on 2026-12-21 showed the served catalog names carrying the
-override values (`models/...-1214-us` 2.25e-7 / 4.5e-9 / 9e-7 and
-`models/...-1214-us-spot` 1.125e-7 / 2.25e-9 / 4.5e-7), but the two role aliases
-`fireworks/worker-default` and `fireworks/coordinator-default` listing the
-upstream Spot wire-id row instead:
+override values (`models/...-1214-us` 1.875e-7 / 3.75e-9 / 7.5e-7 and
+`models/...-1214-us-spot` 9.375e-8 / 1.875e-9 / 3.75e-7 after the correction;
+before it, 2.25e-7 / 4.5e-9 / 9e-7 and 1.125e-7 / 2.25e-9 / 4.5e-7), but the
+two role aliases `fireworks/worker-default` and
+`fireworks/coordinator-default` listing the upstream Spot wire-id row instead:
 
 ```json
 {"id":"fireworks/worker-default","normalized_name":"Accounts/Fireworks/Routers/Deepseek V4.1 Flash 1214 Us Spot","alias":"accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot","context_length":1048576,"max_input_tokens":1048576,"max_output_tokens":393216,"pricing":{"prompt":"0.0000000938","completion":"0.0000003750","input_cache_read":"0.0000000019"}}
@@ -517,7 +529,8 @@ catalog name; they only see the upstream row keyed on the wire id
 1.875e-9 / 3.75e-7, 50% of the published standard US row). Request cost is a
 different path: `resolvePricing` tries `AliasModelName` first, which is the
 served Spot catalog name, so logged request cost should use the override
-(1.125e-7 / 2.25e-9 / 4.5e-7). The role aliases listing and the cost path
+(9.375e-8 / 1.875e-9 / 3.75e-7, the same as the upstream wire-id row now that
+the override was corrected). The role aliases listing and the cost path
 therefore disagree until an override also targets the wire id or upstream
 agrees with the served name; recorded here, not fixed in this change.
 
