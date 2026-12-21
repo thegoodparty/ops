@@ -32,6 +32,12 @@
 
 import { isManagedKeyDescription } from "./vk-marker";
 import { isEmailShaped } from "./key-name";
+import {
+  identityGovernanceBody,
+  roleForIdentityKey,
+  type InferenceIdentitiesDocument,
+} from "./inference-identities";
+import { identityKeyRole } from "./vk-mint-core";
 import type {
   KeyPage,
   MembershipDirectory,
@@ -181,10 +187,16 @@ export class JanitorFailure extends Error {
 }
 
 /** Why a managed key was deactivated. */
-export type DeactivationReason = "not-a-member" | "owner-unresolved";
+export type DeactivationReason =
+  | "not-a-member"
+  | "owner-unresolved"
+  | "role-retired";
 
 /** Why a managed key was left alone. */
-export type SkipReason = "already-inactive" | "owner-not-an-email";
+export type SkipReason =
+  | "already-inactive"
+  | "owner-not-an-email"
+  | "identity-key";
 
 export type JanitorResult = {
   /**
@@ -290,8 +302,17 @@ export const reconcileVirtualKeys = async (args: {
   directory: MembershipDirectory;
   gateway: JanitorGateway;
   now: Date;
+  /**
+   * The inference identities document, when it could be read. An identity key
+   * is revoked by its role leaving the document, not by an Engineers
+   * membership, so this loop needs the same document the mint resolves
+   * against. Absent (an unreadable parameter), identity keys are skipped and
+   * person keys are still reconciled: the group read stays the fail-closed
+   * control it was.
+   */
+  identities?: InferenceIdentitiesDocument;
 }): Promise<JanitorResult> => {
-  const { directory, gateway, now } = args;
+  const { directory, gateway, now, identities } = args;
 
   // The member set first. A failed or empty read is the abort decision 6
   // describes, and neither can be followed by a write.
@@ -341,6 +362,33 @@ export const reconcileVirtualKeys = async (args: {
   const verdicts: Verdict[] = [];
   for (const key of managed) {
     const name = key.name.trim().toLowerCase();
+
+    const identityRole = identityKeyRole(key.description);
+    if (identityRole !== undefined) {
+      if (identities === undefined) {
+        verdicts.push({ kind: "skip", name, reason: "identity-key" });
+        continue;
+      }
+      if (hasDeletionTimer(key)) {
+        verdicts.push({ kind: "skip", name, reason: "already-inactive" });
+        continue;
+      }
+      const role = identities.roles[identityRole];
+      if (role !== undefined && role.keyName === name) {
+        // The role is still in the document and still owns this key. Its
+        // lifetime is the expiry on the key, which the mint refreshes; a
+        // retired role is the only thing this loop revokes.
+        verdicts.push({ kind: "kept", name });
+      } else {
+        verdicts.push({
+          kind: "deactivate",
+          name,
+          key,
+          reason: "role-retired",
+        });
+      }
+      continue;
+    }
 
     if (!isEmailShaped(name)) {
       verdicts.push({ kind: "skip", name, reason: "owner-not-an-email" });
@@ -641,7 +689,11 @@ export type ReconcileSkipReason =
   /** The name is not the lowercase email this design resolves (open item 6). */
   | "owner-not-an-email"
   /** The key's owner is not in the desired state's member set: the janitor's. */
-  | "not-a-member";
+  | "not-a-member"
+  /** An identity key whose role left the document: the revocation loop's. */
+  | "role-retired"
+  /** An identity key when the identities document could not be read. */
+  | "identity-key";
 
 /** One key that differed, with the fields that did. */
 export type ConvergedKey = { name: string; fields: ReconciledField[] };
@@ -691,8 +743,10 @@ export const reconcileGovernance = async (args: {
   directory: MembershipDirectory;
   template: GovernanceTemplate;
   overrides: GovernanceOverrides;
+  /** The inference identities document: an identity key converges to its role's profile. */
+  identities?: InferenceIdentitiesDocument;
 }): Promise<ReconcileResult> => {
-  const { gateway, directory, template, overrides } = args;
+  const { gateway, directory, template, overrides, identities } = args;
 
   // The member set first, for the same reason the revocation loop reads it
   // first: a failed or empty read is not a reason to write anybody's
@@ -755,6 +809,30 @@ export const reconcileGovernance = async (args: {
   const verdicts: Verdict[] = [];
   for (const key of managed) {
     const name = key.name.trim().toLowerCase();
+
+    const identityRole = identityKeyRole(key.description);
+    if (identityRole !== undefined) {
+      if (identities === undefined) {
+        verdicts.push({ kind: "skip", name, reason: "identity-key" });
+        continue;
+      }
+      const identity = roleForIdentityKey(identities, identityRole, name);
+      if (!identity) {
+        verdicts.push({ kind: "skip", name, reason: "role-retired" });
+        continue;
+      }
+      const body = identityGovernanceBody(identity.profile);
+      const fields = differingFields(
+        body as unknown as GovernanceDesiredState,
+        key,
+      );
+      if (fields.length === 0) {
+        verdicts.push({ kind: "unchanged", name });
+        continue;
+      }
+      verdicts.push({ kind: "apply", name, key, body, fields });
+      continue;
+    }
 
     if (!isEmailShaped(name)) {
       verdicts.push({ kind: "skip", name, reason: "owner-not-an-email" });

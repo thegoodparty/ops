@@ -7,6 +7,10 @@ import {
   checkGovernanceOverrides,
   formatGovernanceProblems,
 } from "./bifrost/governance-desired-state";
+import {
+  checkInferenceIdentities,
+  formatInferenceIdentityProblems,
+} from "./bifrost/inference-identities";
 
 /**
  * The two governance documents, published as SSM parameters.
@@ -66,6 +70,14 @@ export const VK_MINT_TEMPLATE_PARAMETER_NAME = "/bifrost/vk-mint-template";
 export const GOVERNANCE_OVERRIDES_PARAMETER_NAME =
   "/bifrost/governance-overrides";
 
+/**
+ * The inference identities: the profiles and the token-bound roles the mint's
+ * second door resolves against. A third document beside the template and the
+ * overrides, under the same tier and byte accounting, because the reconciler
+ * and the mint both read it.
+ */
+export const INFERENCE_IDENTITIES_PARAMETER_NAME = "/bifrost/inference-identities";
+
 /** The standard tier's content limit, in bytes. Both documents must fit. */
 export const GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES = 4096;
 
@@ -78,12 +90,19 @@ export const GOVERNANCE_OVERRIDES_PATH = path.resolve(
   __dirname,
   "bifrost/governance-overrides.json",
 );
+export const INFERENCE_IDENTITIES_PATH = path.resolve(
+  __dirname,
+  "bifrost/identity-roles.json",
+);
 
 export const readVkMintTemplate = (): string =>
   fs.readFileSync(VK_MINT_TEMPLATE_PATH, "utf8");
 
 export const readGovernanceOverrides = (): string =>
   fs.readFileSync(GOVERNANCE_OVERRIDES_PATH, "utf8");
+
+export const readInferenceIdentities = (): string =>
+  fs.readFileSync(INFERENCE_IDENTITIES_PATH, "utf8");
 
 /**
  * A document with its `$comment` block removed.
@@ -151,15 +170,22 @@ export const createBifrostGovernanceParameters = (args: {
    * test could only rewrite the committed file, which a credential-free
    * `npm test` must not do.
    */
-  documents?: { template?: string; overrides?: string };
+  documents?: {
+    template?: string;
+    overrides?: string;
+    identities?: string;
+  };
 }): {
   template: aws.ssm.Parameter;
   overrides: aws.ssm.Parameter;
+  identities: aws.ssm.Parameter;
 } => {
   const { provider, tags } = args;
 
   const templateText = args.documents?.template ?? readVkMintTemplate();
   const overridesText = args.documents?.overrides ?? readGovernanceOverrides();
+  const identitiesText =
+    args.documents?.identities ?? readInferenceIdentities();
 
   // Apply-time validation, over the committed text. A problem throws here, so
   // the apply fails with the paths in the document that caused it, rather than
@@ -175,9 +201,21 @@ export const createBifrostGovernanceParameters = (args: {
     );
   }
 
+  const identityProblems = checkInferenceIdentities(identitiesText);
+  if (identityProblems.length > 0) {
+    throw new Error(
+      `${INFERENCE_IDENTITIES_PATH} has ${
+        identityProblems.length
+      } problem${identityProblems.length === 1 ? "" : "s"}:\n${formatInferenceIdentityProblems(
+        identityProblems,
+      )}`,
+    );
+  }
+
   for (const [name, text] of [
     [VK_MINT_TEMPLATE_PARAMETER_NAME, templateText],
     [GOVERNANCE_OVERRIDES_PARAMETER_NAME, overridesText],
+    [INFERENCE_IDENTITIES_PARAMETER_NAME, identitiesText],
   ] as const) {
     const bytes = Buffer.byteLength(parameterValue(text), "utf8");
     if (bytes >= GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES) {
@@ -213,7 +251,20 @@ export const createBifrostGovernanceParameters = (args: {
     { provider },
   );
 
-  return { template, overrides };
+  const identities = new aws.ssm.Parameter(
+    "bifrostInferenceIdentities",
+    {
+      name: INFERENCE_IDENTITIES_PARAMETER_NAME,
+      type: "String",
+      value: parameterValue(identitiesText),
+      description:
+        "Inference identity profiles and the token-bound roles the mint resolves; edit deploy-workbench/bifrost/inference-identities.json.",
+      tags,
+    },
+    { provider },
+  );
+
+  return { template, overrides, identities };
 };
 
 /**
@@ -232,4 +283,5 @@ export const createBifrostGovernanceParameters = (args: {
 export const RECONCILER_PARAMETER_NAMES = [
   VK_MINT_TEMPLATE_PARAMETER_NAME,
   GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
 ] as const;

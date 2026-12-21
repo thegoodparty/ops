@@ -9,6 +9,7 @@ import { BIFROST_DISCOVERY_DNS_NAME, type BifrostDiscovery } from "./discovery";
 import { GATEWAY_SECRET_NAME, secretArnPattern } from "./ecs";
 import {
   GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
 } from "./governance-parameters";
 import {
@@ -108,7 +109,11 @@ export const VK_MINT_LOG_RETENTION_DAYS = 30;
  * — the template for the shape and the overrides for the caller's delta (step 5)
  * — and the names, the tier and the read grant are the same for each.
  */
-export { VK_MINT_TEMPLATE_PARAMETER_NAME, GOVERNANCE_OVERRIDES_PARAMETER_NAME };
+export {
+  VK_MINT_TEMPLATE_PARAMETER_NAME,
+  GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  INFERENCE_IDENTITIES_PARAMETER_NAME,
+};
 
 /**
  * The gateway's own container, read for `BIFROST_SETUP_TOKEN` (decision 3).
@@ -143,6 +148,30 @@ export const VK_MINT_TIMEOUT_SECONDS = 30;
 export const VK_MINT_MEMORY_MB = 256;
 
 /**
+ * The token door is a separate Lambda with its own concurrency cap.
+ *
+ * It serves the same bundle as the person door (`handler.handler`, the same
+ * entry point) but a different trigger: the internet-facing ALB at `POST /mint`,
+ * where anyone can present a bearer value. Sharing one function with the
+ * Function URL would make one concurrency cap cover both doors, and a flood of
+ * junk tokens would then 429 engineers' mints. Two functions, two caps.
+ *
+ * The token function keeps the person function's VPC attachment, role shape and
+ * environment; it differs only in name, description and the ALB permission.
+ */
+export const VK_MINT_TOKEN_FUNCTION_NAME = "bifrost-vk-mint-token";
+export const VK_MINT_TOKEN_ROLE_NAME = VK_MINT_TOKEN_FUNCTION_NAME;
+export const VK_MINT_TOKEN_LOG_GROUP_NAME = `/aws/lambda/${VK_MINT_TOKEN_FUNCTION_NAME}`;
+
+/**
+ * The token door's cap: twenty concurrent invocations, far above the real
+ * mint rate (one per agent per ttl) and small enough that a flood 429s at the
+ * ALB instead of spending the account's shared SSM read throughput the person
+ * path's governance read also needs.
+ */
+export const VK_MINT_TOKEN_RESERVED_CONCURRENCY = 20;
+
+/**
  * The repo file the template is read from lives beside
  * `bifrost/governance-overrides.json` and is read by `governance-parameters.ts`
  * at deploy time. This module owns the read grant, not the read.
@@ -172,6 +201,9 @@ export const vkMintEnvironment = (): Record<string, string> => ({
   // `docs/bifrost-reconciler.md`), which is what leaves the first tick after a
   // mint nothing to do.
   OVERRIDES_PARAMETER_NAME: GOVERNANCE_OVERRIDES_PARAMETER_NAME,
+  // The inference identities document the token door resolves against. A name,
+  // never a value, like the two above.
+  IDENTITIES_PARAMETER_NAME: INFERENCE_IDENTITIES_PARAMETER_NAME,
   SETUP_TOKEN_SECRET_NAME,
   SETUP_TOKEN_SECRET_JSON_KEY,
   READER_ROLE_ARN: VK_READER_ROLE_ARN,
@@ -311,9 +343,17 @@ export const createBifrostVkMint = (args: {
    */
   templateParameter: aws.ssm.Parameter;
   overridesParameter: aws.ssm.Parameter;
+  /** The inference identities document, read only by the token door. */
+  identitiesParameter: aws.ssm.Parameter;
 }) => {
-  const { provider, network, discovery, templateParameter, overridesParameter } =
-    args;
+  const {
+    provider,
+    network,
+    discovery,
+    templateParameter,
+    overridesParameter,
+    identitiesParameter,
+  } = args;
   const tags = { Name: VK_MINT_NAME, Project: "bifrost-virtual-keys" };
 
   // The function's own group, created bare with each rule as its own resource
@@ -439,17 +479,29 @@ export const createBifrostVkMint = (args: {
       name: VK_MINT_NAME,
       role: role.name,
       policy: pulumi
-        .all([templateParameter.arn, overridesParameter.arn, logGroup.arn])
-        .apply(([templateParameterArn, overridesParameterArn, logGroupArn]) =>
-          JSON.stringify(
-            vkMintExecutionPolicy({
-              governanceParameterArns: [
-                templateParameterArn,
-                overridesParameterArn,
-              ],
-              logGroupArn,
-            }),
-          ),
+        .all([
+          templateParameter.arn,
+          overridesParameter.arn,
+          identitiesParameter.arn,
+          logGroup.arn,
+        ])
+        .apply(
+          ([
+            templateParameterArn,
+            overridesParameterArn,
+            identitiesParameterArn,
+            logGroupArn,
+          ]) =>
+            JSON.stringify(
+              vkMintExecutionPolicy({
+                governanceParameterArns: [
+                  templateParameterArn,
+                  overridesParameterArn,
+                  identitiesParameterArn,
+                ],
+                logGroupArn,
+              }),
+            ),
         ),
     },
     { provider },
@@ -481,7 +533,16 @@ export const createBifrostVkMint = (args: {
     // The log group and the inline policy must exist before the first
     // invocation: without the group the function logs to an implicit one, and
     // without the policy the missing grant is invisible until a caller tries.
-    { provider, dependsOn: [logGroup, rolePolicy, templateParameter, overridesParameter] },
+    {
+      provider,
+      dependsOn: [
+        logGroup,
+        rolePolicy,
+        templateParameter,
+        overridesParameter,
+        identitiesParameter,
+      ],
+    },
   );
 
   // The URL, IAM-gated. No `lambda:Permission` resource: `AWS_IAM` means AWS
@@ -504,8 +565,91 @@ export const createBifrostVkMint = (args: {
     { provider },
   );
 
+  const tokenLogGroup = new aws.cloudwatch.LogGroup(
+    "bifrostVkMintTokenLogGroup",
+    {
+      name: VK_MINT_TOKEN_LOG_GROUP_NAME,
+      retentionInDays: VK_MINT_LOG_RETENTION_DAYS,
+      tags,
+    },
+    { provider },
+  );
+
+  // Both functions share the one execution role, so both inline policies
+  // attach to it; the token policy only widens the log-group grant to the
+  // token function's own group. Its grants are otherwise the person
+  // function's, which is what the `$1` captured-email path needs too (the
+  // reader role and the governance documents).
+  const tokenRolePolicy = new aws.iam.RolePolicy(
+    "bifrostVkMintTokenRolePolicy",
+    {
+      name: VK_MINT_TOKEN_ROLE_NAME,
+      role: role.name,
+      policy: pulumi
+        .all([
+          templateParameter.arn,
+          overridesParameter.arn,
+          identitiesParameter.arn,
+          tokenLogGroup.arn,
+        ])
+        .apply(
+          ([
+            templateParameterArn,
+            overridesParameterArn,
+            identitiesParameterArn,
+            tokenLogGroupArn,
+          ]) =>
+            JSON.stringify(
+              vkMintExecutionPolicy({
+                governanceParameterArns: [
+                  templateParameterArn,
+                  overridesParameterArn,
+                  identitiesParameterArn,
+                ],
+                logGroupArn: tokenLogGroupArn,
+              }),
+            ),
+        ),
+    },
+    { provider },
+  );
+
+  const tokenFn = new aws.lambda.Function(
+    "bifrostVkMintToken",
+    {
+      name: VK_MINT_TOKEN_FUNCTION_NAME,
+      description:
+        "The token door: mints an identity role's Bifrost key from a verified JWT (deploy-workbench/bifrost/identity-roles.json).",
+      role: role.arn,
+      runtime: aws.lambda.Runtime.NodeJS22dX,
+      handler: "handler.handler",
+      code: buildVkMintCode(),
+      timeout: VK_MINT_TIMEOUT_SECONDS,
+      memorySize: VK_MINT_MEMORY_MB,
+      reservedConcurrentExecutions: VK_MINT_TOKEN_RESERVED_CONCURRENCY,
+      vpcConfig: {
+        subnetIds: network.privateSubnetIds,
+        securityGroupIds: [securityGroup.id],
+      },
+      environment: { variables: vkMintEnvironment() },
+      tags,
+    },
+    {
+      provider,
+      dependsOn: [
+        tokenLogGroup,
+        tokenRolePolicy,
+        templateParameter,
+        overridesParameter,
+        identitiesParameter,
+      ],
+    },
+  );
+
   return {
     function: fn,
+    tokenFunction: tokenFn,
+    tokenLogGroup,
     role,
     rolePolicy,
     securityGroup,

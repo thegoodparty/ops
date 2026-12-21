@@ -692,6 +692,55 @@ adding one later is adding a field here. The per-provider `budgets` on the
 bedrock entry is decision 18's cap, and Fireworks carrying no such field is how
 "uncapped" is written.
 
+## Inference identities: the second door
+
+The person path above mints one key per engineer from a `WorkbenchAccess`
+session, and it stays as it is. `deploy-workbench/bifrost/identity-roles.json`
+adds a second door for callers that are not a person's AWS session: GitHub
+Actions, an AWS role in another environment, a Lambda. The caller presents a
+JWT it got from its issuer as `Authorization: Bearer <jwt>` to `POST /mint`
+on `bifrost.workbench.goodparty.org` (an ALB Lambda target beside the existing
+ALB routes; the Function URL is unchanged and still `AWS_IAM`).
+
+The document has two maps:
+
+- **Profiles** are governance only: the fields a per-person override may set
+  (`provider_configs`, budgets, `rate_limit`, `calendar_aligned`). One profile
+  is shared by every holder of a role that names it, not one per person.
+- **Roles** are the grant: an `issuer`, a `sub` (exact string or a pattern
+  matched against the whole subject), the `keyName` the role's key carries, the
+  `profile` it gets, and a `ttl`. The mint verifies the token's signature
+  against the issuer's JWKS (OIDC discovery, cached in the Lambda), checks
+  `iss`, `aud` = `gp-bifrost-mint`, `exp` and `nbf`, and resolves `(iss, sub)`
+  to exactly one role. No match is a 403; two matches is a 403.
+
+`keyName` is a literal for a workload (one agent, one key, one budget) or `$1`
+for a shared role: the first capture of the `sub` pattern becomes the key name,
+lowercased. A `$1` role is the engineers role, and its key is the same
+email-named person key the Function URL door mints: template + overrides, the
+`Engineers` membership check, no expiry, no profile of its own. So a person
+has one key with one policy whichever door they came through, and the role's
+sub pattern is the only thing that decides which door a token belongs to.
+
+A literal role's key is created at the role's profile with `expires_at` =
+now + `ttl`. Re-minting with a fresh token reactivates the same key and moves
+the expiry forward: refresh is calling the mint again, not rotating a key.
+Its description carries `lambda-managed identity:<role>`, which is how the
+reconciler finds it: `vk-janitor-core.ts` converges those keys to the role's
+profile every tick and deactivates (with the 90-day retention timer) any whose
+role has left the document. Delete the role to revoke the key.
+
+Adding an agent is a block in `identity-roles.json` and a reviewed apply; the
+key exists the moment the parameter is written, and nobody can widen their own
+access by asking the mint. The document is published to
+`/bifrost/inference-identities` beside the template and the overrides and
+validated at apply time; the mint and the janitor both read it.
+
+Outbound web identity federation (`sts:GetWebIdentityToken`) is off in the
+workbench account, and no GitHub workflow points here yet, so the committed
+document is empty: an empty `roles` map mints nothing, which is the right state
+until the first issuer is enabled.
+
 ## Deferred, recorded and not designed
 
 - **Per-person tier expression.** "Who may use the higher-grade models" is a
