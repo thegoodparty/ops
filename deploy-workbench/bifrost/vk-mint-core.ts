@@ -38,8 +38,8 @@
 
 import { WORKBENCH_ACCOUNT_ID } from "../../utils/accounts";
 import {
-  identityGovernanceBody,
-  type InferenceProfile,
+  policyGovernanceBody,
+  type InferencePolicy,
 } from "./inference-identities";
 import { isEmailShaped } from "./key-name";
 import {
@@ -156,7 +156,7 @@ const FAILURE_STATUS: Record<MintFailureCode, number> = {
   // A verified token whose (iss, sub) no role names.
   "unknown-identity": 403,
   // A verified token that matches two roles: the document no longer says
-  // which profile applies, so it mints nothing.
+  // which policy applies, so it mints nothing.
   "ambiguous-identity": 403,
 };
 
@@ -474,7 +474,7 @@ export type IdentityMintResult = {
 };
 
 /**
- * The identity door's mint: a role's key, created already at its profile and
+ * The identity door's mint: a role's key, created already at its policy and
  * with an expiry.
  *
  * Unlike the person path, an existing key's reactivation **sets** the expiry
@@ -487,10 +487,10 @@ export const mintIdentityKey = async (args: {
   gateway: VirtualKeyGateway;
   roleName: string;
   keyName: string;
-  profile: InferenceProfile;
+  policy: InferencePolicy;
   expiresAt: string;
 }): Promise<IdentityMintResult> => {
-  const { gateway, roleName, keyName, profile, expiresAt } = args;
+  const { gateway, roleName, keyName, policy, expiresAt } = args;
 
   const settle = async (
     existing: VirtualKey,
@@ -539,7 +539,7 @@ export const mintIdentityKey = async (args: {
   let created: VirtualKey;
   try {
     created = await gateway.create({
-      ...identityGovernanceBody(profile),
+      ...policyGovernanceBody(policy),
       description: identityKeyDescription(roleName),
       is_active: true,
       expires_at: expiresAt,

@@ -1,0 +1,120 @@
+// Inference identities: who may mint a Bifrost key with a signed token, and the
+// governance that key carries.
+//
+// A policy is a key governance body: provider_configs (models), budgets,
+// rate_limit. Policies are referenced by roles and never appear in usage.
+//
+// A role is an identity. It has an issuer, a condition set (what a token must
+// satisfy to assume it), and the policy its key gets. Attribution is the
+// Bifrost key name: `{role}` when the role has no identity rule (one
+// identity), or `{role}:{identity claim value}` (many identities under one
+// policy).
+//
+// The engineer role (Google ID token) is not here yet; until then people are
+// keyed by the Function URL door.
+{
+  "policies": {
+    "engineer": {
+      "provider_configs": [
+            {
+                  "provider": "bedrock",
+                  "allowed_models": [
+                        "global.anthropic.claude-sonnet-5-5",
+                        "global.anthropic.claude-opus-5-5",
+                        "global.moonshotai.kimi-k3.1",
+                        "global.openai.gpt-6.2-sol",
+                        "global.openai.gpt-6.1-terra",
+                        "global.anthropic.claude-haiku-5-5",
+                        "global.xai.grok-4.7",
+                        "global.amazon.ergo-1.0"
+                  ],
+                  "key_ids": [
+                        "*"
+                  ],
+                  "budgets": [
+                        {
+                              "max_limit": 1500,
+                              "reset_duration": "1M"
+                        }
+                  ]
+            },
+            {
+                  "provider": "fireworks",
+                  "allowed_models": [
+                        "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+                        "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
+                        "worker-default",
+                        "coordinator-default",
+                        "router-default"
+                  ],
+                  "key_ids": [
+                        "*"
+                  ]
+            },
+            {
+                  "provider": "azure",
+                  "allowed_models": [
+                        "Microsoft-Decision-1.1",
+                        "gpt-6-luna-decisions"
+                  ],
+                  "key_ids": [
+                        "*"
+                  ],
+                  "budgets": [
+                        {
+                              "max_limit": 100,
+                              "reset_duration": "1M"
+                        }
+                  ]
+            }
+      ]
+    },
+    "workload-default": {
+      "provider_configs": [
+        {
+          "provider": "bedrock",
+          "allowed_models": [
+            "global.anthropic.claude-sonnet-5-5",
+            "global.anthropic.claude-haiku-5-5"
+          ],
+          "key_ids": ["*"]
+        }
+      ],
+      "rate_limit": {
+        "request_max_limit": 600,
+        "request_reset_duration": "5m",
+        "token_max_limit": 200000,
+        "token_reset_duration": "5m"
+      }
+    }
+  },
+  "roles": {
+    "github-omni-pr": {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "conditions": [
+        { "claim": "sub", "equals": "repo:thegoodparty/omni:pull_request" }
+      ],
+      "policy": "workload-default",
+      "ttl": "2h"
+    },
+    "github-ops-pr": {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "conditions": [
+        { "claim": "sub", "equals": "repo:thegoodparty/ops:pull_request" }
+      ],
+      "policy": "workload-default",
+      "ttl": "2h"
+    },
+    "agent-example": {
+      "issuer": "https://a1f43f8a-383f-4b73-bbab-f3d98f4d2e3e.tokens.sts.global.api.aws",
+      "conditions": [
+        {
+          "claim": "sub",
+          "equals": "arn:aws:iam::394495727159:role/agent-example"
+        }
+      ],
+      "policy": "workload-default",
+      "ttl": "24h"
+    }
+  }
+}

@@ -45,8 +45,8 @@ const directory = () => ({
 
 const identities = (
   roles: InferenceIdentitiesDocument["roles"] = {},
-  profiles: InferenceIdentitiesDocument["profiles"] = {},
-): InferenceIdentitiesDocument => ({ profiles, roles });
+  policies: InferenceIdentitiesDocument["policies"] = {},
+): InferenceIdentitiesDocument => ({ policies, roles });
 
 const PROFILE = {
   provider_configs: [
@@ -86,9 +86,8 @@ describe("the revocation loop's identity keys", () => {
       identities: identities({
         "bugboss-investigator": {
           issuer: "https://i",
-          sub: "s",
-          keyName: "bugboss-investigator",
-          profile: "p",
+          conditions: [{ claim: "sub", equals: "s" }],
+          policy: "p",
           ttl: "24h",
         },
       }),
@@ -189,9 +188,8 @@ describe("the convergence loop's identity keys", () => {
         {
           "bugboss-investigator": {
             issuer: "https://i",
-            sub: "s",
-            keyName: "bugboss-investigator",
-            profile: "p",
+            conditions: [{ claim: "sub", equals: "s" }],
+            policy: "p",
             ttl: "24h",
           },
         },

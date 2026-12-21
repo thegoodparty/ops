@@ -126,7 +126,7 @@ export type HandlerDeps = {
   /** The gateway client, carrying the setup token. */
   createGateway: (setupToken: string) => VirtualKeyGateway;
   /**
-   * The inference identities document: the profiles and roles the token door
+   * The inference identities document: the policies and roles the token door
    * resolves against. Optional so the person-path tests need not supply it;
    * absent, the token door refuses with 500 rather than admitting anyone.
    */
@@ -274,11 +274,10 @@ export const bearerToken = (event: unknown): string | undefined => {
  * The token door: verify the JWT, resolve the role, mint the role's key.
  *
  * Every failure is a refusal before the gateway is reached, and no log line
- * carries the token. A captured key name (`$1`) is the person key: it gets the
- * same `Engineers` membership check and the same template + overrides as the
- * Function URL door, so a person has one key with one policy whichever door
- * they came through. A literal key name gets the role's profile and the role's
- * ttl as `expires_at`, so the caller re-mints with a fresh token to refresh.
+ * carries the token. A matched role's key gets the role's policy and the
+ * role's ttl as `expires_at`, so the caller re-mints with a fresh token to
+ * refresh. The key name is derived from the role (`{role}` or
+ * `{role}:{identity}`).
  */
 const identityDoor = async (
   event: unknown,
@@ -358,8 +357,7 @@ const identityDoor = async (
       throw new MintFailure("invalid-token", `token ${claims.reason}`);
     }
 
-    const sub = decoded.payload.sub as string;
-    const resolution = resolveIdentity(identities, { iss: issuer, sub });
+    const resolution = resolveIdentity(identities, decoded.payload, issuer);
     if (resolution.kind === "none") {
       throw new MintFailure(
         "unknown-identity",
@@ -375,7 +373,7 @@ const identityDoor = async (
     if (resolution.kind === "invalid-key-name") {
       throw new MintFailure(
         "invalid-token",
-        "the token's subject did not produce a usable key name",
+        "the matched role's identity claim did not produce a usable key name",
       );
     }
     const identity = resolution.identity;
@@ -404,45 +402,6 @@ const identityDoor = async (
     }
     const gateway = deps.createGateway(setupToken);
 
-    if (identity.profile === undefined) {
-      // A captured key name: the person key. Membership and template govern it,
-      // exactly as the Function URL door does.
-      if (!isEmailShaped(identity.keyName)) {
-        throw new MintFailure(
-          "invalid-token",
-          "the token's subject did not produce an email key name",
-        );
-      }
-      let directory: MembershipDirectory;
-      try {
-        directory = await deps.createDirectory();
-      } catch {
-        throw new MintFailure(
-          "membership-unavailable",
-          "could not assume the directory role",
-        );
-      }
-      await requireEngineer(directory, identity.keyName);
-      const result = await mintVirtualKey({
-        gateway,
-        template: governance.template,
-        overrides: governance.overrides,
-        email: identity.keyName,
-      });
-      deps.log({
-        event: "vk-mint",
-        door: "identity",
-        role: identity.roleName,
-        outcome: result.action,
-        email: result.email,
-      });
-      return json(200, {
-        key: result.key,
-        email: result.email,
-        usage: result.usage,
-      });
-    }
-
     const expiresAt = identityExpiry(identity.role, now);
     if (!expiresAt) {
       throw new MintFailure(
@@ -454,7 +413,7 @@ const identityDoor = async (
       gateway,
       roleName: identity.roleName,
       keyName: identity.keyName,
-      profile: identity.profile,
+      policy: identity.policy,
       expiresAt,
     });
     deps.log({

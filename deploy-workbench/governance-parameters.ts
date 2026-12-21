@@ -10,6 +10,7 @@ import {
 import {
   checkInferenceIdentities,
   formatInferenceIdentityProblems,
+  stripJsoncComments,
 } from "./bifrost/inference-identities";
 
 /**
@@ -92,7 +93,7 @@ export const GOVERNANCE_OVERRIDES_PATH = path.resolve(
 );
 export const INFERENCE_IDENTITIES_PATH = path.resolve(
   __dirname,
-  "bifrost/identity-roles.json",
+  "bifrost/inference-identities.jsonc",
 );
 
 export const readVkMintTemplate = (): string =>
@@ -103,6 +104,14 @@ export const readGovernanceOverrides = (): string =>
 
 export const readInferenceIdentities = (): string =>
   fs.readFileSync(INFERENCE_IDENTITIES_PATH, "utf8");
+
+/**
+ * The identities document as a parameter value: JSONC comments stripped, then
+ * minified. The commitments carry `//` comments for a reviewer; the Lambda
+ * parses plain JSON, so the comments never reach the parameter.
+ */
+export const identitiesParameterValue = (text: string): string =>
+  JSON.stringify(JSON.parse(stripJsoncComments(text)));
 
 /**
  * A document with its `$comment` block removed.
@@ -212,12 +221,15 @@ export const createBifrostGovernanceParameters = (args: {
     );
   }
 
-  for (const [name, text] of [
-    [VK_MINT_TEMPLATE_PARAMETER_NAME, templateText],
-    [GOVERNANCE_OVERRIDES_PARAMETER_NAME, overridesText],
-    [INFERENCE_IDENTITIES_PARAMETER_NAME, identitiesText],
+  for (const [name, published] of [
+    [VK_MINT_TEMPLATE_PARAMETER_NAME, parameterValue(templateText)],
+    [GOVERNANCE_OVERRIDES_PARAMETER_NAME, parameterValue(overridesText)],
+    [
+      INFERENCE_IDENTITIES_PARAMETER_NAME,
+      identitiesParameterValue(identitiesText),
+    ],
   ] as const) {
-    const bytes = Buffer.byteLength(parameterValue(text), "utf8");
+    const bytes = Buffer.byteLength(published, "utf8");
     if (bytes >= GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES) {
       throw new Error(
         `${name} would be ${bytes} bytes, and the standard tier holds ${GOVERNANCE_PARAMETER_STANDARD_TIER_BYTES}; move the parameter to tier: "Advanced" (8 KiB, and charged) in the same change`,
@@ -256,9 +268,9 @@ export const createBifrostGovernanceParameters = (args: {
     {
       name: INFERENCE_IDENTITIES_PARAMETER_NAME,
       type: "String",
-      value: parameterValue(identitiesText),
+      value: identitiesParameterValue(identitiesText),
       description:
-        "Inference identity profiles and the token-bound roles the mint resolves; edit deploy-workbench/bifrost/inference-identities.json.",
+        "Inference identity policies and the token-bound roles the mint resolves; edit deploy-workbench/bifrost/inference-identities.jsonc.",
       tags,
     },
     { provider },

@@ -695,54 +695,57 @@ bedrock entry is decision 18's cap, and Fireworks carrying no such field is how
 ## Inference identities: the second door
 
 The person path above mints one key per engineer from a `WorkbenchAccess`
-session, and it stays as it is. `deploy-workbench/bifrost/identity-roles.json`
-adds a second door for callers that are not a person's AWS session: GitHub
-Actions, an AWS role in another environment, a Lambda. The caller presents a
-JWT it got from its issuer as `Authorization: Bearer <jwt>` to `POST /mint`
-on `bifrost.workbench.goodparty.org` (an ALB Lambda target beside the existing
-ALB routes; the Function URL is unchanged and still `AWS_IAM`).
+session, and it stays as it is. `deploy-workbench/bifrost/inference-identities.jsonc`
+adds a second door for callers that hold a JWT: GitHub Actions, an AWS role
+session, a Google identity. The caller presents the token as
+`Authorization: Bearer <jwt>` to `POST /mint` on `bifrost.workbench.goodparty.org`
+(an ALB Lambda target beside the existing ALB routes; the Function URL is
+unchanged and still `AWS_IAM`).
 
 The document has two maps:
 
-- **Profiles** are governance only: the fields a per-person override may set
-  (`provider_configs`, budgets, `rate_limit`, `calendar_aligned`). One profile
-  is shared by every holder of a role that names it, not one per person.
-- **Roles** are the grant: an `issuer`, a `sub` (exact string or a pattern
-  matched against the whole subject), the `keyName` the role's key carries, the
-  `profile` it gets, and a `ttl`. The mint verifies the token's signature
-  against the issuer's JWKS (OIDC discovery, cached in the Lambda), checks
-  `iss`, `aud` = `gp-bifrost-mint`, `exp` and `nbf`, and resolves `(iss, sub)`
-  to exactly one role. No match is a 403; two matches is a 403.
+- **Policies** are governance only: the fields a per-person override may set
+  (`provider_configs`, budgets, `rate_limit`, `calendar_aligned`). Policies are
+  referenced by roles and never appear in usage.
+- **Roles** are the identity: an `issuer`, a `conditions` list (each a claim and
+  `equals` or `matches`, all of which must hold), an optional `identity` claim
+  path, the `policy` the key gets, and a `ttl`. The mint verifies the token's
+  signature against the issuer's JWKS (OIDC discovery, cached in the Lambda),
+  checks `iss`, `aud` = `gp-bifrost-mint`, `exp` and `nbf`, and resolves the
+  token to exactly one role. No match is a 403; two matches is a 403.
 
-`keyName` is a literal for a workload (one agent, one key, one budget) or `$1`
-for a shared role: the first capture of the `sub` pattern becomes the key name,
-lowercased. A `$1` role is the engineers role, and its key is the same
-email-named person key the Function URL door mints: template + overrides, the
-`Engineers` membership check, no expiry, no profile of its own. So a person
-has one key with one policy whichever door they came through, and the role's
-sub pattern is the only thing that decides which door a token belongs to.
+Attribution is the Bifrost key name, derived from the role: `{role}` when the
+role has no `identity` (one identity), `{role}:{identity}` when it has one
+(many identities under one policy), lowercased. A role whose `identity` is
+`https://sts.amazonaws.com/identity_store_user_id` gets one key per person,
+named by the identity-store UUID. The engineer role (Google ID token, which
+carries an email) is not committed yet; people are keyed by the Function URL
+door until it lands.
 
-A literal role's key is created at the role's profile with `expires_at` =
-now + `ttl`. Re-minting with a fresh token reactivates the same key and moves
-the expiry forward: refresh is calling the mint again, not rotating a key.
-Its description carries `lambda-managed identity:<role>`, which is how the
-reconciler finds it: `vk-janitor-core.ts` converges those keys to the role's
-profile every tick and deactivates (with the 90-day retention timer) any whose
-role has left the document. Delete the role to revoke the key.
+A role's key is created at the role's policy with `expires_at` = now + `ttl`.
+Re-minting with a fresh token reactivates the same key and moves the expiry
+forward: refresh is calling the mint again, not rotating a key. Its description
+carries `lambda-managed identity:<role>`, which is how the reconciler finds
+it: `vk-janitor-core.ts` converges those keys to the role's policy every tick
+and deactivates (with the 90-day retention timer) any whose role has left the
+document. Delete the role to revoke the key.
 
-Adding an agent is a block in `identity-roles.json` and a reviewed apply; the
-key exists the moment the parameter is written, and nobody can widen their own
-access by asking the mint. The document is published to
-`/bifrost/inference-identities` beside the template and the overrides and
-validated at apply time; the mint and the janitor both read it.
+Adding a role is a block in `inference-identities.jsonc` and a reviewed apply;
+the key exists the moment the parameter is written, and nobody can widen their
+own access by asking the mint. The document is JSONC (comments stripped before
+publication), is published to `/bifrost/inference-identities` beside the
+template and the overrides, and is validated at apply time; the mint and the
+janitor both read it.
 
 Outbound web identity federation (`sts:GetWebIdentityToken`) is enabled in the
 infrastructure account by `deploy-infrastructure/outbound-web-identity.ts`,
 whose `outboundWebIdentityIssuer` output is the issuer URL an infra workload's
-role names. In the workbench account it was enabled by hand while checking what
-a token's claims look like, and no stack manages it there yet. The committed
-document is empty until the first role lands: an empty `roles` map mints
-nothing.
+role names. The workbench account's federation is created by
+`deploy-workbench/outbound-web-identity.ts`.
+
+A token from that STS issuer has `sub` = the role ARN (shared by every SSO
+session) and no email claim; the per-person value is
+`identity_store_user_id` under the `https://sts.amazonaws.com/` claim.
 
 ## Deferred, recorded and not designed
 

@@ -552,8 +552,8 @@ describe("the token door", () => {
     return `${input}.${signer.sign(privateKey).toString("base64url")}`;
   };
 
-  const identities = (roles?: Record<string, unknown>, profiles?: Record<string, unknown>) => ({
-    profiles: profiles ?? {
+  const identities = (roles?: Record<string, unknown>, policies?: Record<string, unknown>) => ({
+    policies: policies ?? {
       "agent-default": {
         provider_configs: [
           {
@@ -568,15 +568,16 @@ describe("the token door", () => {
     roles: roles ?? {
       "bugboss-investigator": {
         issuer: ISSUER,
-        sub: "role/bugboss-investigator",
-        keyName: "bugboss-investigator",
-        profile: "agent-default",
+        conditions: [{ claim: "sub", equals: "role/bugboss-investigator" }],
+        policy: "agent-default",
         ttl: "24h",
       },
       engineers: {
         issuer: ISSUER,
-        sub: { pattern: "sso/([^/]+)" },
-        keyName: "$1",
+        conditions: [{ claim: "sub", matches: "sso/[^/]+" }],
+        identity: "https://sts.amazonaws.com/identity_store_user_id",
+        policy: "agent-default",
+        ttl: "365d",
       },
     },
   });
@@ -659,7 +660,7 @@ describe("the token door", () => {
     ...overrides,
   });
 
-  it("mints a literal role's key at the role's profile, with the ttl as expires_at", async () => {
+  it("mints a role's key at the role's policy, with the ttl as expires_at", async () => {
     const { handler, logs, creates } = tokenDeps();
     const response = await handler(albEvent(sign(claims())));
     assert.equal(response.statusCode, 200);
@@ -749,7 +750,7 @@ describe("the token door", () => {
       }),
       readIdentities: async () =>
         ({
-          profiles: {
+          policies: {
             "agent-default": {
               provider_configs: [{ provider: "bedrock", allowed_models: ["m"], key_ids: ["*"] }],
             },
@@ -757,9 +758,8 @@ describe("the token door", () => {
           roles: {
             "bugboss-investigator": {
               issuer: ISSUER,
-              sub: "role/bugboss-investigator",
-              keyName: "bugboss-investigator",
-              profile: "agent-default",
+              conditions: [{ claim: "sub", equals: "role/bugboss-investigator" }],
+              policy: "agent-default",
               ttl: "24h",
             },
           },
@@ -818,27 +818,32 @@ describe("the token door", () => {
     assert.equal(creates.length, 0);
   });
 
-  it("mints the person key for a captured role, after the Engineers membership check", async () => {
+  it("names a many-identity role's key after the identity claim, lowercased", async () => {
     const { handler, creates, logs } = tokenDeps();
     const response = await handler(
-      albEvent(sign(claims({ sub: "sso/Jeff@GoodParty.org" }))),
+      albEvent(
+        sign(
+          claims({
+            sub: "sso/Jeff@GoodParty.org",
+            "https://sts.amazonaws.com/": {
+              identity_store_user_id: "48F1F340-F0D1-706E-ABFC-97D6CC5E0F40",
+            },
+          }),
+        ),
+      ),
     );
     assert.equal(response.statusCode, 200);
-    const body = JSON.parse(response.body);
-    assert.equal(body.email, "jeff@goodparty.org");
-    // A captured key is the person key: template governance, per-user marker,
-    // no profile-derived ttl.
-    assert.equal(creates[0].name, "jeff@goodparty.org");
-    assert.equal(creates[0].expires_at, undefined);
-    assert.match(String(creates[0].description), /^lambda-managed per-user key/);
-    assert.equal(logs[0].role, "engineers");
-
-    const notMember = tokenDeps({ member: false });
-    const refused = await notMember.handler(
-      albEvent(sign(claims({ sub: "sso/jeff@goodparty.org" }))),
+    assert.equal(creates.length, 1);
+    assert.equal(
+      creates[0].name,
+      "engineers:48f1f340-f0d1-706e-abfc-97d6cc5e0f40",
     );
-    assert.equal(refused.statusCode, 403);
-    assert.equal(notMember.creates.length, 0);
+    assert.equal(creates[0].expires_at, "2027-12-18T12:00:00Z");
+    assert.match(
+      String(creates[0].description),
+      /^lambda-managed identity:engineers/,
+    );
+    assert.equal(logs[0].role, "engineers");
   });
 
   it("refuses every request when the identities document cannot be read", async () => {

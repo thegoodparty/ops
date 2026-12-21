@@ -15,6 +15,7 @@ import {
   INFERENCE_IDENTITIES_PARAMETER_NAME,
   INFERENCE_IDENTITIES_PATH,
   RECONCILER_PARAMETER_NAMES,
+  identitiesParameterValue,
   readInferenceIdentities,
   VK_MINT_TEMPLATE_PARAMETER_NAME,
   createBifrostGovernanceParameters,
@@ -22,6 +23,7 @@ import {
   readGovernanceOverrides,
   readVkMintTemplate,
 } from "./governance-parameters";
+import { parseInferenceIdentities } from "./bifrost/inference-identities";
 import {
   composeGovernanceDesiredState,
   desiredStateFor,
@@ -765,8 +767,16 @@ describe("the committed documents and their parameters", () => {
       readGovernanceOverrides(),
       readInferenceIdentities(),
     ]) {
-      assert.doesNotThrow(() => JSON.parse(text));
-      assert.doesNotThrow(() => parameterValue(text));
+      // The template and overrides are strict JSON; the identities document is
+      // JSONC, so it is validated by its own parser and published through the
+      // comment-stripping value function below.
+      if (text === readInferenceIdentities()) {
+        assert.doesNotThrow(() => identitiesParameterValue(text));
+        assert.doesNotThrow(() => parseInferenceIdentities(text));
+      } else {
+        assert.doesNotThrow(() => JSON.parse(text));
+        assert.doesNotThrow(() => parameterValue(text));
+      }
       // A credential in a `String` parameter is readable by anything that can
       // call `GetParameter`; the template's values are refs (`env.NAME`) and the
       // overrides document is budgets and model lists.
@@ -777,6 +787,16 @@ describe("the committed documents and their parameters", () => {
     // `$comment` is the document's own documentation, not desired state: it is
     // stripped before publication, so the published value carries no metadata
     // key at all and the byte check measures what is actually written.
+    // The identities parameter is plain JSON once published: comments stripped.
+    const identitiesPublished = identitiesParameterValue(
+      readInferenceIdentities(),
+    );
+    assert.doesNotThrow(() => JSON.parse(identitiesPublished));
+    assert.ok(
+      !/^\s*\/\//m.test(identitiesPublished),
+      "a comment line reached the identities parameter",
+    );
+
     const published = JSON.parse(
       parameterValue(readGovernanceOverrides()),
     ) as Record<string, unknown>;
