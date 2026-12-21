@@ -23,7 +23,7 @@ const fakeAgent = (id: string, overrides: Partial<Parameters<typeof defineAgent>
     id,
     description: 'a test agent',
     instructions: 'do the thing',
-    model: 'anthropic:claude-opus-5-5',
+    model: 'bedrock:global.anthropic.claude-opus-5-5',
     input: z.object({ ticketId: z.string() }),
     prepare: (input: { ticketId: string }) => ({ input: { body: `ticket ${input.ticketId}` } }),
     output: z.object({ resolved: z.boolean() }),
@@ -232,7 +232,7 @@ describe('onComplete', () => {
       id: 'no-on-complete',
       description: 'a test agent',
       instructions: 'do the thing',
-      model: 'anthropic:claude-opus-5-5',
+      model: 'bedrock:global.anthropic.claude-opus-5-5',
       input: z.object({ ticketId: z.string() }),
       prepare: (input: { ticketId: string }) => ({ input: input }),
       output: z.object({ resolved: z.boolean() }),
@@ -272,7 +272,7 @@ describe('onComplete', () => {
       id: 'same-request',
       description: 'a test agent',
       instructions: 'do the thing',
-      model: 'anthropic:claude-opus-5-5',
+      model: 'bedrock:global.anthropic.claude-opus-5-5',
       input: z.object({ ticketId: z.string(), channel: z.string().default('web') }),
       prepare: (input, ctx) => {
         seen.push({ phase: 'prepare', request: ctx.input, instant: ctx.instant })

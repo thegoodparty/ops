@@ -1,7 +1,7 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
-import { PROVIDER_OPTIONS } from './providers'
+import { BEDROCK_MAX_OUTPUT_TOKENS, isBedrockModel, PROVIDER_OPTIONS } from './providers'
 import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
@@ -42,11 +42,6 @@ export type RunStep = {
 }
 
 const DEFAULT_MAX_STEPS = 20
-
-// `@ai-sdk/anthropic` falls back to a low `max_tokens` (about 4096) for a model
-// id it does not recognise, which cuts a long answer or a large tool call off
-// mid-step. Set the cap explicitly, generous enough to match what Bedrock used.
-const MAX_OUTPUT_TOKENS = 32_000
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0 })
 
@@ -174,7 +169,11 @@ const runLoop = async <Prompt, Output>(
     const result = await generateText({
       model: options.resolveModel(agent.model),
       providerOptions: PROVIDER_OPTIONS,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      // `@ai-sdk/amazon-bedrock` sends no cap unless one is given, and Bedrock's
+      // own default cuts a step off mid tool call.
+      ...(isBedrockModel(agent.model)
+        ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS }
+        : {}),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools

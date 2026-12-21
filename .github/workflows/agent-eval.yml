@@ -4,7 +4,8 @@ name: Agent eval
 #
 # The model is Anthropic direct and the only credential is the repository's
 # ANTHROPIC_API_KEY secret, so no AWS role and no OIDC token: `contents: read` is
-# enough for the checkout. The same key the agents' own `anthropic:` models read.
+# enough for the checkout. Production agents run on Bedrock; this job has no AWS
+# role, so it names the same models through Anthropic direct with AGENT_MODEL.
 #
 # Fork PRs are skipped at the job level because they get no repository secrets,
 # and a run without the key fails on its first model call. A same-repo branch
@@ -48,11 +49,14 @@ jobs:
 
       - run: npm ci
 
-      # The model is `anthropic:<id>` and the only credential is the API key. No
-      # AGENT_MODEL override: the agents' own model strings are Anthropic.
+      # The agents' own model strings are Bedrock, and this job has no AWS
+      # credentials — so it points them at the same models through Anthropic
+      # direct, which the registry accepts when a key is present.
       - name: Run agent evals
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AGENT_MODEL: anthropic:claude-opus-5-5
+          AGENT_JUDGE_MODEL: anthropic:claude-sonnet-5-5
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then
