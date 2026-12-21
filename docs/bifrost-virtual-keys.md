@@ -736,10 +736,13 @@ access by asking the mint. The document is published to
 `/bifrost/inference-identities` beside the template and the overrides and
 validated at apply time; the mint and the janitor both read it.
 
-Outbound web identity federation (`sts:GetWebIdentityToken`) is off in the
-workbench account, and no GitHub workflow points here yet, so the committed
-document is empty: an empty `roles` map mints nothing, which is the right state
-until the first issuer is enabled.
+Outbound web identity federation (`sts:GetWebIdentityToken`) is enabled in the
+infrastructure account by `deploy-infrastructure/outbound-web-identity.ts`,
+whose `outboundWebIdentityIssuer` output is the issuer URL an infra workload's
+role names. In the workbench account it was enabled by hand while checking what
+a token's claims look like, and no stack manages it there yet. The committed
+document is empty until the first role lands: an empty `roles` map mints
+nothing.
 
 ## Deferred, recorded and not designed
 

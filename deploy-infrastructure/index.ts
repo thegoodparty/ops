@@ -9,6 +9,7 @@ import { createSheriff } from "./sheriff-lambda";
 import { createGroupSync } from "./group-sync-lambda";
 import { createAgents } from "./agents";
 import { createInfraZone } from "./dns";
+import { createOutboundWebIdentity } from "./outbound-web-identity";
 
 /**
  * Contents of the `goodparty-infrastructure` account.
@@ -178,6 +179,14 @@ const infraZone = createInfraZone({ provider });
 
 export const infraZoneId = infraZone.zoneId;
 export const infraZoneNameServers = infraZone.nameServers;
+
+// Outbound identity federation: lets a principal in this account get a signed
+// JWT from STS (`sts:GetWebIdentityToken`), which is what the Bifrost mint's
+// token door verifies. The issuer URL is exported for the identity role that
+// names it.
+const outboundWebIdentity = createOutboundWebIdentity({ provider });
+
+export const outboundWebIdentityIssuer = outboundWebIdentity.issuerIdentifier;
 
 // The Delegate swarm host, at delegate-swarm.infra.goodparty.org.
 const agentSwarm = createAgentSwarm({ provider, zone: infraZone });
