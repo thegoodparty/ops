@@ -96,6 +96,18 @@ export const agentLambdaPolicy = (agentSecretArn: string) => ({
       Action: ["secretsmanager:GetSecretValue"],
       Resource: [agentSecretArn],
     },
+    {
+      // The Bifrost mint's token door verifies a JWT against the issuer's
+      // JWKS. `sts:GetWebIdentityToken` is how this function obtains one; the
+      // token's sub is this role's ARN, which is what the mint's
+      // `agent-example` role matches.
+      Sid: "MintBifrostKey",
+      Effect: "Allow",
+      Action: ["sts:GetWebIdentityToken"],
+      // The only resource this action evaluates against is the caller's own
+      // account: `arn:aws:sts::<account>:self`.
+      Resource: [`arn:aws:sts::${INFRASTRUCTURE_ACCOUNT_ID}:self`],
+    },
   ],
 });
 

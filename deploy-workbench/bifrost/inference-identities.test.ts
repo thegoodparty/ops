@@ -1,7 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createSign } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
+import { readInferenceIdentities } from "../governance-parameters";
 import {
   CAPTURED_KEY_NAME,
   MINT_AUDIENCE,
@@ -471,5 +474,67 @@ describe("the JWKS cache under key rotation", () => {
     now += 31_000;
     await fetcher(ISSUER, { force: true });
     assert.equal(fetches, afterPrime + 2);
+  });
+});
+
+describe("the committed identity roles", () => {
+  const committed = JSON.parse(readInferenceIdentities()) as InferenceIdentitiesDocument;
+  const config = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, "config.json"), "utf8"),
+  ) as {
+    providers?: Record<string, { keys: Array<{ models: string[] }> }>;
+  };
+
+  const served = (provider: string): string[] =>
+    [...new Set((config.providers?.[provider]?.keys ?? []).flatMap((key) => key.models))];
+
+  it("is valid at apply time", () => {
+    assert.deepEqual(checkInferenceIdentities(readInferenceIdentities()), []);
+  });
+
+  it("names only models the gateway actually serves", () => {
+    // Same contract the template's allowed_models obey: a model allowed here
+    // but absent from config.json is a 404 at request time.
+    for (const [name, profile] of Object.entries(committed.profiles)) {
+      for (const entry of profile.provider_configs ?? []) {
+        if (typeof entry === "string") continue;
+        const available = served(entry.provider);
+        assert.ok(
+          available.length > 0,
+          `profile ${name} names provider ${entry.provider}, which config.json does not serve`,
+        );
+        for (const model of entry.allowed_models ?? []) {
+          assert.ok(
+            available.includes(model),
+            `profile ${name} allows ${model} on ${entry.provider}, which config.json does not serve`,
+          );
+        }
+      }
+    }
+  });
+
+  it("gives every literal role a profile that exists and a ttl", () => {
+    for (const [name, role] of Object.entries(committed.roles)) {
+      if (role.keyName === CAPTURED_KEY_NAME) continue;
+      assert.ok(role.profile && role.profile in committed.profiles, `${name} has no profile`);
+      assert.ok(role.ttl, `${name} has no ttl`);
+    }
+  });
+
+  it("keeps the GitHub roles on a pull_request subject, not a main ref", () => {
+    // A pull_request run presents repo:<owner>/<repo>:pull_request; a main run
+    // presents :ref:refs/heads/main. The roles are named for PRs, so the
+    // subjects must be the pull_request ones.
+    const github = Object.entries(committed.roles).filter(
+      ([, role]) => role.issuer === "https://token.actions.githubusercontent.com",
+    );
+    assert.ok(github.length >= 2);
+    for (const [name, role] of github) {
+      assert.match(
+        String(role.sub),
+        /^repo:thegoodparty\/(omni|ops):pull_request$/,
+        `${name} does not match a pull_request subject`,
+      );
+    }
   });
 });

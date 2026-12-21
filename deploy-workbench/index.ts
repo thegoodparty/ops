@@ -15,6 +15,7 @@ import { createOauth2ProxyRepository } from "./oauth2-proxy-image";
 import { createBifrostBootstrapRepository } from "./bootstrap-image";
 import { createBifrostGatewayRepository } from "./pg-password-image";
 import { BIFROST_HOSTNAME, createBifrostIngress } from "./ingress";
+import { createWorkbenchOutboundWebIdentity } from "./outbound-web-identity";
 import { createBifrostDatabase } from "./rds";
 import { createBifrostEcs } from "./ecs";
 import { createBifrostDiscovery } from "./discovery";
@@ -391,6 +392,10 @@ export const previewRoleArn = previewRole.arn;
 // in docs/workbench-account.md. That record must be in place before the phase
 // 1 ACM certificate for `bifrost.workbench.goodparty.org` can validate;
 // nothing else in this account needs a name in the production zone.
+const workbenchOutboundWebIdentity = createWorkbenchOutboundWebIdentity({ provider });
+
+export const workbenchIssuer = workbenchOutboundWebIdentity.issuerIdentifier;
+
 const workbenchZone = createWorkbenchZone({ provider });
 
 export const workbenchZoneId = workbenchZone.zoneId;

@@ -27,11 +27,60 @@
     "keys to their profile every tick and deactivates a key whose role has left",
     "this document.",
     "",
-    "Empty until an issuer is enabled: outbound web identity federation is off in",
-    "the workbench account (IAM, EnableOutboundWebIdentityFederation), and GitHub",
-    "Actions needs a role or a workflow pointing at this mint. An empty roles map",
-    "mints nothing and is the correct state until then."
+    "The GitHub roles match a pull_request subject for each repo: a PR run",
+    "presents repo:<owner>/<repo>:pull_request, so any workflow in that repo",
+    "which asks for id-token: write and posts to the mint gets the key. The",
+    "agent-example role matches the infrastructure account's agent Lambda role,",
+    "which gets its token from STS (outbound web identity federation, enabled in",
+    "deploy-infrastructure/outbound-web-identity.ts).",
+    "",
+    "Nothing in either repository calls the mint with these yet: no workflow has",
+    "the id-token step, and the agent Lambda does not request a Bifrost key. They",
+    "are provisioned so the first caller that does gets a key with a budget."
   ],
-  "profiles": {},
-  "roles": {}
+  "profiles": {
+    "workload-default": {
+      "provider_configs": [
+        {
+          "provider": "bedrock",
+          "allowed_models": [
+            "global.anthropic.claude-sonnet-5-5",
+            "global.anthropic.claude-haiku-5-5"
+          ],
+          "key_ids": [
+            "*"
+          ],
+          "budgets": [
+            {
+              "max_limit": 100,
+              "reset_duration": "1M"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "roles": {
+    "github-omni-pr": {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "sub": "repo:thegoodparty/omni:pull_request",
+      "keyName": "github-omni-pr",
+      "profile": "workload-default",
+      "ttl": "2h"
+    },
+    "github-ops-pr": {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "sub": "repo:thegoodparty/ops:pull_request",
+      "keyName": "github-ops-pr",
+      "profile": "workload-default",
+      "ttl": "2h"
+    },
+    "agent-example": {
+      "issuer": "https://a1f43f8a-383f-4b73-bbab-f3d98f4d2e3e.tokens.sts.global.api.aws",
+      "sub": "arn:aws:iam::394495727159:role/agent-example",
+      "keyName": "agent-example",
+      "profile": "workload-default",
+      "ttl": "24h"
+    }
+  }
 }
