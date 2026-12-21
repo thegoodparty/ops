@@ -110,7 +110,7 @@ export const workerTaskRolePolicy = {
     {
       Sid: "ReviewBucketObjects",
       Effect: "Allow",
-      Action: ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"],
+      Action: ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion", "s3:DeleteObject"],
       Resource: ["arn:aws:s3:::delegate-reviews/*"],
     },
     {
