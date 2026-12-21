@@ -1,7 +1,7 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
-import { BEDROCK_MAX_OUTPUT_TOKENS, isBedrockModel, PROVIDER_OPTIONS } from './providers'
+import { isBedrockModel, MAX_OUTPUT_TOKENS, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
 import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
@@ -169,11 +169,7 @@ const runLoop = async <Prompt, Output>(
     const result = await generateText({
       model: options.resolveModel(agent.model),
       providerOptions: PROVIDER_OPTIONS,
-      // `@ai-sdk/amazon-bedrock` sends no cap unless one is given, and Bedrock's
-      // own default cuts a step off mid tool call.
-      ...(isBedrockModel(agent.model)
-        ? { maxOutputTokens: BEDROCK_MAX_OUTPUT_TOKENS }
-        : {}),
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
@@ -187,8 +183,12 @@ const runLoop = async <Prompt, Output>(
       // model can return. `toolChoice` is left alone: Bedrock's `outputFormat`
       // mode delivers the object through the response format, and naming a tool
       // choice here makes the SDK add a competing json tool instead.
-      prepareStep: ({ stepNumber }) =>
-        stepNumber >= maxSteps ? { activeTools: [] } : {},
+      // The answering step gets no tools. Bedrock also needs a cache point on
+      // the step's last message, moved forward each step.
+      prepareStep: ({ stepNumber, messages: stepMessages }) => ({
+        ...(stepNumber >= maxSteps ? { activeTools: [] } : {}),
+        ...(isBedrockModel(agent.model) ? { messages: withBedrockCachePoint(stepMessages) } : {}),
+      }),
       toolChoice: 'auto',
       output: Output.object({ schema: agent.output }),
       ...(options.signal ? { abortSignal: options.signal } : {}),
