@@ -1,0 +1,186 @@
+import { randomUUID } from 'node:crypto'
+import { renderBody, renderFailureBody } from './body'
+import { decideReview } from './decide'
+import { createGitHub } from './github'
+import { matchPriorFindings } from './match'
+import { evaluateGating, isGatedRepo, parseGatingMode } from './gating'
+import type { Bundle, Finding, PostedFinding, ReviewOutput } from './schema'
+import type { CompletedRun, RunContext } from '../types'
+
+// The deterministic half after the loop: everything delegate's `run.ts` does
+// once the model has answered, minus the S3 record and the Lambda's own
+// dispatch. It is what the agent's `onComplete` calls, and it is ordinary code
+// so a case cannot reach it (the eval suite skips `onComplete`).
+//
+// What is deliberately out: the per-sha S3 lock, the review record, telemetry,
+// the check status, thread resolution and dismissal of stale approvals. Those
+// belong to the dispatch that invokes the agent, not to the agent's answer; see
+// the migration report for the boundary.
+
+export const modeFor = (env: NodeJS.ProcessEnv = process.env) =>
+  parseGatingMode(env.DELEGATE_GATING_MODE)
+
+export const gatingFor = (bundle: Bundle, env: NodeJS.ProcessEnv = process.env) => {
+  const mode = modeFor(env)
+  if (mode === 'off' || !isGatedRepo(bundle.repo)) return undefined
+  return { mode }
+}
+
+// Everything up to the review event, computed from the answer and the bundle.
+// Pure given the three arguments, which is what makes the posting testable
+// without GitHub and the verdict testable without a model.
+export const planCompletion = async (args: {
+  output: ReviewOutput
+  bundle: Bundle
+  runId: string
+  gatingMode?: Exclude<ReturnType<typeof parseGatingMode>, 'off'>
+  codeowners?: string
+  priorFindings?: PostedFinding[]
+}) => {
+  if (args.output.status !== 'complete') {
+    return {
+      failed: true as const,
+      body: renderFailureBody({ runId: args.runId, headSha: args.bundle.headSha }),
+    }
+  }
+  const gating =
+    args.gatingMode !== undefined
+      ? evaluateGating({
+          mode: args.gatingMode,
+          body: args.bundle.body,
+          baseRef: args.bundle.baseRef,
+          changedFiles: args.bundle.changedFiles,
+          codeowners: args.codeowners,
+          plan:
+            args.bundle.plan !== undefined
+              ? { path: args.bundle.plan.path, blobSha: args.bundle.plan.blobSha }
+              : undefined,
+        })
+      : undefined
+  const { placed, dropped, decision } = decideReview(args.output, args.bundle, gating)
+  const placeable = placed.filter(
+    (p): p is { finding: Finding; adjusted: boolean } => !('unplaceable' in p),
+  )
+  const priorMatches = matchPriorFindings(
+    placeable.map((p) => p.finding),
+    args.priorFindings ?? [],
+  )
+  const carried: PostedFinding[] = []
+  const fresh: PostedFinding[] = []
+  placeable.forEach((p, i) => {
+    const prior = priorMatches[i]
+    if (prior) {
+      carried.push({
+        ...p.finding,
+        id: prior.id,
+        commentId: prior.commentId,
+        threadId: prior.threadId,
+        anchorAdjusted: prior.anchorAdjusted,
+      })
+    } else {
+      fresh.push({ ...p.finding, id: randomUUID(), anchorAdjusted: p.adjusted })
+    }
+  })
+  const body = renderBody({
+    decision,
+    summary: args.output.summary,
+    runId: args.runId,
+    headSha: args.bundle.headSha,
+    inlineCount: fresh.length,
+    droppedCount: dropped.length,
+    carriedForward: carried.map((f) => ({ id: f.id, path: f.path, line: f.line })),
+    humanApproval: args.output.humanApproval,
+  })
+  return {
+    failed: false as const,
+    gating,
+    decision,
+    body,
+    inline: fresh,
+    carried,
+    dropped,
+    event: decision.action === 'approve' ? ('APPROVE' as const) : ('COMMENT' as const),
+  }
+}
+
+// The live `onComplete`: post the review for the PR the request named, then the
+// status on the reviewed sha. It mints its own installation token from the
+// reviewer app's key in the environment, so the agent's model-facing loop never
+// holds a GitHub credential.
+export const postReviewOnComplete = async (
+  run: CompletedRun<ReviewOutput>,
+  ctx: RunContext<Bundle>,
+  deps: { token?: () => Promise<string>; env?: NodeJS.ProcessEnv } = {},
+): Promise<void> => {
+  const env = deps.env ?? process.env
+  const bundle = ctx.input
+  const github = createGitHub(await (deps.token ?? (() => mintToken(env)))())
+  const completion = await planCompletion({
+    output: run.output,
+    bundle,
+    runId: ctx.runId,
+    gatingMode: gatingFor(bundle, env)?.mode,
+    codeowners:
+      bundle.baseRef === 'main'
+        ? (await github.getFileAtRef(bundle.repo, '.github/CODEOWNERS', bundle.baseRef).catch(() => undefined))?.text
+        : undefined,
+  })
+  if (completion.failed) {
+    await github.postReview(bundle.repo, bundle.prNumber, {
+      commitId: bundle.headSha,
+      event: 'COMMENT',
+      body: completion.body,
+      comments: [],
+    })
+    await github.postStatus(bundle.repo, bundle.headSha, {
+      state: 'error',
+      description: 'Reviewer failed: no verdict',
+    })
+    return
+  }
+  const posted = await github.postReview(bundle.repo, bundle.prNumber, {
+    commitId: bundle.headSha,
+    event: completion.event,
+    body: completion.body,
+    comments: completion.inline.map((finding) => ({
+      path: finding.path,
+      line: finding.endLine ?? finding.line,
+      side: 'RIGHT' as const,
+      ...(finding.endLine && finding.endLine !== finding.line
+        ? { start_line: finding.line, start_side: 'RIGHT' as const }
+        : {}),
+      body: finding.suggestion
+        ? `${finding.body}\n\n\`\`\`suggestion\n${finding.suggestion}\n\`\`\``
+        : finding.body,
+    })),
+  })
+  await github.postStatus(bundle.repo, bundle.headSha, {
+    state: 'success',
+    description: completion.decision.action === 'approve' ? 'Approved' : `Commented: ${completion.inline.length} finding(s)`,
+  })
+  // The tip moving while the review was in flight makes an approval stale; the
+  // next review covers the new commit.
+  if (completion.decision.action === 'approve' && posted.reviewId) {
+    const live = await github.getHeadSha(bundle.repo, bundle.prNumber).catch(() => bundle.headSha)
+    if (live !== bundle.headSha) {
+      await github.dismissReview(
+        bundle.repo,
+        bundle.prNumber,
+        posted.reviewId,
+        `Reviewed ${bundle.headSha.slice(0, 7)}; tip moved to ${live.slice(0, 7)} during review.`,
+      )
+    }
+  }
+}
+
+import { reviewerToken } from './github-app'
+
+const mintToken = (env: NodeJS.ProcessEnv): Promise<string> => {
+  if (!env.REVIEWER_APP_PRIVATE_KEY) {
+    throw new Error('REVIEWER_APP_PRIVATE_KEY is not set, so the review cannot be posted')
+  }
+  return reviewerToken(env)
+}
+
+export const onComplete = (run: CompletedRun<ReviewOutput>, ctx: RunContext<Bundle>) =>
+  postReviewOnComplete(run, ctx)

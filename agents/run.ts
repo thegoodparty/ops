@@ -68,6 +68,17 @@ export const runAgent = async <Input, Prompt, Output>(
     instant: options.world?.instant ?? new Date().toISOString(),
     pages: options.world?.pages ?? {},
   }
+  // `prepare` sees the caller's world too: a case that supplies a checkout is
+  // saying "read this tree", and prepare must not fetch a second one over it.
+  const startingWorld: World = {
+    ...requestedWorld,
+    ...options.world,
+    instant: requestedWorld.instant,
+    pages: { ...requestedWorld.pages, ...options.world?.pages },
+    ...(options.world?.checkouts !== undefined
+      ? { checkouts: { ...options.world.checkouts } }
+      : {}),
+  }
 
   const parsedInput = agent.input.safeParse(request)
   if (!parsedInput.success) {
@@ -83,7 +94,7 @@ export const runAgent = async <Input, Prompt, Output>(
   // validation and `onComplete` after the answer, and they must see the same
   // value: a phase reading the unparsed request would act on a shape the schema
   // rejected, or on defaults it never applied.
-  const ctx = contextFor(runId, parsedInput.data, requestedWorld, log)
+  const ctx = contextFor(runId, parsedInput.data, startingWorld, log)
 
   // Prepare is where a partial context would become a confident wrong answer, so
   // a throw here fails the run rather than degrading to whatever came back. Any
@@ -171,7 +182,9 @@ const runLoop = async <Prompt, Output>(
       providerOptions: PROVIDER_OPTIONS,
       maxOutputTokens: maxOutputTokensFor(agent.model),
       system: agent.instructions,
-      prompt: JSON.stringify(input, null, 2),
+      // A prompt that is already prose goes verbatim; an object is serialised so
+      // the model reads the prepared value with its field names.
+      prompt: typeof input === 'string' ? input : JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
       // need, and the framework names none.
       tools: await (options.tools ?? agent.tools)(world, input),

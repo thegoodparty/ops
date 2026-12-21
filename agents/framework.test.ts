@@ -396,3 +396,58 @@ describe('onComplete', () => {
     assert.equal(completed, false)
   })
 })
+
+describe('a prepared string prompt, and a caller world the prepare sees', () => {
+  const answeringModel = (seen: { prompt?: unknown }) => () =>
+    ({
+      specificationVersion: 'v2',
+      provider: 'test',
+      modelId: 'test',
+      doGenerate: async (options: { prompt?: unknown }) => {
+        seen.prompt = options.prompt
+        return {
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+          content: [{ type: 'text', text: '{"resolved":true}' }],
+          warnings: [],
+        }
+      },
+      doStream: async () => {
+        throw new Error('not streamed')
+      },
+    }) as never
+
+  it('sends a string prompt verbatim, not JSON-quoted', async () => {
+    // An agent whose prepare assembles an XML bundle (the PR reviewer) hands the
+    // model prose, not a quoted string wrapper.
+    const seen: { prompt?: unknown } = {}
+    const agent = fakeAgent('verbatim', {
+      prepare: () => ({ input: '<bundle>hello</bundle>' }),
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: answeringModel(seen),
+    })
+    const last = (seen.prompt as { content?: unknown }[]).at(-1)
+    assert.deepEqual(last?.content, [{ type: 'text', text: '<bundle>hello</bundle>' }])
+  })
+
+  it('lets prepare read a checkout the caller supplied', async () => {
+    // An eval binds a checkout to the case's world; prepare must read that tree
+    // rather than fetch a second one over it.
+    const dir = mkdtempSync(join(tmpdir(), 'prep-checkout-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    let seen = false
+    const agent = fakeAgent('caller-checkout', {
+      prepare: (_input, ctx) => {
+        seen = ctx.world.checkouts?.['x/y']?.dir === dir
+        return { input: { body: 'x' }, world: { checkouts: ctx.world.checkouts } }
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: answeringModel({}),
+    })
+    assert.equal(seen, true)
+  })
+})

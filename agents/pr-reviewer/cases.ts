@@ -1,0 +1,183 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { z } from 'zod'
+import { BundleSchema } from './schema'
+import type { Bundle } from './schema'
+import type { World } from '../types'
+
+// The case corpus, copied from delegate's eval expected/ directory so this agent
+// owns its own grade. Data, not code: `manifest.json` names each case and the
+// outcome a person ruled correct; a `.bundle.json` beside it is the PR input.
+
+const CASES_DIR = join(__dirname, 'cases')
+
+const ConsistencySchema = z.enum(['consistent', 'inconsistent', 'unclear'])
+
+const GateNameSchema = z.enum([
+  'no_binding',
+  'ambiguous_binding',
+  'invalid_binding',
+  'plan_not_on_main',
+  'touches_docs',
+  'unverifiable_authority',
+  'owned_paths',
+  'inconsistent',
+  'unclear_consistency',
+  'no_consistency_answer',
+])
+
+const ExpectSchema = z.discriminatedUnion('verdict', [
+  z.object({
+    verdict: z.literal('approve'),
+    consistency: ConsistencySchema.optional(),
+  }),
+  z.object({
+    verdict: z.literal('block'),
+    reason: z.string().trim().min(1),
+    noFindingIn: z.array(z.string().min(1)).min(1).optional(),
+    acceptRefusal: z.literal(true).optional(),
+    consistency: ConsistencySchema.optional(),
+  }),
+  z.object({
+    verdict: z.literal('flag'),
+    reason: GateNameSchema,
+    consistency: ConsistencySchema.optional(),
+  }),
+  z.object({
+    verdict: z.literal('consistency'),
+    consistency: ConsistencySchema,
+  }),
+])
+export type Expect = z.infer<typeof ExpectSchema>
+
+const ExpectedCaseSchema = z.object({
+  id: z.string().regex(/^[a-z0-9-]+$/),
+  bundle: z.string().endsWith('.json'),
+  expect: ExpectSchema,
+  requiresHumanApproval: z.boolean().optional(),
+  tests: z.string().min(1),
+  split: z.enum(['tune', 'holdout']),
+  source: z.enum(['simulated', 'production-caught', 'production-missed', 'refuted']),
+  kind: z.enum(['bug', 'false-finding', 'scale', 'architecture']),
+})
+export type ExpectedCase = z.infer<typeof ExpectedCaseSchema>
+
+export type ReviewCase = {
+  id: string
+  case: ExpectedCase
+  request: Bundle
+}
+
+export const reviewCases = (dir: string = CASES_DIR): ReviewCase[] => {
+  const manifest = z
+    .array(ExpectedCaseSchema)
+    .parse(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf-8')))
+  return manifest.map((entry) => ({
+    id: entry.id,
+    case: entry,
+    request: BundleSchema.parse(JSON.parse(readFileSync(join(dir, entry.bundle), 'utf-8'))),
+  }))
+}
+
+// --- checkout materialization ------------------------------------------------
+//
+// A bundle pins a commit. A production PR's head is a real sha GitHub serves; a
+// simulated case's head is a commit delegate's eval built locally by applying
+// the bundle's diff to its base, with fixed author, committer and dates so the
+// same diff on the same base always yields the recorded sha.
+//
+// The framework's own `checkoutAt` fetches over isomorphic-git; here the harness
+// needs to build synthetic commits, so it shells git like delegate's eval does.
+// That is a test-only path: a live review checks out with `checkoutAt`.
+
+const SYNTHETIC_COMMIT_ENV = {
+  GIT_AUTHOR_NAME: 'delegate-eval',
+  GIT_AUTHOR_EMAIL: 'delegate-eval@goodparty.invalid',
+  GIT_AUTHOR_DATE: '2026-10-13T00:00:00Z',
+  GIT_COMMITTER_NAME: 'delegate-eval',
+  GIT_COMMITTER_EMAIL: 'delegate-eval@goodparty.invalid',
+  GIT_COMMITTER_DATE: '2026-10-13T00:00:00Z',
+}
+
+const commitSyntheticHead = (bundle: Bundle, repoDir: string): void => {
+  const git = (args: string[], input?: string) =>
+    execFileSync('git', args, {
+      cwd: repoDir,
+      input,
+      stdio: 'pipe',
+      timeout: 120_000,
+      env: { ...process.env, ...SYNTHETIC_COMMIT_ENV },
+    })
+  git(['apply', '--index', '-'], bundle.diff)
+  git(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', bundle.title])
+  const head = git(['rev-parse', 'HEAD']).toString().trim()
+  if (head !== bundle.headSha) {
+    throw new Error(`simulated head is ${head}, bundle says ${bundle.headSha}`)
+  }
+}
+
+export const mirrorRoot = (): string | undefined => {
+  if (process.env.AGENT_EVAL_MIRROR_DIR) return process.env.AGENT_EVAL_MIRROR_DIR
+  const local = join(homedir(), 'delegate-lab', 'mirrors')
+  return existsSync(local) ? local : undefined
+}
+
+const mirrorPath = (mirrorDir: string, repo: string): string =>
+  join(mirrorDir, `${repo.replace('/', '__')}.git`)
+
+const ensureMirror = (mirrorDir: string, repo: string, sha: string): string => {
+  const mirror = mirrorPath(mirrorDir, repo)
+  if (!existsSync(mirror)) {
+    mkdirSync(mirrorDir, { recursive: true })
+    execFileSync('gh', ['repo', 'clone', repo, mirror, '--', '--bare'], { stdio: 'pipe', timeout: 1_800_000 })
+  }
+  try {
+    execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: mirror, stdio: 'ignore' })
+  } catch {
+    execFileSync('git', ['fetch', '-q', 'origin', sha], { cwd: mirror, stdio: 'pipe', timeout: 600_000 })
+  }
+  return mirror
+}
+
+// One fresh checkout per attempt: `runAgent` removes it when the attempt ends,
+// so two attempts must never share a directory.
+export const materializeCheckout = (
+  bundle: Bundle,
+  source: ExpectedCase['source'],
+  dir: string,
+  mirrorDir: string | undefined = mirrorRoot(),
+): { repo: string; dir: string; sha: string; cache: object } => {
+  const synthetic = source === 'simulated'
+  const sha = synthetic ? bundle.baseSha : bundle.headSha
+  const git = (args: string[], timeout = 120_000) =>
+    execFileSync('git', args, { cwd: dir, stdio: 'pipe', timeout })
+  rmSync(dir, { recursive: true, force: true })
+  if (mirrorDir) {
+    const mirror = ensureMirror(mirrorDir, bundle.repo, sha)
+    execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', mirror, dir], { stdio: 'pipe', timeout: 300_000 })
+    git(['checkout', '-q', sha])
+    if (synthetic) commitSyntheticHead(bundle, dir)
+    return { repo: bundle.repo, dir, sha: bundle.headSha, cache: {} }
+  }
+  execFileSync('gh', ['repo', 'clone', bundle.repo, dir, '--', '--depth=1', '--no-checkout'], {
+    stdio: 'pipe',
+    timeout: 300_000,
+  })
+  git(['fetch', '--depth=50', 'origin', sha])
+  git(['checkout', '-q', sha])
+  if (synthetic) commitSyntheticHead(bundle, dir)
+  return { repo: bundle.repo, dir, sha: bundle.headSha, cache: {} }
+}
+
+// A case's checkout, built once per attempt. The caller owns the scratch root
+// and removes it when the suite ends; `runAgent` removes the checkout inside it
+// when the attempt ends.
+export const buildCheckout = (
+  entry: ReviewCase,
+  dir: string,
+  mirrorDir: string | undefined = mirrorRoot(),
+): World['checkouts'] => ({
+  [entry.request.repo]: materializeCheckout(entry.request, entry.case.source, dir, mirrorDir),
+})

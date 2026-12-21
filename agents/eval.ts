@@ -32,6 +32,10 @@ type CaseWorld = {
   // The moment every tool must answer as of, ISO 8601 with a time zone.
   instant: string
   pages?: Record<string, string>
+  // Checkouts the case supplies, keyed by `<owner>/<name>`. Built per attempt
+  // when the case gives a function, because `runAgent` removes them when the
+  // attempt ends.
+  checkouts?: World['checkouts']
 }
 
 // What a check is given. There is no assertion helper passed in: a check is a
@@ -52,7 +56,10 @@ type EvalCase<Input, Output> = {
   id: string
   // What a run is asked about, matching the agent's input schema.
   request: Input
-  world: CaseWorld
+  // A case whose agent reads a repository builds its checkout here. A function
+  // runs once per attempt so parallel attempts never share a directory that
+  // one of them removes when it finishes.
+  world: CaseWorld | (() => CaseWorld | Promise<CaseWorld>)
   // Whether an attempt's answer is right. Written per case, because what "right"
   // means is per case: one can assert a field exactly, the next can only say a
   // sentence about the answer.
@@ -133,10 +140,12 @@ const runAttempt = async <Input, Prompt, Output>(
   attempt: number,
 ): Promise<void> => {
   const log = runLogger(agent.id, `${c.id}#${attempt}`)
+  const caseWorld = typeof c.world === 'function' ? await c.world() : c.world
   const result = await runAgent(agent, c.request, log, {
     world: {
-      instant: c.world.instant,
-      pages: c.world.pages ?? {},
+      instant: caseWorld.instant,
+      pages: caseWorld.pages ?? {},
+      ...(caseWorld.checkouts !== undefined ? { checkouts: caseWorld.checkouts } : {}),
     },
     resolveModel: options.resolveModel ?? resolveModel,
     runId: `${c.id}#${attempt}`,
