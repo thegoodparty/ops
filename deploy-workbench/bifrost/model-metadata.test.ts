@@ -248,6 +248,57 @@ describe("the committed document", () => {
     );
   });
 
+  it("asserts the same six capability flags on both the standard and Spot served names", () => {
+    // The role aliases worker-default and coordinator-default resolve (via their
+    // alias model_name) to the served Spot catalog name, so a params_patch on
+    // the standard entry alone would leave the Spot served id without a
+    // synthesized capability record and the compat allowlist would drop tools
+    // for the role defaults. Both entries must carry the identical six flags.
+    const standardModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us";
+    const spotModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot";
+    const entries = modelMetadataDocument(
+      fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8"),
+    ).entries;
+    const flags = {
+      supports_reasoning: true,
+      supports_function_calling: true,
+      supports_tool_choice: true,
+      supports_parallel_function_calling: true,
+      supports_response_schema: true,
+      supports_prompt_caching: true,
+    };
+    for (const model of [standardModel, spotModel]) {
+      const asserted = entries.find(
+        (candidate) => candidate.provider === "fireworks" && candidate.model === model,
+      );
+      assert.ok(asserted, `${model} has no metadata assertion`);
+      assert.deepEqual(
+        asserted.params_patch,
+        flags,
+        `${model} must assert all six capability flags`,
+      );
+    }
+    const raw = JSON.parse(
+      fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8"),
+    ) as { entries: Array<{ model: string; reason?: string }> };
+    for (const model of [standardModel, spotModel]) {
+      const reason = raw.entries.find((candidate) => candidate.model === model)?.reason ?? "";
+      assert.ok(
+        reason.includes("params_patch"),
+        `${model}'s reason must explain what its params_patch covers`,
+      );
+    }
+    // Each reason names the served catalog name it describes, not the other.
+    assert.match(
+      raw.entries.find((candidate) => candidate.model === standardModel)?.reason ?? "",
+      /models\/\.\.\.-us\b/,
+    );
+    assert.match(
+      raw.entries.find((candidate) => candidate.model === spotModel)?.reason ?? "",
+      /models\/\.\.\.-us-spot\b/,
+    );
+  });
+
   it("refuses a field that is not part of the shape, at the path that caused it", () => {
     const problems = checkModelMetadataOverrides(
       document([{ ...entry(), context_length: 1_000_000 }]),
