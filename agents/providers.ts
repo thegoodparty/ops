@@ -1,16 +1,33 @@
 import { createProviderRegistry } from 'ai'
+import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
 import { createAnthropic } from '@ai-sdk/anthropic'
-import type { LanguageModel } from 'ai'
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
+import type { LanguageModel, ModelMessage } from 'ai'
 
-// One provider behind one registry: Anthropic direct. An agent names
-// `anthropic:<model>` and the registry resolves it.
+// One registry: Bedrock for production, Anthropic direct only when its key is
+// in the environment. An agent names `bedrock:<model>` or `anthropic:<model>`.
 //
-// The key is `ANTHROPIC_API_KEY`, from the agent's own secret. Bedrock comes back
-// later as a second entry (its credential would be the function's IAM role, with
-// an explicit allowlist of models); for now one provider is the whole list.
+// The credential is the function's own IAM role, through the standard AWS chain
+// (which the SDK's Bedrock client does not walk on its own: it reads static
+// AWS_ACCESS_KEY_ID or a bearer token and otherwise reports no credentials). The
+// deploy grants that role invoke on an explicit list of models
+// (`AGENT_BEDROCK_MODELS` in deploy-infrastructure/agents), so there is no key
+// to store or rotate — and no ANTHROPIC_API_KEY in any secret.
 
-const baseProviders = {
-  anthropic: createAnthropic(),
+const bedrockRegion = process.env.AWS_REGION ?? 'us-west-2'
+
+const baseProviders: Record<string, unknown> = {
+  bedrock: createAmazonBedrock({
+    region: bedrockRegion,
+    credentialProvider: fromNodeProviderChain(),
+    ...(process.env.AWS_BEARER_TOKEN_BEDROCK
+      ? { apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK }
+      : {}),
+  }),
+  // Anthropic direct exists only when a key is present. The deployed Lambda has
+  // its IAM role and no key, so it uses Bedrock; the eval CI job has a key and
+  // no AWS role, so it can name `anthropic:...` models through AGENT_MODEL.
+  ...(process.env.ANTHROPIC_API_KEY ? { anthropic: createAnthropic() } : {}),
 }
 
 // A gitignored module a developer may add beside this file, merged into the
@@ -42,13 +59,58 @@ const local = (): Record<string, unknown> => {
 
 const registry = createProviderRegistry({ ...baseProviders, ...local() } as never)
 
-// What a run sends alongside the model. `cacheControl` is not a default in the
-// SDK and without it every step of a run pays the full prompt rate for a
-// conversation already sent; the breakpoint goes on the last block and the
-// provider moves it forward as the conversation grows.
+// What a run sends alongside the model. `structuredOutputMode: 'outputFormat'`
+// keeps the answer an object call rather than a forced json tool competing with
+// the agent's real tools for the last step. `cacheControl` puts one breakpoint
+// on the last block for Anthropic, and the provider moves it forward as the
+// conversation grows.
 export const PROVIDER_OPTIONS = {
   anthropic: { cacheControl: { type: 'ephemeral' } },
+  bedrock: { structuredOutputMode: 'outputFormat' },
 } as const
+
+// The step's messages with a Bedrock cache point on the last one.
+//
+// `@ai-sdk/amazon-bedrock` has no request-level cache option and does not
+// translate Anthropic's `cacheControl`: it writes a `cachePoint` block only
+// where a message's own `providerOptions.bedrock.cachePoint` asks for one. So
+// without this every step of a `bedrock:` run pays the full input rate for the
+// whole conversation. Called per step from `prepareStep`, whose messages
+// override is that step's alone, so the point moves forward with the
+// conversation and a request never carries more than this one. The input is not
+// mutated: it is the SDK's own history.
+export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] => {
+  const last = messages.at(-1)
+  if (last === undefined) return messages
+  const marked = {
+    ...last,
+    providerOptions: {
+      ...last.providerOptions,
+      bedrock: { ...last.providerOptions?.bedrock, cachePoint: { type: 'default' } },
+    },
+  } as ModelMessage
+  return [...messages.slice(0, -1), marked]
+}
+
+export const isBedrockModel = (modelId: string): boolean =>
+  modelId.startsWith('bedrock:')
+
+// Provider defaults are too low for a long answer or a large tool call:
+// `@ai-sdk/amazon-bedrock` sends no cap at all, and `@ai-sdk/anthropic` falls
+// back to about 4096 for a model id it does not recognise. So a cap is always
+// sent, and it depends on the model:
+//
+// Opus 5.5 always thinks, and thinking tokens count against `maxTokens`. At 32k
+// its final structured answer ran out on `length` partway through the JSON on
+// Bedrock — five production runs in delegate between Dec 8 and Dec 10, all the
+// orchestrator's last step, none on Anthropic's 128k — so Opus gets the model's
+// whole 128k. Everything else gets 32k, which is enough and does not reserve the
+// tokens-per-minute quota.
+export const MAX_OUTPUT_TOKENS = 32_000
+export const OPUS_MAX_OUTPUT_TOKENS = 128_000
+
+export const maxOutputTokensFor = (modelId: string): number =>
+  modelId.includes('claude-opus') ? OPUS_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS
 
 // A local run points `AGENT_MODEL` (or `AGENT_MODEL_<ID>`) at a provider it has.
 // Production sets neither, so an agent file's own model string is what ships.

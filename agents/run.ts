@@ -1,7 +1,7 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
-import { PROVIDER_OPTIONS } from './providers'
+import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
 import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
@@ -42,11 +42,6 @@ export type RunStep = {
 }
 
 const DEFAULT_MAX_STEPS = 20
-
-// `@ai-sdk/anthropic` falls back to a low `max_tokens` (about 4096) for a model
-// id it does not recognise, which cuts a long answer or a large tool call off
-// mid-step. Set the cap explicitly, generous enough to match what Bedrock used.
-const MAX_OUTPUT_TOKENS = 32_000
 
 const emptyUsage = (): RunUsage => ({ inputTokens: 0, outputTokens: 0 })
 
@@ -174,7 +169,7 @@ const runLoop = async <Prompt, Output>(
     const result = await generateText({
       model: options.resolveModel(agent.model),
       providerOptions: PROVIDER_OPTIONS,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      maxOutputTokens: maxOutputTokensFor(agent.model),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
@@ -188,8 +183,12 @@ const runLoop = async <Prompt, Output>(
       // model can return. `toolChoice` is left alone: Bedrock's `outputFormat`
       // mode delivers the object through the response format, and naming a tool
       // choice here makes the SDK add a competing json tool instead.
-      prepareStep: ({ stepNumber }) =>
-        stepNumber >= maxSteps ? { activeTools: [] } : {},
+      // Bedrock also needs a cache point on the step's last message, moved
+      // forward each step.
+      prepareStep: ({ stepNumber, messages: stepMessages }) => ({
+        ...(stepNumber >= maxSteps ? { activeTools: [] } : {}),
+        ...(isBedrockModel(agent.model) ? { messages: withBedrockCachePoint(stepMessages) } : {}),
+      }),
       toolChoice: 'auto',
       output: Output.object({ schema: agent.output }),
       ...(options.signal ? { abortSignal: options.signal } : {}),
