@@ -97,9 +97,20 @@ export const isBedrockModel = (modelId: string): boolean =>
 
 // Provider defaults are too low for a long answer or a large tool call:
 // `@ai-sdk/amazon-bedrock` sends no cap at all, and `@ai-sdk/anthropic` falls
-// back to about 4096 for a model id it does not recognise. One generous cap for
-// either provider.
+// back to about 4096 for a model id it does not recognise. So a cap is always
+// sent, and it depends on the model:
+//
+// Opus 5.5 always thinks, and thinking tokens count against `maxTokens`. At 32k
+// its final structured answer ran out on `length` partway through the JSON on
+// Bedrock — five production runs in delegate between Dec 8 and Dec 10, all the
+// orchestrator's last step, none on Anthropic's 128k — so Opus gets the model's
+// whole 128k. Everything else gets 32k, which is enough and does not reserve the
+// tokens-per-minute quota.
 export const MAX_OUTPUT_TOKENS = 32_000
+export const OPUS_MAX_OUTPUT_TOKENS = 128_000
+
+export const maxOutputTokensFor = (modelId: string): number =>
+  modelId.includes('claude-opus') ? OPUS_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS
 
 // A local run points `AGENT_MODEL` (or `AGENT_MODEL_<ID>`) at a provider it has.
 // Production sets neither, so an agent file's own model string is what ships.

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { withBedrockCachePoint } from './providers'
+import { maxOutputTokensFor, OPUS_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, withBedrockCachePoint } from './providers'
 
 // A Bedrock request has no request-level cache option: `@ai-sdk/amazon-bedrock`
 // writes a cachePoint block only where a message's own providerOptions asks for
@@ -48,5 +48,19 @@ describe('a Bedrock cache point', () => {
 
   it('leaves an empty list alone', () => {
     assert.deepEqual(withBedrockCachePoint([]), [])
+  })
+})
+
+describe('the output cap', () => {
+  it('gives Opus the whole 128k, because thinking counts against it', () => {
+    // At 32k Opus's last step ran out on `length` partway through the JSON on
+    // Bedrock — five production runs — so Opus gets its full output budget.
+    assert.equal(maxOutputTokensFor('bedrock:global.anthropic.claude-opus-5-5'), OPUS_MAX_OUTPUT_TOKENS)
+    assert.equal(maxOutputTokensFor('anthropic:claude-opus-5-5'), OPUS_MAX_OUTPUT_TOKENS)
+  })
+
+  it('gives everything else 32k', () => {
+    assert.equal(maxOutputTokensFor('bedrock:global.anthropic.claude-sonnet-5-5'), MAX_OUTPUT_TOKENS)
+    assert.equal(maxOutputTokensFor('anthropic:claude-sonnet-5-5'), MAX_OUTPUT_TOKENS)
   })
 })

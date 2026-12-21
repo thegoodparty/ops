@@ -1,7 +1,7 @@
 import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
-import { isBedrockModel, MAX_OUTPUT_TOKENS, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
+import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
 import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
@@ -169,7 +169,7 @@ const runLoop = async <Prompt, Output>(
     const result = await generateText({
       model: options.resolveModel(agent.model),
       providerOptions: PROVIDER_OPTIONS,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      maxOutputTokens: maxOutputTokensFor(agent.model),
       system: agent.instructions,
       prompt: JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
