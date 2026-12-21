@@ -135,6 +135,14 @@ export const roleConfig = (id: string | undefined): RoleConfig | null =>
 export const roleOf = (record: { role?: RoleId }): RoleId =>
   record.role ?? LEGACY_ROLE;
 
+/** True for a record whose role is retired: it renders and revokes, but is never granted. */
+export const isRetiredRole = (record: { role?: RoleId }): boolean =>
+  roleConfig(roleOf(record)) === null;
+
+/** Why a retired role's request cannot be approved, for the approver. */
+export const RETIRED_ROLE_MESSAGE =
+  "This role is no longer granted through /breakglass: the data-engineers group always holds Assume on Databricks admin. Deny this request instead.";
+
 export const roleConfigOf = (record: { role?: RoleId }): RoleConfig => {
   const id = roleOf(record);
   return (

@@ -867,6 +867,33 @@ describe("handleBlockActions for a Databricks request", () => {
     assert.equal(group, APPROVERS_GROUP_ID);
   });
 
+  it("refuses to approve a pending databricks:admin request, and still denies it", async () => {
+    const request = dbRequest({ role: "databricks:admin" });
+    const approve = recordingStore({ request });
+    const invoked: unknown[] = [];
+    const { slack, ephemerals } = fakeSlackClient("bo@goodparty.org");
+    const deps = {
+      assumeGrantRole: (async () => ({})) as never,
+      lookupApprover: (async () => ({ status: "member", identityStoreUserId: "isid-bo" })) as never,
+      invokeSelf: async (payload: unknown) => {
+        invoked.push(payload);
+      },
+    };
+    await handleBlockActions(click, slack, { store: approve.store, ...deps });
+    assert.equal(invoked.length, 0);
+    assert.match(JSON.stringify(ephemerals), /no longer granted through \/breakglass/);
+
+    const deny = {
+      ...click,
+      actions: [{ action_id: "breakglass_deny", value: "req-db" }],
+    };
+    await handleBlockActions(deny, fakeSlackClient("bo@goodparty.org").slack, {
+      store: recordingStore({ request }).store,
+      ...deps,
+    });
+    assert.equal((invoked[0] as { decision: string }).decision, "denied");
+  });
+
   it("refuses a clicker outside Data Engineers and decides nothing", async () => {
     const { store } = recordingStore({ request: dbRequest() });
     const invoked: unknown[] = [];
@@ -925,6 +952,27 @@ describe("handleApprove for a Databricks request", () => {
       ],
     );
     assert.equal(named("releaseActiveGrant").length, 0);
+  });
+
+  it("never grants a databricks:admin request already in flight", async () => {
+    const { store, named } = recordingStore();
+    let adapterCalls = 0;
+    const { slack, ephemerals } = fakeSlackClient(undefined);
+    await handleApprove(
+      { ...args, request: dbRequest({ role: "databricks:admin" }) },
+      slack,
+      {
+        store,
+        accessAdapterFor: async (role) => {
+          adapterCalls += 1;
+          return fakeAdapter(role, [], []);
+        },
+      },
+    );
+    assert.equal(adapterCalls, 0);
+    assert.equal(named("beginActiveGrant").length, 0);
+    assert.equal(named("putGrant").length, 0);
+    assert.match(JSON.stringify(ephemerals), /no longer granted through \/breakglass/);
   });
 
   it("fails closed and releases this role's lock when the grant fails", async () => {

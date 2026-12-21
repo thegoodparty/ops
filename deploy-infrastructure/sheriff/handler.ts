@@ -51,7 +51,14 @@ import {
   type AccessAdapter,
 } from "./access";
 import type { DatabricksClient } from "./databricks";
-import { ROLES, roleConfigOf, roleOf, type RoleConfig } from "./roles";
+import {
+  isRetiredRole,
+  RETIRED_ROLE_MESSAGE,
+  ROLES,
+  roleConfigOf,
+  roleOf,
+  type RoleConfig,
+} from "./roles";
 import { verifySlackWebhook } from "./verify";
 import {
   APPROVE_ACTION_ID,
@@ -690,6 +697,14 @@ export const handleApprove = async (
   const ephemeral = (text: string) =>
     slack.chat.postEphemeral({ channel, user: approverSlackId, text });
 
+  // A retired role is never granted, even for a request filed while it was
+  // offered. The click path refuses it too; this covers a decide invocation
+  // already in flight.
+  if (isRetiredRole(request)) {
+    await ephemeral(RETIRED_ROLE_MESSAGE);
+    return OK;
+  }
+
   // Race-safe at-most-one-active-grant guard. A read-then-write would let two
   // concurrent approvals both pass; this is a conditional write, so it cannot.
   const role = roleConfigOf(request);
@@ -987,6 +1002,11 @@ export const handleBlockActions = async (
         ? "denied"
         : null;
   if (!decision) return OK;
+  // Deny still works for a retired role, so a pending request can be closed.
+  if (decision === "approved" && isRetiredRole(request)) {
+    await ephemeral(RETIRED_ROLE_MESSAGE);
+    return OK;
+  }
 
   // Ack Slack now and do the grant in a fresh invocation. The sync checks
   // above are fast; the AssumeRole, membership call and posts are not.
