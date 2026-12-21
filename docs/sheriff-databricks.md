@@ -6,8 +6,8 @@
 > "not set up yet" error.
 
 This extends [`sheriff.md`](./sheriff.md), the `/breakglass` tool that is the
-only way to get AWS admin, so it can also grant three Databricks Unity Catalog
-roles for 1 to 4 hours: `pii_viewer`, `transformer` and `admin`. The design is
+only way to get AWS admin, so it can also grant two Databricks Unity Catalog
+roles for 1 to 4 hours: `pii_viewer` and `transformer`. The design is
 in the data governance implementation notes ("Elevation"). This document is the
 part that lives in this repo: what changed, the setup, and how to check it.
 
@@ -27,10 +27,16 @@ part that lives in this repo: what changed, the setup, and how to check it.
 
 ## Who can request and approve
 
+Databricks `admin` is not a `/breakglass` role. The `data-engineers` Databricks
+group always holds Assume on it, with no approval, and that rule set is managed
+in `gp-terraform-dataplatform` (`roles.tf`). Everyone sheriff would let request
+it already has it, and an apply there replaces the rule set whole, so a
+per-person grant here would be removed.
+
 | Role | Request | Approve |
 |---|---|---|
 | `aws:admin` | `Engineers` | `Approvers` |
-| `databricks:transformer`, `databricks:admin` | `Data Engineers` | `Data Engineers` |
+| `databricks:transformer` | `Data Engineers` | `Data Engineers` |
 | `databricks:pii_viewer` | any Databricks user whose user name matches their Slack email | `Data Engineers` |
 
 The three Identity Center groups are checked live on every submit and every
@@ -90,9 +96,11 @@ principal's own OAuth credentials, which live in the existing `sheriff` secret.
 `sheriff-databricks` is an account-level service principal, created by
 `gp-terraform-dataplatform` (`service_principals.tf`). It holds:
 
-- `roles/group.manager` on exactly the three role groups. That is what lets it
-  rewrite their rule sets. It is granted by hand, below, because group rule sets
-  stay out of Terraform, or every apply would revert a live grant.
+- `roles/group.manager` on exactly the two role groups, `pii_viewer` and
+  `transformer`. That is what lets it rewrite their rule sets. It is granted by
+  hand, below, because those rule sets stay out of Terraform, or every apply
+  would revert a live grant. It holds nothing on `admin`, whose rule set
+  Terraform owns.
 - `USER` on the workspace, for SCIM reads: finding the requester's Databricks
   user by email. It holds no data privileges and is not in `analyst` or
   `token-users`.
@@ -144,13 +152,13 @@ Each step needs the person named. Do them in order.
 
    The secret is shown once. Keep it for step 5 and nowhere else.
 
-4. **Make it a manager of the three role groups** (a Databricks account admin).
+4. **Make it a manager of the two role groups** (a Databricks account admin).
    Read each rule set, add one manager rule and write it back with the etag you
    read, so the rules already there are kept:
 
    ```sh
    APP_ID=...   # sheriff-databricks application id
-   for ROLE in pii_viewer transformer admin; do
+   for ROLE in pii_viewer transformer; do
      GROUP_ID=$(databricks account groups list --filter "displayName eq \"$ROLE\"" -o json | jq -r '.[0].id')
      NAME="accounts/$ACCOUNT_ID/groups/$GROUP_ID/ruleSets/default"
      databricks account access-control get-rule-set "$NAME" "" -o json \

@@ -2,7 +2,7 @@
  * The roles `/breakglass` can grant, and who may request and approve each.
  *
  * `aws:admin` is the original grant: membership in the `Admins` Identity Store
- * group. The three Databricks roles grant Assume (`roles/group.assumer`) on a
+ * group. The two Databricks roles grant Assume (`roles/group.assumer`) on a
  * Unity Catalog role group, so the person can switch to the role for a session
  * rather than holding its privileges alongside their own. See
  * `docs/sheriff-databricks.md`.
@@ -10,13 +10,18 @@
  * Every role keeps the same duration options (`DURATION_OPTIONS`), the same
  * per-user daily request cap, the same two-person rule and a requester gate.
  * `aws:admin` is gated on the `Engineers` Identity Center group;
- * `databricks:transformer` and `databricks:admin` are gated on `Data
- * Engineers`; `databricks:pii_viewer` is open to any Databricks user whose
+ * `databricks:transformer` is gated on `Data Engineers`;
+ * `databricks:pii_viewer` is open to any Databricks user whose
  * user name matches the requester's Slack email. The group gates are Identity
  * Center groups: Databricks does not show group members to a principal that is
  * not an admin, so its own groups cannot be the gate. The active-grant lock is
  * per person and role, so someone can hold `aws:admin` and
  * `databricks:pii_viewer` at once, but not two `pii_viewer` grants.
+ *
+ * `databricks:admin` is retired: the `data-engineers` Databricks group always
+ * holds Assume on `admin`, in gp-terraform-dataplatform (`roles.tf`), which
+ * owns that group's rule set. Everyone eligible to request it already has it,
+ * and a per-person grant written here would be removed by the next apply.
  */
 import {
   APPROVERS_GROUP_ID,
@@ -102,6 +107,13 @@ export const ROLES: readonly RoleConfig[] = [
     approvers: DATA_ENGINEERS,
     requester: { kind: "group", group: DATA_ENGINEERS },
   },
+];
+
+/**
+ * Roles no longer offered, granted or swept, kept so a record written while
+ * they were live still renders and revokes by its own role.
+ */
+export const RETIRED_ROLES: readonly RoleConfig[] = [
   {
     id: "databricks:admin",
     system: "databricks",
@@ -115,6 +127,7 @@ export const ROLES: readonly RoleConfig[] = [
 /** The role a record written before roles existed was for. */
 export const LEGACY_ROLE: RoleId = "aws:admin";
 
+/** An offered role, or null. A retired role is not offered, so it is null here. */
 export const roleConfig = (id: string | undefined): RoleConfig | null =>
   ROLES.find((role) => role.id === id) ?? null;
 
@@ -122,5 +135,9 @@ export const roleConfig = (id: string | undefined): RoleConfig | null =>
 export const roleOf = (record: { role?: RoleId }): RoleId =>
   record.role ?? LEGACY_ROLE;
 
-export const roleConfigOf = (record: { role?: RoleId }): RoleConfig =>
-  roleConfig(roleOf(record))!;
+export const roleConfigOf = (record: { role?: RoleId }): RoleConfig => {
+  const id = roleOf(record);
+  return (
+    roleConfig(id) ?? RETIRED_ROLES.find((role) => role.id === id)!
+  );
+};

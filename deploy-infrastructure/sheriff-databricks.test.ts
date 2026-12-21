@@ -30,12 +30,13 @@ import {
   activePk,
   approverErrorMessage,
   eligibilityErrorMessage,
+  parseRole,
   principalOf,
   reconcileSweep,
   type GrantRecord,
   type RequestRecord,
 } from "./sheriff/policy";
-import { ROLES, roleConfig, roleOf } from "./sheriff/roles";
+import { ROLES, roleConfig, roleConfigOf, roleOf } from "./sheriff/roles";
 import {
   APPROVERS_GROUP_ID,
   DATA_ENGINEERS_GROUP_ID,
@@ -97,16 +98,19 @@ const captureAudit = async (fn: () => Promise<unknown>) => {
 };
 
 describe("roles", () => {
-  it("offers AWS admin and the three Databricks roles", () => {
+  it("offers AWS admin and the two Databricks roles", () => {
     assert.deepEqual(
       ROLES.map((role) => role.id),
-      [
-        "aws:admin",
-        "databricks:pii_viewer",
-        "databricks:transformer",
-        "databricks:admin",
-      ],
+      ["aws:admin", "databricks:pii_viewer", "databricks:transformer"],
     );
+  });
+
+  it("no longer offers databricks:admin, but still reads a record for it", () => {
+    assert.equal(roleConfig("databricks:admin"), null);
+    assert.equal(parseRole("databricks:admin"), null);
+    const config = roleConfigOf({ role: "databricks:admin" });
+    assert.equal(config.id, "databricks:admin");
+    assert.equal(config.group, "admin");
   });
 
   it("is approved by Approvers for AWS admin and Data Engineers for Databricks", () => {
@@ -713,12 +717,8 @@ describe("handleViewSubmission for a Databricks role", () => {
     assert.equal((invoked[0] as { action: string }).action, "post-request");
   });
 
-  it("refuses a requester with no Identity Center user for transformer, admin and AWS admin with role-specific messages", async () => {
-    for (const role of [
-      "databricks:transformer",
-      "databricks:admin",
-      "aws:admin",
-    ]) {
+  it("refuses a requester with no Identity Center user for transformer and AWS admin with role-specific messages", async () => {
+    for (const role of ["databricks:transformer", "aws:admin"]) {
       const { store, named } = recordingStore();
       const response = await handleViewSubmission(
         submission(role),
@@ -749,8 +749,8 @@ describe("handleViewSubmission for a Databricks role", () => {
     assert.equal(named("putRequest").length, 0);
   });
 
-  it("refuses an Engineers member outside Data Engineers for transformer and admin", async () => {
-    for (const role of ["databricks:transformer", "databricks:admin"]) {
+  it("refuses an Engineers member outside Data Engineers for transformer", async () => {
+    for (const role of ["databricks:transformer"]) {
       const { store, named } = recordingStore();
       const response = await handleViewSubmission(
         submission(role),
@@ -779,8 +779,8 @@ describe("handleViewSubmission for a Databricks role", () => {
     assert.equal(request.requesterIdentityStoreId, "isid-ana");
   });
 
-  it("accepts a Data Engineer for transformer and admin", async () => {
-    for (const role of ["databricks:transformer", "databricks:admin"]) {
+  it("accepts a Data Engineer for transformer", async () => {
+    for (const role of ["databricks:transformer"]) {
       const { store, named } = recordingStore();
       const response = await handleViewSubmission(
         submission(role),
@@ -802,7 +802,7 @@ describe("handleViewSubmission for a Databricks role", () => {
   it("says Databricks is not set up when the credentials are missing", async () => {
     const { store, named } = recordingStore();
     const response = await handleViewSubmission(
-      submission("databricks:admin"),
+      submission("databricks:transformer"),
       fakeSlackClient("de@goodparty.org").slack,
       {
         store,
