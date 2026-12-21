@@ -30,7 +30,7 @@ import { BIFROST_UPSTREAM_TAG } from "../bifrost-image";
  * file, which is why the test can be strict about shape without a deploy.
  *
  * The upstream schema is `transports/config.schema.json` at the pinned
- * `maximhq/bifrost` tag (`v2.9.1`, `deploy-workbench/bifrost-image.ts`), not
+ * `maximhq/bifrost` tag (`v2.9.2`, `deploy-workbench/bifrost-image.ts`), not
  * the docs at a later tag. Two things were checked against it rather than
  * assumed:
  *

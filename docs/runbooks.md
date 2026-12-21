@@ -64,7 +64,7 @@ sentence, and each code points at a different cause:
 | `convergence-failed` | everything was read, and a write or the convergence itself failed | the gateway call section below, then `vk-janitor-core.ts` |
 | `pricing-sync-failed` | a `deploy-workbench` apply forced a pricing sync and the gateway refused it | the gateway call section below, then `POST /api/pricing/force-sync` by hand (`bifrost-gateway.md`, "Model metadata and pricing freshness") |
 | `metadata-unavailable` | a committed model-metadata entry's datasheet row could not be read | the gateway call section below; the model and the route are in the reconciler log line |
-| `metadata-override-failed` | a `PUT` or `DELETE` on `/api/models/datasheet/overrides` was refused, so a model is still served without the values this deployment asserts. **The message names the model** | check the image is `v2.7.0` or later (the pin is `v2.9.1`; `deploy-workbench/bifrost-image.ts`; the route does not exist below `v2.6.0`), then the gateway call section below. `GET /api/models/datasheet?overridden_only=true` shows what the gateway holds |
+| `metadata-override-failed` | a `PUT` or `DELETE` on `/api/models/datasheet/overrides` was refused, so a model is still served without the values this deployment asserts. **The message names the model** | check the image is `v2.7.0` or later (the pin is `v2.9.2`; `deploy-workbench/bifrost-image.ts`; the route does not exist below `v2.6.0`), then the gateway call section below. `GET /api/models/datasheet?overridden_only=true` shows what the gateway holds |
 | `metadata-deadline` | the metadata half ran out of the run's shared budget (`GATEWAY_HALVES_BUDGET_MS`, armed at handler entry and shortened by Lambda's own remaining time) | check gateway latency, then `GET /api/models/datasheet?overridden_only=true`. A run that reaches this with an empty document means an earlier phase (revocation, governance, config) spent the clock, so check those first |
 
 A bare pricing row is **not** in that table: it is a state outside this
@@ -979,7 +979,7 @@ difference, and each has its own file to fix.
 One thing that is **not** a workaround at the pinned tag: a `provider` field in
 the chat body. The chat handler's routing fields are `model`, `fallbacks` and
 `stream` (`BifrostParams` in
-`transports/bifrost-http/handlers/inference.go` at `v2.7.0`, unchanged in the fields cited at `v2.9.1`), and the
+`transports/bifrost-http/handlers/inference.go` at `v2.7.0`, unchanged in the fields cited at `v2.9.1` and `v2.9.2`), and the
 OpenAI-shaped route's chat body has `model` and `stream` and no `provider`
 either, so such a field is at best an unknown parameter forwarded to the
 provider. The qualifier is the prefix.

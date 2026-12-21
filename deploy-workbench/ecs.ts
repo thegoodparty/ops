@@ -903,7 +903,7 @@ export const BIFROST_BOOT_ONLY_PATHS = [
   { path: "providers.*.keys[].azure_key_config", subtree: true },
   // The opt-in complexity-routing pilot: the top-level `model_routers` list.
   // Bifrost applies it only at boot (`syncModelRoutersFromFile` in
-  // `transports/bifrost-http/lib/config.go` at the pinned v2.9.1), and the
+  // `transports/bifrost-http/lib/config.go` at the pinned v2.9.2), and the
   // config reconciler has no route or desired-state computation for routers
   // (`config-convergence-core.ts`). Unclaimed would be the silent failure this
   // digest exists to prevent: a router edit would update the SSM parameter,
