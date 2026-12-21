@@ -501,6 +501,8 @@ export const mintIdentityKey = async (args: {
   const settle = async (
     existing: VirtualKey,
   ): Promise<IdentityMintResult> => {
+    const deleteAfterExpire =
+      args.deleteOnExpire === true ? true : null;
     const role = identityKeyRole(existing.description);
     if (role === undefined) {
       throw new MintFailure(
@@ -517,13 +519,15 @@ export const mintIdentityKey = async (args: {
     // Re-minting is how a caller refreshes: the expiry always moves forward,
     // and a key the janitor deactivated is reactivated in the same call.
     const reactivating = existing.is_active !== true;
-    // `delete_after_expire: null` clears any retention timer the janitor set
-    // when the role was retired: an omitted tri-state field keeps the old
-    // `true`, and the reactivated key would then be deleted on schedule.
+    // A role that deletes on expiry keeps that flag on every re-mint: a
+    // re-run or second job of the same run shares the key name, and clearing
+    // the flag there would leave a key nobody ever deletes. Any other role
+    // clears it, so a key the janitor marked for deletion survives a
+    // reactivation (an omitted tri-state field would keep the old `true`).
     const updated = await gateway.update(existing.id, {
       is_active: true,
       expires_at: expiresAt,
-      delete_after_expire: null,
+      delete_after_expire: deleteAfterExpire,
     });
     const value =
       typeof updated.value === "string" && updated.value.length > 0
