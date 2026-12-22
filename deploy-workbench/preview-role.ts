@@ -1,6 +1,6 @@
 import * as aws from "@pulumi/aws";
 
-import { MANAGEMENT_ACCOUNT_ID } from "../utils/accounts";
+import { MANAGEMENT_ACCOUNT_ID, WORKBENCH_ACCOUNT_ID } from "../utils/accounts";
 
 /**
  * The read-only preview role. Step 8 of docs/pr-previews.md.
@@ -11,11 +11,15 @@ import { MANAGEMENT_ACCOUNT_ID } from "../utils/accounts";
  * which is why the name follows the family (`pulumi-`) rather than the
  * acronym.
  *
- * What it may do: nothing yet. The workbench program's only invoke is
+ * What it may do: read DynamoDB table metadata, for any table in the account,
+ * and nothing else. The workbench program's only invoke is
  * `aws.getCallerIdentityOutput`, which `sts:GetCallerIdentity` answers for
- * any principal without a grant. Preview does not call AWS to create or read
- * the resources, so there is no policy to attach until a real preview fails
- * closed and names an action.
+ * any principal without a grant; the first real widening was the inference
+ * proxy's key table, which failed the preview with `dynamodb:DescribeTable`
+ * before the table existed (IAM denies the call before DynamoDB can answer
+ * `ResourceNotFound`). The actions are metadata only, so the grant covers
+ * every table in the account; add the next widening the same way, after a
+ * preview fails closed and names the action.
  *
  * The trust is therefore the whole role, and it has two doors:
  *
@@ -77,6 +81,38 @@ export const workbenchPreviewRoleTrust: {
   ],
 };
 
+const REGION = "us-west-2";
+
+/**
+ * The role's grant. Exported so `preview-role.test.ts` can pin the actions and
+ * the scope without standing up a Pulumi resource. The four actions are the
+ * provider's own table read (`DescribeTable` is what the preview failed on;
+ * `DescribeContinuousBackups`, `DescribeTimeToLive` and `ListTagsOfResource`
+ * follow it on the same path), named rather than `dynamodb:Describe*` so a
+ * future widening is a visible diff. No data action appears here and a test
+ * asserts none does.
+ *
+ * Scoped to `table/*` rather than one table, for the same reason the
+ * infrastructure role's copy is: every table the stack adds would otherwise be
+ * its own red-then-green PR, and these actions return metadata, never items.
+ */
+export const workbenchPreviewRolePolicy = {
+  Version: "2012-10-17",
+  Statement: [
+    {
+      Sid: "DynamoDbTableRead",
+      Effect: "Allow",
+      Action: [
+        "dynamodb:DescribeTable",
+        "dynamodb:DescribeContinuousBackups",
+        "dynamodb:DescribeTimeToLive",
+        "dynamodb:ListTagsOfResource",
+      ],
+      Resource: `arn:aws:dynamodb:${REGION}:${WORKBENCH_ACCOUNT_ID}:table/*`,
+    },
+  ],
+} as const;
+
 export const createPreviewRole = (args: { provider: aws.Provider }) => {
   const role = new aws.iam.Role(
     "previewRole",
@@ -91,6 +127,16 @@ export const createPreviewRole = (args: { provider: aws.Provider }) => {
        * whatever this is set to.
        */
       maxSessionDuration: 3600,
+    },
+    { provider: args.provider },
+  );
+
+  new aws.iam.RolePolicy(
+    "previewRolePolicy",
+    {
+      name: PREVIEW_ROLE_NAME,
+      role: role.name,
+      policy: JSON.stringify(workbenchPreviewRolePolicy),
     },
     { provider: args.provider },
   );
