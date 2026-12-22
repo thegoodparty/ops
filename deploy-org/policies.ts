@@ -128,11 +128,14 @@ export const workbenchScp: PolicyDocument = {
       // The data argument, made structural. These are the stores that would
       // make this account worth attacking. RDS is permitted deliberately:
       // the Bifrost gateway keeps its config and request logs there (see
-      // docs/bifrost-gateway.md). DynamoDB and Redshift stay denied, because
-      // nothing about running coding agents against Bedrock needs them.
+      // docs/bifrost-gateway.md). DynamoDB is permitted for the inference
+      // proxy's server-side key store (one table, `{role}:{identity}` -> the
+      // Bifrost key), a deliberate relaxation recorded in
+      // docs/workbench-account.md. Redshift stays denied, because nothing
+      // about running coding agents or the gateway against Bedrock needs it.
       Sid: "DenyDataStores",
       Effect: "Deny",
-      Action: ["dynamodb:*", "redshift:*"],
+      Action: ["redshift:*"],
       Resource: "*",
     },
     {
