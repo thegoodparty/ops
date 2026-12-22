@@ -334,17 +334,20 @@ export const proxyRequest = async (
     return jsonError(502, "could not reach the gateway");
   }
 
-  // A refusal from Bifrost about the key itself means the stored copy is dead:
-  // 401 is a missing key, 403 is an inactive one (the janitor deactivated it
-  // after the role left the document, or someone reset it). Drop the stored
-  // copy, mint a fresh one (the mint reactivates a deactivated key), and retry
-  // the request once. On a 403 only when the mint actually reactivated or
-  // created the key: 403 is also how Bifrost refuses a model or provider the
-  // key is not allowed, and re-minting would change nothing there. Never more
-  // than one retry, so a token or role problem surfaces rather than looping.
-  if (downstream.status === 401 || downstream.status === 403) {
-    const refused = downstream;
-    await refused.body?.cancel().catch(() => {});
+  // A 401 from Bifrost is a missing key: the stored copy is dead (deleted or
+  // reset outside the proxy). Drop it, mint a fresh one, retry once.
+  //
+  // A 403 is ambiguous: Bifrost refuses an *inactive* key with 403, and it
+  // also refuses a model or provider the key is not allowed with 403. So the
+  // 403 is not treated as "the key is dead" up front. The buffered answer is
+  // kept, the key is force-minted (the mint reactivates an inactive key and
+  // reports `reactivated`; an already-active key reports `existing`), and the
+  // retry only happens when the key really was reactivated. Otherwise the
+  // caller gets Bifrost's own 403, body intact: a model-denied request must
+  // not look like a key problem, and must not rewrite the stored key.
+  // Never more than one retry.
+  if (downstream.status === 401) {
+    await downstream.body?.cancel().catch(() => {});
     try {
       await deps.store.delete(verified.identity.keyName);
     } catch {
@@ -357,7 +360,6 @@ export const proxyRequest = async (
       });
     }
     let retryKey: StoredKey;
-    let mintAction: string;
     try {
       const resolved = await resolveBifrostKey({
         identity: verified.identity,
@@ -367,14 +369,10 @@ export const proxyRequest = async (
         forceMint: true,
       });
       retryKey = resolved.key;
-      mintAction = resolved.action;
+      action = resolved.action;
     } catch {
-      return jsonError(refused.status, "the gateway refused the key and it could not be re-minted");
+      return jsonError(401, "the gateway refused the key and it could not be re-minted");
     }
-    if (refused.status === 403 && mintAction === "existing") {
-      return jsonError(403, "the gateway refused this request");
-    }
-    action = mintAction;
     try {
       downstream = await deps.forward({
         method: request.method,
@@ -386,6 +384,50 @@ export const proxyRequest = async (
       return jsonError(502, "could not reach the gateway");
     }
     key = retryKey;
+  } else if (downstream.status === 403) {
+    const buffered = downstream.body ? await new Response(downstream.body).text() : "";
+    let retryKey: StoredKey | undefined;
+    try {
+      const resolved = await resolveBifrostKey({
+        identity: verified.identity,
+        store: deps.store,
+        mint: deps.mint,
+        now: deps.now(),
+        forceMint: true,
+      });
+      if (resolved.action === "reactivated" || resolved.action === "created") {
+        retryKey = resolved.key;
+        action = resolved.action;
+      }
+    } catch {
+      retryKey = undefined;
+    }
+    if (retryKey) {
+      try {
+        downstream = await deps.forward({
+          method: request.method,
+          path: request.path,
+          headers: upstreamHeaders(request.headers, retryKey.value),
+          body: request.body,
+        });
+        key = retryKey;
+      } catch {
+        return jsonError(502, "could not reach the gateway");
+      }
+    } else {
+      // Not a key problem: hand Bifrost's own 403 back, body included.
+      return {
+        kind: "stream",
+        status: 403,
+        headers: downstreamHeaders(downstream.headers),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(Buffer.from(buffered));
+            controller.close();
+          },
+        }),
+      };
+    }
   }
 
   deps.log({
