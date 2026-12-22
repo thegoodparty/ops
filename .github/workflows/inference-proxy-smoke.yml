@@ -1,0 +1,100 @@
+name: Inference proxy smoke
+
+# One live call through the Bifrost inference proxy with a GitHub OIDC token,
+# so the deployed proxy (API Gateway STREAM integration, the Lambda's token
+# verification, the DynamoDB key store, and Bifrost's model routing) is proven
+# end to end on a pull request.
+#
+# The workflow asks for `id-token: write` so GitHub mints the OIDC token the
+# proxy verifies. The token's `sub` is `repo:thegoodparty/ops:pull_request`,
+# which is the condition on the `github-ops-pr` role in
+# `deploy-workbench/bifrost/inference-identities.jsonc`.
+#
+# `pull_request` only, never `pull_request_target`: the token comes from the
+# PR's own job, and the proxy is public anyway (a junk token gets a 401).
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/inference-proxy-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: inference-proxy-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Inference proxy smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get the GitHub OIDC token
+        id: token
+        run: |
+          set -euo pipefail
+          token=$(curl -sS \
+            -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            -H "Accept: application/json; api-version=2.0" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=gp-bifrost-mint" \
+            | jq -r '.value')
+          if [ -z "${token}" ] || [ "${token}" = "null" ]; then
+            echo "::error::no OIDC token was issued"
+            exit 1
+          fi
+          # Never print the token; only its shape.
+          echo "token issued (${#token} chars)"
+          echo "::add-mask::${token}"
+          echo "token=${token}" >> "$GITHUB_OUTPUT"
+
+      - name: Call the proxy through the gateway
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          base="https://inference.workbench.goodparty.org"
+          echo "== GET /v1/models =="
+          # The model list is the cheapest authenticated call; a 200 proves the
+          # token verified, the role matched, the key was minted and Bifrost
+          # answered.
+          code=$(curl -sS -m 60 -o models.json -w "%{http_code}" \
+            "$base/v1/models" \
+            -H "Authorization: Bearer $TOKEN")
+          echo "status=$code"
+          head -c 400 models.json; echo
+          if [ "$code" != "200" ]; then
+            echo "::error::GET /v1/models answered $code"
+            exit 1
+          fi
+
+          echo "== POST /v1/chat/completions =="
+          # One real inference on a model workload-default allows (Bedrock
+          # sonnet), streamed to prove the STREAM integration.
+          response=$(curl -sS -m 120 --no-buffer \
+            "$base/v1/chat/completions" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "model": "bedrock/global.anthropic.claude-haiku-5-5",
+              "messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+              "max_tokens": 16,
+              "stream": true
+            }')
+          echo "$response" | head -c 600; echo
+          case "$response" in
+            *ok*|*OK*) echo "streamed ok";;
+            *) echo "::error::the response did not contain the expected text"; exit 1;;
+          esac
+
+          echo "== refused path stays refused =="
+          code=$(curl -sS -m 30 -o metrics.json -w "%{http_code}" \
+            "$base/metrics" \
+            -H "Authorization: Bearer $TOKEN")
+          echo "/metrics status=$code body=$(head -c 120 metrics.json)"
+          if [ "$code" != "404" ]; then
+            echo "::error::/metrics should be 404 through the proxy, got $code"
+            exit 1
+          fi
