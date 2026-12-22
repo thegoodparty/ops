@@ -92,8 +92,9 @@ Two consequences of that placement are worth stating rather than discovering:
   maintains it.** Anything the SCP denies is denied to `pulumi-deploy` and to
   Bifrost. The relevant denies are in "What the policy denies" in
   `workbench-account.md` and in `deploy-org/policies.ts` (`DenyDataStores`,
-  `DenyOutsideHomeRegion`, `DenyS3OutsideThisAccount`): `rds:*`,
-  `dynamodb:*`, `redshift:*`; everything outside `us-west-2` except a
+  `DenyOutsideHomeRegion`, `DenyS3OutsideThisAccount`): `redshift:*`
+  (`rds:*` and `dynamodb:*` were carved out for the gateway's database and the
+  inference proxy's key table); everything outside `us-west-2` except a
   `NotAction` list of global services plus `bedrock` and `aws-marketplace`;
   and `s3:*` on buckets the account does not own. The gateway needs RDS, so
   the `rds:*` deny is removed in its own small PR before the database is
@@ -217,8 +218,9 @@ This needs the one SCP change:
   `deploy-org/policies.ts`. The grant to `github-actions-org-deploy` is
   already scoped to the `Workbench` OU (`ServiceControlPolicyAttachment` and
   `ServiceControlPolicyListingForTarget`), so no grant PR is needed in front
-  of it; the policy edit applies through `deploy-org.yml`. `dynamodb:*` and
-  `redshift:*` stay denied. This is a deliberate change to the account's data
+  of it; the policy edit applies through `deploy-org.yml`. `redshift:*` stays
+  denied (`dynamodb:*` was later carved out for the inference proxy's key
+  table). This is a deliberate change to the account's data
   boundary, so it is reviewed as one, and the `DenyS3OutsideThisAccount`
   statement that keeps a coding agent off the management account's buckets is
   untouched.
@@ -236,7 +238,7 @@ Cited so the next session can check them rather than trust this document:
 | Pulumi project `deploy-workbench/`, stack `organization/workbench/main` | `deploy-workbench/Pulumi.yaml`, `deploy-workbench/index.ts` |
 | CI deploy role `github-actions-workbench-deploy`, workflow `.github/workflows/deploy-workbench.yml` | `.github/workflows/deploy-workbench.yml` |
 | Explicit provider, `allowedAccountIds`, default provider disabled | `deploy-workbench/index.ts`, `deploy-workbench/deploy.sh` |
-| SCP denies `rds`/`dynamodb`/`redshift` (`DenyDataStores`), non-`us-west-2`, cross-account S3 | `deploy-org/policies.ts`, `docs/workbench-account.md` "What the policy denies" |
+| SCP denies `redshift` (`DenyDataStores`; `rds` and `dynamodb` carved out), non-`us-west-2`, cross-account S3 | `deploy-org/policies.ts`, `docs/workbench-account.md` "What the policy denies" |
 | ECS Fargate task-definition idiom (execution role, task role, secrets, awslogs) | `deploy/components/worker.ts`, `deploy/index.ts` |
 | oauth2-proxy + email-allowlist precedent | `agent-swarm/host/docker-compose.yml`, `agent-swarm/host/allowed-emails.txt`, `agent-swarm/README.md` "Google login" |
 | Account budget `workbench-monthly-spend` | `deploy-workbench/index.ts` |
@@ -1777,8 +1779,9 @@ OSS over Enterprise clustering.
   bug, not an inference one.
 - **The SCP relaxation.** Removing `rds:*` from `DenyDataStores` widens what
   the workbench account can run. It is deliberate and reviewed, and the
-  remaining denies (`dynamodb`, `redshift`, cross-account S3, non-`us-west-2`)
-  are untouched, but the data-boundary argument in `workbench-account.md` is
+  remaining denies (`redshift`, cross-account S3, non-`us-west-2`; `dynamodb`
+  was carved out later for the inference proxy) are untouched, but the
+  data-boundary argument in `workbench-account.md` is
   weakened by exactly this much and should be re-read before the PR merges.
 - **The encryption key.** Losing it invalidates stored provider keys. It must
   be in Secrets Manager, versioned, and in the restore runbook.
@@ -1883,7 +1886,8 @@ network or a permission can land before the item that creates it.
 **Phase 0 — prerequisites**
 
 1. **Relax the workbench SCP for RDS.** Remove `rds:*` from `DenyDataStores`
-   in `deploy-org/policies.ts`, leaving `dynamodb:*` and `redshift:*` denied.
+   in `deploy-org/policies.ts`, leaving `redshift:*` denied (`dynamodb:*` was
+   later carved out for the inference proxy's key table).
    Applied by `deploy-org.yml`. This must merge and finish applying before the
    RDS instance can be created. Record the decision in
    `docs/workbench-account.md`'s open questions so the account's plan stays
