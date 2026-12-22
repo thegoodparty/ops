@@ -113,7 +113,9 @@ const judgeStatement = async (params: {
       schema: z.object({ holds: z.boolean(), reason: z.string().min(1) }),
     }),
     maxOutputTokens: 2_000,
-    timeout: 60_000,
+    // Longer than the Bifrost rollover deadline (240s) and the request signal,
+    // so a rollover wait is not aborted by this timeout mid-wait.
+    timeout: 300_000,
   })
   return output
 }

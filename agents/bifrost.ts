@@ -43,8 +43,8 @@ export const BIFROST_TOKEN_AUDIENCE = 'gp-bifrost-mint'
 export const TOKEN_CACHE_MS = 60_000
 
 export type IdentityTokenSource = {
-  /** The token to present, refreshed when its cache expires. */
-  token: () => Promise<string>
+  /** The token to present, refreshed when its cache expires, or forced. */
+  token: TokenFetcher
   /** Which path produced it, for a log line. */
   kind: 'sts' | 'github'
 }
@@ -58,14 +58,22 @@ export type IdentityTokenOptions = {
   now?: () => number
 }
 
+export type TokenFetcher = (options?: { force?: boolean }) => Promise<string>
+
 const cached = (
   fetchToken: () => Promise<string>,
   now: () => number,
-): (() => Promise<string>) => {
+): TokenFetcher => {
   let token: string | undefined
   let at = 0
-  return async () => {
-    if (token !== undefined && now() - at < TOKEN_CACHE_MS) return token
+  return async (options = {}) => {
+    if (
+      options.force !== true &&
+      token !== undefined &&
+      now() - at < TOKEN_CACHE_MS
+    ) {
+      return token
+    }
     token = await fetchToken()
     at = now()
     return token
@@ -176,7 +184,7 @@ export const resolveIdentityToken = (
  */
 export const createTokenProvider = (
   options: IdentityTokenOptions & { token?: () => Promise<string> } = {},
-): (() => Promise<string>) => {
+): TokenFetcher => {
   if (options.token) return options.token
   const source = resolveIdentityToken(options)
   if (!source) {
@@ -204,7 +212,7 @@ export const createTokenProvider = (
  * fresh token, not a re-mint.
  */
 export const createIdentityFetch = (options: {
-  token: () => Promise<string>
+  token: TokenFetcher
   fetch?: typeof fetch
 }): typeof fetch => {
   const inner = options.fetch ?? fetch
@@ -215,12 +223,14 @@ export const createIdentityFetch = (options: {
       return inner(input, { ...init, headers })
     }
 
-    let token = await options.token()
+    const token = await options.token()
     const response = await send(token)
     if (response.status !== 401) return response
     await response.body?.cancel().catch(() => {})
-    token = await options.token()
-    return send(token)
+    // Forced: inside the cache window the plain fetch would hand back the very
+    // token the proxy just rejected, and the retry would fail the same way.
+    const fresh = await options.token({ force: true })
+    return send(fresh)
   }
 }
 
@@ -252,7 +262,14 @@ export const describeError = (error: unknown): string => {
   return [error.message, causeText].filter(Boolean).join(' ')
 }
 
-export const isRolloverStatus = (status: number): boolean => status === 503
+/**
+ * A gateway in a rollover is seen as a 503 (the ALB in front of Bifrost, or the
+ * proxy's own Bifrost 503 passthrough) or a 502 (the proxy answers 502 when it
+ * cannot reach the Bifrost task at all). Both are retried while `/health` is
+ * red.
+ */
+export const isRolloverStatus = (status: number): boolean =>
+  status === 502 || status === 503
 
 export const isTransportFailure = (error: unknown): boolean =>
   TRANSPORT_FAILURE.test(describeError(error))
@@ -428,7 +445,7 @@ export const createRolloverFetch = (
  * one-time refresh on 401) inside the rollover retry.
  */
 export const createBifrostFetch = (options: {
-  token: () => Promise<string>
+  token: TokenFetcher
   baseURL?: string
   fetch?: typeof fetch
   now?: () => number
@@ -455,7 +472,7 @@ export type BifrostProviderOptions = {
   /** Overrides the proxy base URL (a test, or a local proxy). */
   baseURL?: string
   /** Overrides the identity token (a test, or a future Google login). */
-  token?: () => Promise<string>
+  token?: TokenFetcher
   fetch?: typeof fetch
   env?: NodeJS.ProcessEnv
   /** Rollover retry knobs, forwarded to `createRolloverFetch`. */

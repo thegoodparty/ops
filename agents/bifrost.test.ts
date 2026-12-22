@@ -78,12 +78,24 @@ describe('selecting the identity token', () => {
 })
 
 describe('the identity fetch', () => {
-  it('presents the token and retries once on 401 with a fresh one', async () => {
-    const tokens = ['stale', 'fresh']
+  it('presents the token and retries once on 401 with a fresh one (through the cache)', async () => {
+    // The retry has to bypass the token cache: inside the 60s window a plain
+    // fetch would hand back the token the proxy just rejected.
+    let tokenCalls = 0
+    const source = githubOidcToken({
+      env: {
+        ACTIONS_ID_TOKEN_REQUEST_URL: 'https://api.github.com/oidc?x=1',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'gh-bearer',
+      },
+      fetch: async () => {
+        tokenCalls += 1
+        return jsonResponse(200, JSON.stringify({ value: `token-${tokenCalls}` }))
+      },
+    })
+    assert.ok(source)
     const seen: string[] = []
-    let i = 0
     const fetchFn = createIdentityFetch({
-      token: async () => tokens[i++]!,
+      token: source!.token,
       fetch: async (_input, init) => {
         const headers = new Headers(init?.headers)
         seen.push(headers.get('authorization') ?? '')
@@ -94,7 +106,8 @@ describe('the identity fetch', () => {
     })
     const response = await fetchFn(`${BIFROST_PROXY_URL}/models`, {})
     assert.equal(response.status, 200)
-    assert.deepEqual(seen, ['Bearer stale', 'Bearer fresh'])
+    assert.deepEqual(seen, ['Bearer token-1', 'Bearer token-2'])
+    assert.equal(tokenCalls, 2)
   })
 
   it('does not retry a non-401', async () => {
@@ -128,6 +141,28 @@ describe('the rollover retry', () => {
         return calls === 1
           ? new Response('', { status: 503 })
           : jsonResponse(200, JSON.stringify({ ok: true }))
+      },
+    })
+    const response = await fetchFn(`${BIFROST_PROXY_URL}/chat/completions`, {})
+    assert.equal(response.status, 200)
+    assert.equal(calls, 2)
+  })
+
+  it('retries a 502 from the proxy (Bifrost unreachable during a rollover) too', async () => {
+    let now = 0
+    let calls = 0
+    const fetchFn = createRolloverFetch({
+      baseURL: BIFROST_PROXY_URL,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms
+      },
+      probe: async () => now >= 5_000,
+      fetch: async () => {
+        calls += 1
+        return calls === 1
+          ? jsonResponse(502, '{"error":"could not reach the gateway"}')
+          : jsonResponse(200, '{}')
       },
     })
     const response = await fetchFn(`${BIFROST_PROXY_URL}/chat/completions`, {})
@@ -243,6 +278,7 @@ describe('the probe', () => {
 
   it('classifies status and transport failures', () => {
     assert.equal(isRolloverStatus(503), true)
+    assert.equal(isRolloverStatus(502), true)
     assert.equal(isRolloverStatus(500), false)
     assert.equal(isTransportFailure(new Error('fetch failed')), true)
     assert.equal(isTransportFailure(new Error('500 Internal Servershop')), false)
