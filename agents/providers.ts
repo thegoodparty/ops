@@ -3,20 +3,28 @@ import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 import type { LanguageModel, ModelMessage } from 'ai'
+import { createBifrost } from './bifrost'
 
-// One registry: Bedrock for production, Anthropic direct only when its key is
-// in the environment. An agent names `bedrock:<model>` or `anthropic:<model>`.
+// One registry: Bifrost (through the inference proxy) for production, Bedrock
+// direct and Anthropic direct only while a caller has a credential for them. An
+// agent names `bifrost:<provider>/<model>` (for example
+// `bifrost:bedrock/global.anthropic.claude-opus-5-6`), or the old
+// `bedrock:<model>` / `anthropic:<model>`.
 //
-// The credential is the function's own IAM role, through the standard AWS chain
-// (which the SDK's Bedrock client does not walk on its own: it reads static
-// AWS_ACCESS_KEY_ID or a bearer token and otherwise reports no credentials). The
-// deploy grants that role invoke on an explicit list of models
-// (`AGENT_BEDROCK_MODELS` in deploy-infrastructure/agents), so there is no key
-// to store or rotate — and no ANTHROPIC_API_KEY in any secret.
+// The production path is Bifrost, because it is the only one that carries the
+// gateway's governance (per-key budgets and rate limits, attribution by key
+// name) and the retry that survives a gateway rollover. It needs no key in this
+// process: the proxy verifies the caller's own identity token and forwards with
+// a server-side key, so the agent's Lambda identity is the whole credential.
+//
+// Bedrock direct stays for as long as a caller can invoke it (the eval CI job
+// names Bedrock through AGENT_MODEL in some setups), and Anthropic direct only
+// when its key is in the environment, which is what the eval CI job has.
 
 const bedrockRegion = process.env.AWS_REGION ?? 'us-west-2'
 
 const baseProviders: Record<string, unknown> = {
+  bifrost: createBifrost(),
   bedrock: createAmazonBedrock({
     region: bedrockRegion,
     credentialProvider: fromNodeProviderChain(),
@@ -25,7 +33,7 @@ const baseProviders: Record<string, unknown> = {
       : {}),
   }),
   // Anthropic direct exists only when a key is present. The deployed Lambda has
-  // its IAM role and no key, so it uses Bedrock; the eval CI job has a key and
+  // its IAM role and no key, so it uses Bifrost; the eval CI job has a key and
   // no AWS role, so it can name `anthropic:...` models through AGENT_MODEL.
   ...(process.env.ANTHROPIC_API_KEY ? { anthropic: createAnthropic() } : {}),
 }
@@ -94,6 +102,15 @@ export const withBedrockCachePoint = (messages: ModelMessage[]): ModelMessage[] 
 
 export const isBedrockModel = (modelId: string): boolean =>
   modelId.startsWith('bedrock:')
+
+// Bifrost's OpenAI-compatible surface answers the OpenAI chat shape, not
+// Bedrock's, so a `bifrost:` id carries no provider options of its own (the
+// cache point below is a Bedrock wire block, not something to send through the
+// proxy). Prompt caching still happens: the gateway injects it for Bedrock with
+// `prompt_cache.auto_inject` (a point on the system message and the last one,
+// `config.json`), so the client does not place a cache point and the cache
+// reads are the gateway's. `maxOutputTokensFor` still applies: Opus through
+// Bifrost thinks the same way it does through Bedrock.
 
 // Provider defaults are too low for a long answer or a large tool call:
 // `@ai-sdk/amazon-bedrock` sends no cap at all, and `@ai-sdk/anthropic` falls

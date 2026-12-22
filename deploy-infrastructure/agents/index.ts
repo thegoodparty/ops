@@ -97,10 +97,11 @@ export const agentLambdaPolicy = (agentSecretArn: string) => ({
       Resource: [agentSecretArn],
     },
     {
-      // The Bifrost mint's token door verifies a JWT against the issuer's
-      // JWKS. `sts:GetWebIdentityToken` is how this function obtains one; the
-      // token's sub is this role's ARN, which is what the mint's
-      // `agent-example` role matches.
+      // The inference proxy verifies a JWT against the issuer's JWKS.
+      // `sts:GetWebIdentityToken` is how this function obtains one; the
+      // token's sub is this role's ARN, which is what the proxy's
+      // `agent-example` role in `deploy-workbench/bifrost/inference-identities.jsonc`
+      // matches.
       Sid: "MintBifrostKey",
       Effect: "Allow",
       Action: ["sts:GetWebIdentityToken"],

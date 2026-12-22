@@ -39,7 +39,7 @@ export default defineAgent({
   description:
     'Answers a question about a repository by reading the code checked out for the run.',
   instructions: PROMPT,
-  model: modelFor('example', 'bedrock:global.anthropic.claude-opus-5-5'),
+  model: modelFor('example', 'bifrost:bedrock/global.anthropic.claude-sonnet-5-6'),
   input: ExampleInput,
   prepare: async (input, ctx) => {
     const checkouts: Checkouts = {
