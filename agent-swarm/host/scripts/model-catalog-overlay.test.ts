@@ -370,9 +370,9 @@ describe('agent-swarm model catalogue overlay', () => {
     // agent-swarm reads an overlay row's `pricing` in `toCatalogModel`, which
     // copies it into the served catalogue's `cost`, so the runtime page and the
     // model picker print the real per-1M rates for the one model the swarm runs.
-    // Deriving them from the heredoc keeps them at the US 1.5x rate
-    // (docs/bifrost-gateway.md, "The Fireworks premium") instead of a second
-    // hand-kept copy that could drift back to the global price.
+    // Deriving them from the heredoc keeps them at the published 2026-12-18
+    // 1214 US row (docs/bifrost-fireworks-model-metadata.md) instead of a
+    // second hand-kept copy that could drift back to the global price.
     const run = runOverlay()
     assert.equal(run.status, SETUP_SCRIPT_EXIT, run.stderr)
     const source = JSON.parse(modelsJsonSource()) as {
@@ -396,8 +396,8 @@ describe('agent-swarm model catalogue overlay', () => {
         `${key} is not an overlay pricing field`,
       )
     }
-    assert.equal(pricing.input, 0.225)
-    assert.equal(pricing.output, 0.9)
+    assert.equal(pricing.input, 0.1875)
+    assert.equal(pricing.output, 0.75)
   })
 
   it('records, beside the price, that it cannot change accounting', () => {

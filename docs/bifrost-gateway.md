@@ -885,8 +885,10 @@ they diverged rather than averaging them:
   day after Fireworks published it (`createTime` 2026-12-14). The reasons are
   price and measured capability, not recency. On the model page 1214 is
   $0.15 / $0.003 / $0.60 per 1M base against 1017's $0.30 / $0.006 / $1.20, so
-  the US-only 1.5x rate puts the router at $0.225 / $0.0045 / $0.90, exactly
-  half of 1017's $0.45 / $0.009 / $1.80. DeepSeek's own coding-agent table,
+  the US-only 1.5x policy rate put the router at $0.225 / $0.0045 / $0.90,
+  exactly half of 1017's $0.45 / $0.009 / $1.80; the published 1214 US row
+  (checked 2026-12-18) is $0.1875 / $0.00375 / $0.75 (1.25x, not 1.5x), and the
+  metadata overrides were corrected to it on 2026-12-21. DeepSeek's own coding-agent table,
   run on the Claude Code harness, puts 1214 ahead on every long-horizon and
   tool-use row it reports: Terminal-Bench 4.1 61.1 vs 39.2, Terminal-Bench
   Science 0.1 46.5 vs 11.3, SWE-sweep 13.1 vs 4.9, OSWorld V2.1 83.3 vs 74.9.
@@ -899,8 +901,9 @@ they diverged rather than averaging them:
   The list above is the gateway's; the Delegate swarm reaches Fireworks
   directly, from its own host files, so it kept serving `1017` after this list
   moved. It now names `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us`
-  in `agent-swarm/host/render-env.sh` and prices it at
-  $0.225 / $0.0045 / $0.90 in the `models.json` heredoc in
+  in `agent-swarm/host/render-env.sh` and prices it at the published 2026-12-18
+  US row of $0.1875 / $0.00375 / $0.75 (1.25x, not the older 1.5x policy
+  figures of $0.225 / $0.0045 / $0.90) in the `models.json` heredoc in
   `agent-swarm/host/global-setup-script.sh`, which is the only place that pair
   is priced: pi's catalogue carries no `1214` entry at all (checked 1.5.2
   through 1.7.0), so a session would report $0 without it. Two numbers there
@@ -909,6 +912,66 @@ they diverged rather than averaging them:
   where this gateway asserts 1 048 576 / 393 216 for the same release. Nothing
   in the repo says the swarm's pair was chosen; it came from the `1017` row
   that also carried it, and it is left alone in this change.
+
+  **Amended again 2026-12-15: `1214` also needs a `params_patch`, and `/v1/models` still cannot advertise reasoning.**
+  A harness discovers a model's capability surface from `/v1/models`, not only
+  its price and window: pi's `gp-bifrost` extension reads `entry.reasoning`
+  (boolean or object) or `entry.supported_parameters` (`reasoning`,
+  `include_reasoning`, `reasoning_effort`, `thinking`) and, when the gateway
+  says nothing, falls back to pi's own bundled catalogue. pi's catalogue carries
+  Fireworks rows only up to `…-1017`, so on 2026-12-15 `1214` and the two role
+  aliases resolved to no catalogue row (`~/.pi/agent/bifrost-models.log`: `no
+  catalogue row for 3 models: fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us, fireworks/coordinator-default, fireworks/worker-default`),
+  `reasoning` resolved false, and pi clamped the configured `max` thinking level
+  to `off`. Checked live on the read-only gateway the same day: `/v1/models`
+  entries for the three Fireworks ids carry `id`, `name`, `alias`,
+  `context_length`, `max_input_tokens`, `max_output_tokens` and `pricing` and
+  **no** `reasoning` field and **no** `supported_parameters` array; the other
+  Bedrock entries carry none either.
+
+  What the gateway can and cannot assert with a datasheet override at the pinned
+  tag (`transports/v2.7.0`, and unchanged at `transports/v2.9.1`):
+
+  - `pricing_patch` is the only patch `/v1/models` reads. `EnrichListModelsResponse`
+    → `enrichModel` → `ApplyModelInfo` copies context/max, price, architecture
+    and name from the pricing row; it never sets `SupportedParameters` or
+    `Reasoning`. `GetModelInfo` does set `SupportedParameters` from
+    `datasheet.GetSupportedParameters(model)`, but it is not on the list-models
+    route (`inference.go`, `EnrichListModelsResponse`) and `/v1/models/{model}`
+    is refused by Fireworks (`400 unsupported_operation` on 2026-12-15). So there
+    is no override today that makes `/v1/models` advertise reasoning for this
+    model; a harness needs a catalogue row of its own (or the gateway's list
+    enrichment would have to change upstream). Recorded as a gap, not solved
+    here.
+  - `params_patch` is the second patch the same override accepts at the pinned
+    tag (`framework/modelcatalog/datasheet/entryoverrides.go`, `SaveDatasheetOverrideRequest`):
+    an RFC 7386 merge patch over the model-parameters capability blob
+    (`schemas.ModelCapabilities`). `applyModelParameters` turns
+    `supports_reasoning: true` into the `reasoning` entry of the supported-param
+    index (`extractSupportedParams`), and `plugins/compat` (`should_drop_params`)
+    and the providers' `ModelCaps` read that so the gateway's own request path
+    treats the model as a reasoning model. A model absent from the params sheet
+    (the datasheet has `fireworks_ai/.../deepseek-v4p1-flash-1214` and the
+    `...-1214-us` router row, not the `models/...-1214-us` id the gateway serves)
+    gets a params row synthesized from the patch alone; the compat allowlist is
+    then derived from those flags, so a patch carrying only `supports_reasoning`
+    would drop tools (`tools` requires `supports_function_calling`). Both served
+    1214 catalog names (`models/...-1214-us` and `models/...-1214-us-spot`, the
+    latter the one the role aliases resolve to via their `model_name`) carry the
+    same six-flag `params_patch`, because neither has a params row and the compat
+    allowlist is per served name. This is the gateway-side half that is
+    supported today.
+
+  **At the next model upgrade, check reasoning explicitly.** A new model not in
+  the harness's bundled catalogue lists with no reasoning capability and the
+  harness falls back to "reasoning off" unless the gateway advertises it.
+  Check, with a virtual key, `curl -s "$GW/v1/models" -H "Authorization: Bearer $VK" | jq '.data[] | select(.id | test("<new-model>")) | {id, reasoning, supported_parameters}'`,
+  and check `~/.pi/agent/bifrost-models.log` for a `no catalogue row for N
+  models:` line naming the new id and its aliases. If the model has no pricing
+  row, add a `pricing_patch`; if the datasheet has no params row for the served
+  id and the model reasons (or tools must keep working), add a `params_patch`
+  with every flag the model supports, and know that neither will make
+  `/v1/models` report reasoning until Bifrost changes `ApplyModelInfo`.
 
   **Amended 2026-12-18: the role defaults prefer the US-only Spot router.**
   `worker-default` and `coordinator-default` now resolve to
@@ -924,7 +987,11 @@ they diverged rather than averaging them:
   Spot router is a US-only router on the same US endpoint and is priced at 50%
   of Standard; capacity is best-effort and returns 429 or 503, which Bifrost
   classifies as retryable and falls over after the provider retry budget
-  (`max_retries: 2`).
+  (`max_retries: 2`). Both served catalog names carry the same six-flag
+  `params_patch` described above. Their `pricing_patch` values are the
+  published 2026-12-18 rows (standard $0.1875 / $0.00375 / $0.75 per 1M, Spot
+  $0.09375 / $0.001875 / $0.375 per 1M), corrected on 2026-12-21 from the stale
+  1.5x policy figures ($0.225 / $0.0045 / $0.90 and half of those).
 
 - **Bedrock moved to `global.` profiles on 2026-11-04, reversing the earlier
   US-geo convention.** Every entry in the list is a `global.` cross-region
@@ -1308,17 +1375,26 @@ knows itself, from a committed file, and retires them when upstream carries them
   apply (`deploy-workbench/model-metadata-parameters.ts`). The file is the
   source; a console edit to the parameter is overwritten by the next apply. One
   entry per `(provider, model, mode)` with `is_custom` (true means the datasheet
-  has no row for this model), a `reason` for the reviewer, and a `pricing_patch`
-  of the fields asserted: `context_length`, `max_input_tokens`,
-  `max_output_tokens` and the cost fields. Empty is where the deployment wants
-  to be; the state today is two entries, for the Fireworks 1214 standard and US
-  Spot catalog names, neither of which the datasheet carries under the served
-  `models/...` name (`docs/bifrost-fireworks-model-metadata.md`, last section).
-  `azure/gpt-6-luna`, added 2026-12-16, carries a `chat` datasheet row and a
-  decision lookup retries that row, so it needs no override; it is served as
-  `azure/gpt-6-luna-decisions`, a name pi's catalogue knows only as a
-  classifier, with `gpt-6-luna` as its alias `model_name` so pricing still
-  resolves to that row.
+  has no row for this model), a `reason` for the reviewer, a `pricing_patch`
+  of the fields asserted (`context_length`, `max_input_tokens`,
+  `max_output_tokens` and the cost fields) and an optional `params_patch` of
+  capability flags (`supports_reasoning`, `supports_function_calling`,
+  `supports_tool_choice`, `supports_parallel_function_calling`,
+  `supports_response_schema`, `supports_prompt_caching`) for the gateway's
+  request path. A `params_patch` is not retired while the datasheet carries no
+  params row for the target, since the override is what supplies the capability
+  record. Empty is where the deployment wants to be; the state today is two
+  entries, for the Fireworks 1214 standard and US Spot catalog names, neither of
+  which the datasheet carries under the served `models/...` name
+  (`docs/bifrost-fireworks-model-metadata.md`, last section), and both carry
+  the six-flag `params_patch`. `azure/gpt-6-luna`, added 2026-12-16, carries a
+  `chat` datasheet row and a decision lookup retries that row, so it needs no
+  override; it is served as `azure/gpt-6-luna-decisions`, a name pi's catalogue
+  knows only as a classifier, with `gpt-6-luna` as its alias `model_name` so
+  pricing still resolves to that row. What the gateway can and cannot put on
+  `/v1/models` — and why a coding harness reads `/v1/models` for
+  `reasoning`/`supported_parameters`, not only price and window — is recorded
+  under "Amended again 2026-12-15" above.
 - **When it is applied.** On every deploy-workbench convergence and on every
   five-minute janitor tick, by `deploy-workbench/bifrost/model-metadata.ts`
   over the datasheet override routes below. A deploy is the moment a model enters

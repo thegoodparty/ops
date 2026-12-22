@@ -113,7 +113,7 @@ wrong.
 
 > **Amendment (2026-12-15, swarm pin moved to `1214`).** The price-block bullet above is still the
 right description of the workaround, and its arithmetic has moved: `agent-swarm/host/global-setup-script.sh`
-now prices `deepseek-v4p1-flash-1214-us` at $0.225 / $0.0045 / $0.90, and pi's catalog carries
+now prices `deepseek-v4p1-flash-1214-us` at the published 2026-12-18 US row of $0.1875 / $0.00375 / $0.75 (1.25x, not the older 1.5x $0.225 / $0.0045 / $0.90), and pi's catalog carries
 **no entry for that release at all** (checked across 1.5.2 to 1.7.0), so the block is the only price a
 session reports rather than a correction of pi's. The `.3 / .006 / 1.2` figures it does carry belong
 to the `-1017` entries and are that release's global rate. Nothing in `delegate/` changes with it:

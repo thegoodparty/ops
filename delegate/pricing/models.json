@@ -38,11 +38,11 @@
       "source": "Fireworks US-only Serverless for the 1017 release, 1.5x its $0.30 in / $0.006 cached / $1.20 out per 1M base rate (docs/bifrost-gateway.md, 'The Fireworks premium'); these are the figures agent-swarm/host/global-setup-script.sh carried until the 2026-12-15 move to 1214. cacheWrite 0 is UNCONFIRMED: no Fireworks source in the repo says cache writes are free, it is what the swarm's catalog encodes"
     },
     "fireworks:deepseek-v4p1-flash-1214-us": {
-      "input": 0.225,
-      "output": 0.9,
-      "cacheRead": 0.0045,
+      "input": 0.1875,
+      "output": 0.75,
+      "cacheRead": 0.00375,
       "cacheWrite": 0,
-      "source": "Fireworks US-only Serverless for the 1214 release: 1.5x the published $0.15 in / $0.003 cached / $0.60 out per 1M, the figure asserted in deploy-workbench/bifrost/model-metadata-overrides.json (reason field) and carried in agent-swarm/host/global-setup-script.sh. The 1017 row above stays live: it prices the sessions that ran on it. cacheWrite 0 is UNCONFIRMED, same as that row"
+      "source": "Fireworks published 2026-12-18 US row for the 1214 release: $0.1875 in / $0.00375 cached / $0.75 out per 1M (1.25x the base $0.15 / $0.003 / $0.60, not the older 1.5x policy figures), the figure asserted in deploy-workbench/bifrost/model-metadata-overrides.json (reason field) and carried in agent-swarm/host/global-setup-script.sh. The 1017 row above stays live: it prices the sessions that ran on it. cacheWrite 0 is UNCONFIRMED, same as that row"
     }
   }
 }

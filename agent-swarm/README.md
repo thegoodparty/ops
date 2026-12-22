@@ -589,8 +589,9 @@ Where it lives:
   selectable. The separate id is what makes the one-model rule real; the
   built-in `fireworks` block is left with an `apiKey` that resolves to nothing,
   so pi refuses a global id with "No API key found for fireworks".
-- Cost is the US-only price, $0.225 in / $0.0045 cached / $0.90 out per 1M
-  tokens, 1.5x the base rate the release publishes ($0.15 / $0.003 / $0.60).
+- Cost is the published 2026-12-18 US row, $0.1875 in / $0.00375 cached / $0.75
+  out per 1M tokens (1.25x the base rate the release publishes: $0.15 / $0.003 /
+  $0.60), not the older 1.5x policy figures.
   pi's built-in catalogue carries no `1214` row at all, so without this block a
   session would report $0; the nearest rows it has for the family, the `-1017`
   entries at .3 / .006 / 1.2, are the global price of the earlier release and
@@ -629,7 +630,7 @@ worker loads:
 - `pricing` is the heredoc's `cost` block, renamed to the overlay's snake_case
   fields. It is **display only**: agent-swarm's `toCatalogModel` copies it into
   the served catalogue, so the runtime page and the model picker print the real
-  US rates ($0.225 in / $0.0045 cached / $0.90 out per 1M) instead of no price at
+  US rates ($0.1875 in / $0.00375 cached / $0.75 out per 1M) instead of no price at
   all. It does **not** price a session — see "Cost accounting" below.
 - `expiresWhenUpstreamMatches: false`. Overlay rows normally delete themselves
   once models.dev catches up, but models.dev has no `fireworks-us` section, so

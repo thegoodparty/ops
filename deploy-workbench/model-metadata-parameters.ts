@@ -120,7 +120,7 @@ export const createModelMetadataOverridesParameter = (args: {
       type: "String",
       value,
       description:
-        "Model metadata (context window, output cap, price) this deployment asserts for a model Bifrost's pricing datasheet does not describe yet; edit deploy-workbench/bifrost/model-metadata-overrides.json (docs/bifrost-reconciler.md).",
+        "Model metadata (context window, output cap, price, and optional capability flags) this deployment asserts for a model Bifrost's pricing datasheet does not describe yet; edit deploy-workbench/bifrost/model-metadata-overrides.json (docs/bifrost-reconciler.md).",
       tags,
     },
     { provider },

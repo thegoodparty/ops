@@ -61,10 +61,10 @@ install -d -o worker -g worker -m 755 "$PI_AGENT_DIR"
 # if a future change ever does give it a key, it still cannot reach the
 # global endpoint.
 #
-# Cost is the US price, not the base global price for the same model family:
-# US-only Serverless is 1.5x, so the 1214 release's $0.15 in / $0.003 cached /
-# $0.60 out per 1M becomes $0.225 / $0.0045 / $0.90 (docs/bifrost-gateway.md
-# "The Fireworks premium"; the same numbers are
+# Cost is the published 2026-12-18 US row for 1214, not the base global price
+# or the older 1.5x US-only policy rate: the 1214 release's $0.15 in / $0.003
+# cached / $0.60 out per 1M is billed at $0.1875 / $0.00375 / $0.75 per 1M
+# (1.25x, not 1.5x; docs/bifrost-fireworks-model-metadata.md and
 # deploy-workbench/bifrost/model-metadata-overrides.json). This block is the
 # only place the pair is priced at all: pi's catalogue (1.5.2 through 1.7.0,
 # checked 2026-12-15) carries no 1214 entry at all, and its nearest figures for
@@ -115,9 +115,9 @@ cat >"$PI_MODELS_TMP" <<'PI_MODELS_JSON'
             }
           },
           "cost": {
-            "input": 0.225,
-            "output": 0.9,
-            "cacheRead": 0.0045,
+            "input": 0.1875,
+            "output": 0.75,
+            "cacheRead": 0.00375,
             "cacheWrite": 0
           },
           "contextWindow": 1000000,

@@ -6,6 +6,7 @@ import * as path from "node:path";
 import {
   checkModelMetadataOverrides,
   formatModelMetadataProblems,
+  METADATA_PARAMS_FIELDS,
   METADATA_PRICING_FIELDS,
   modelMetadataDocument,
   modelMetadataParameterValue,
@@ -175,16 +176,33 @@ describe("the committed document", () => {
         `${field} is not asserted for ${model}`,
       );
     }
+    // The capability flags, because the datasheet carries no params row for
+    // this served model id and the gateway's own request path (compat's
+    // allowlist) otherwise sees no capability record. The six flags are the
+    // surface Fireworks' 1214 model page and release notes describe; a patch
+    // with only supports_reasoning would make compat drop tools once the
+    // params row is synthesized from the patch alone.
+    assert.deepEqual(asserted.params_patch, {
+      supports_reasoning: true,
+      supports_function_calling: true,
+      supports_tool_choice: true,
+      supports_parallel_function_calling: true,
+      supports_response_schema: true,
+      supports_prompt_caching: true,
+    });
   });
 
-  it("prices the Spot catalog name at 50% of the deployed standard 1214 US row", () => {
+  it("prices the Spot catalog name at 50% of the published standard 1214 US row", () => {
     // The role aliases resolve to the US-only Spot router, so the enriched
     // metadata sibling they copy from is the catalog-named Spot alias. Its
-    // price is half the deployed standard US numbers: Spot is 50% of Standard
-    // (docs.fireworks.ai/guides/spot-serverless.md), and the standard entry
-    // above pins $0.225 / $0.0045 / $0.90 per 1M. The same ratio must hold on
-    // every rate the harness reads so the Spot row can never silently drift
-    // away from half the standard row.
+    // price is exactly half the standard US numbers: Spot is 50% of Standard
+    // (docs.fireworks.ai/guides/spot-serverless.md). Both are the published
+    // 2026-12-18 rows: standard $0.1875 / $0.00375 / $0.75 per 1M
+    // (1.875e-7 / 3.75e-9 / 7.5e-7 per token) and Spot exactly half
+    // (9.375e-8 / 1.875e-9 / 3.75e-7 per token). The old 1.5x policy figures
+    // (2.25e-7 / 4.5e-9 / 9e-7 and half of those) were 20% high. The same ratio
+    // must hold on every rate the harness reads so the Spot row can never
+    // silently drift away from half the standard row.
     const standardModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us";
     const spotModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot";
     const config = JSON.parse(
@@ -204,7 +222,23 @@ describe("the committed document", () => {
     );
     assert.ok(standard, `${standardModel} has no metadata assertion`);
     assert.ok(spot, `${spotModel} has no metadata assertion`);
+    assert.equal(standard.is_custom, true);
     assert.equal(spot.is_custom, true);
+    // The served catalog names still have no upstream datasheet row, so both
+    // stay is_custom: true and do not retire; only the numbers agree with
+    // upstream's wire-id rows.
+    assert.equal(standard.pricing_patch.context_length, 1048576);
+    assert.equal(standard.pricing_patch.max_input_tokens, 1048576);
+    assert.equal(standard.pricing_patch.max_output_tokens, 393216);
+    assert.equal(standard.pricing_patch.input_cost_per_token, 0.0000001875);
+    assert.equal(standard.pricing_patch.output_cost_per_token, 0.00000075);
+    assert.equal(standard.pricing_patch.cache_read_input_token_cost, 0.00000000375);
+    assert.equal(spot.pricing_patch.context_length, 1048576);
+    assert.equal(spot.pricing_patch.max_input_tokens, 1048576);
+    assert.equal(spot.pricing_patch.max_output_tokens, 393216);
+    assert.equal(spot.pricing_patch.input_cost_per_token, 0.00000009375);
+    assert.equal(spot.pricing_patch.output_cost_per_token, 0.000000375);
+    assert.equal(spot.pricing_patch.cache_read_input_token_cost, 0.000000001875);
     for (const field of [
       "context_length",
       "max_input_tokens",
@@ -230,6 +264,57 @@ describe("the committed document", () => {
       raw.entries.find((candidate) => candidate.model === spotModel)?.reason ?? "",
       /50%|half/i,
       "the reason must state the Spot pricing arithmetic",
+    );
+  });
+
+  it("asserts the same six capability flags on both the standard and Spot served names", () => {
+    // The role aliases worker-default and coordinator-default resolve (via their
+    // alias model_name) to the served Spot catalog name, so a params_patch on
+    // the standard entry alone would leave the Spot served id without a
+    // synthesized capability record and the compat allowlist would drop tools
+    // for the role defaults. Both entries must carry the identical six flags.
+    const standardModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us";
+    const spotModel = "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot";
+    const entries = modelMetadataDocument(
+      fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8"),
+    ).entries;
+    const flags = {
+      supports_reasoning: true,
+      supports_function_calling: true,
+      supports_tool_choice: true,
+      supports_parallel_function_calling: true,
+      supports_response_schema: true,
+      supports_prompt_caching: true,
+    };
+    for (const model of [standardModel, spotModel]) {
+      const asserted = entries.find(
+        (candidate) => candidate.provider === "fireworks" && candidate.model === model,
+      );
+      assert.ok(asserted, `${model} has no metadata assertion`);
+      assert.deepEqual(
+        asserted.params_patch,
+        flags,
+        `${model} must assert all six capability flags`,
+      );
+    }
+    const raw = JSON.parse(
+      fs.readFileSync(MODEL_METADATA_OVERRIDES_PATH, "utf8"),
+    ) as { entries: Array<{ model: string; reason?: string }> };
+    for (const model of [standardModel, spotModel]) {
+      const reason = raw.entries.find((candidate) => candidate.model === model)?.reason ?? "";
+      assert.ok(
+        reason.includes("params_patch"),
+        `${model}'s reason must explain what its params_patch covers`,
+      );
+    }
+    // Each reason names the served catalog name it describes, not the other.
+    assert.match(
+      raw.entries.find((candidate) => candidate.model === standardModel)?.reason ?? "",
+      /models\/\.\.\.-us\b/,
+    );
+    assert.match(
+      raw.entries.find((candidate) => candidate.model === spotModel)?.reason ?? "",
+      /models\/\.\.\.-us-spot\b/,
     );
   });
 
@@ -280,6 +365,37 @@ describe("the committed document", () => {
     assert.deepEqual(problems.map((problem) => problem.path), [
       "entries[0].pricing_patch.context_length",
       "entries[0].pricing_patch.input_cost_per_token",
+    ]);
+  });
+
+  it("refuses a capability flag the gateway would not define", () => {
+    const problems = checkModelMetadataOverrides(
+      document([{ ...entry(), params_patch: { supports_reasoing: true } }]),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.path), [
+      "entries[0].params_patch.supports_reasoing",
+    ]);
+    assert.match(
+      formatModelMetadataProblems(problems),
+      /not a capability flag this document may assert \(supports_reasoning/,
+    );
+    assert.ok(
+      (METADATA_PARAMS_FIELDS as readonly string[]).includes("supports_reasoning"),
+    );
+  });
+
+  it("refuses an empty params_patch and a non-boolean capability flag", () => {
+    const empty = checkModelMetadataOverrides(
+      document([{ ...entry(), params_patch: {} }]),
+    );
+    assert.deepEqual(empty.map((problem) => problem.path), ["entries[0].params_patch"]);
+
+    const nonBoolean = checkModelMetadataOverrides(
+      document([{ ...entry(), params_patch: { supports_reasoning: "yes" } }]),
+    );
+    assert.deepEqual(nonBoolean.map((problem) => problem.path), [
+      "entries[0].params_patch.supports_reasoning",
     ]);
   });
 
@@ -395,6 +511,21 @@ describe("the committed document", () => {
       { provider: "bedrock", model: "m", mode: "chat" },
     ]);
     assert.equal(published.includes("for the reviewer"), false);
+  });
+
+  it("publishes a params_patch and keeps it in the parsed document", () => {
+    const text = document([
+      { ...entry(), params_patch: { supports_reasoning: true } },
+    ]);
+    assert.deepEqual(checkModelMetadataOverrides(text), []);
+    assert.deepEqual(
+      modelMetadataDocument(text).entries[0].params_patch,
+      { supports_reasoning: true },
+    );
+    const published = JSON.parse(modelMetadataParameterValue(text));
+    assert.deepEqual(published.entries[0].params_patch, {
+      supports_reasoning: true,
+    });
   });
 
   it("requires an explicit entries array, so a typo is not read as empty", () => {
@@ -873,6 +1004,199 @@ describe("the reconcile", () => {
         error instanceof JanitorFailure &&
         error.code === "metadata-override-failed",
     );
+  });
+
+  it("applies a params_patch beside the pricing patch, and lists its fields", async () => {
+    const { gateway, written } = harness({ views: {} });
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.deepEqual(written, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        is_custom: true,
+        pricing_patch: withParams.pricing_patch,
+        params_patch: { supports_reasoning: true },
+      },
+    ]);
+    assert.deepEqual(result.applied[0].fields, [
+      "context_length",
+      "input_cost_per_token",
+      "max_output_tokens",
+      "supports_reasoning",
+    ]);
+  });
+
+  it("does not retire a params_patch while upstream has no params row to adopt it", async () => {
+    // The pricing row agrees, but upstream_params is absent: the capability
+    // record is still being synthesized from our patch, so deleting the
+    // override would take supports_reasoning away from the gateway.
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, written, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: withParams.pricing_patch,
+          upstream_params: null,
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: withParams.pricing_patch,
+              params_patch: withParams.params_patch,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(written, [], "stored override already matches");
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.unchanged, 1);
+  });
+
+  it("retires a params_patch once upstream carries an agreeing params row", async () => {
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, deleted } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: withParams.pricing_patch,
+          upstream_params: { supports_reasoning: true },
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: false,
+              pricing_patch: withParams.pricing_patch,
+              params_patch: withParams.params_patch,
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.deepEqual(deleted, ["override-1"]);
+    assert.equal(result.removed.length, 1);
+    assert.deepEqual(result.removed[0].fields, [
+      "context_length",
+      "input_cost_per_token",
+      "max_output_tokens",
+      "supports_reasoning",
+    ]);
+  });
+
+  it("reports a params flag as drift even when upstream has no pricing row", async () => {
+    // The params datasheet can carry a row for a model with no pricing entry.
+    // The drift must not depend on the pricing row being present: a custom
+    // entry (no upstream pricing row) whose params row is present and disagrees
+    // still reports the disagreement rather than silently keeping ours.
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: null,
+          upstream_params: { supports_reasoning: false },
+          overrides: [],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: {
+        entries: [entry({ params_patch: { supports_reasoning: true } })],
+        retired: [],
+      },
+    });
+
+    assert.equal(written.length, 1);
+    assert.deepEqual(result.drift, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        fields: ["supports_reasoning"],
+      },
+    ]);
+  });
+
+  it("reports a params flag as drift when an upstream params row disagrees", async () => {
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: withParams.pricing_patch,
+          upstream_params: { supports_reasoning: false },
+          overrides: [],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.equal(written.length, 1);
+    assert.deepEqual(result.drift, [
+      {
+        provider: "bedrock",
+        model: "global.amazon.ergo-1.0",
+        mode: "chat",
+        fields: ["supports_reasoning"],
+      },
+    ]);
+  });
+
+  it("rewrites an override whose stored params_patch differs from the document", async () => {
+    const withParams = entry({ params_patch: { supports_reasoning: true } });
+    const { gateway, written } = harness({
+      views: {
+        "bedrock/global.amazon.ergo-1.0/chat": {
+          upstream: null,
+          overrides: [
+            {
+              id: "override-1",
+              provider: "bedrock",
+              model: "global.amazon.ergo-1.0",
+              mode: "chat",
+              is_custom: true,
+              pricing_patch: withParams.pricing_patch,
+              params_patch: { supports_reasoning: false },
+            },
+          ],
+        },
+      },
+    });
+
+    const result = await reconcileModelMetadata({
+      gateway,
+      document: { entries: [withParams], retired: [] },
+    });
+
+    assert.equal(written.length, 1);
+    assert.equal(result.applied.length, 1);
+    assert.equal(result.unchanged, 0);
   });
 
   it("does one read per entry and nothing when the document is empty", async () => {
