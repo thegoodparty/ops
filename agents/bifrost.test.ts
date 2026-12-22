@@ -284,3 +284,57 @@ describe('the probe', () => {
     assert.equal(isTransportFailure(new Error('500 Internal Servershop')), false)
   })
 })
+
+describe('the default rollover probe', () => {
+  it('sends /health through the authenticated fetch and decides retry from it', async () => {
+    // No `probe` injected: the production default is probeGatewayHealth, which
+    // goes through the same authenticated fetch (with the bearer token) to
+    // `<origin>/health`.
+    let now = 0
+    const seen: Array<{ url: string; auth: string | null }> = []
+    let inferenceCalls = 0
+    let healthCalls = 0
+    const fetchFn = createBifrostFetch({
+      token: async () => 'identity',
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms
+      },
+      fetch: async (input, init) => {
+        const url = String(input)
+        const auth = new Headers(init?.headers).get('authorization')
+        seen.push({ url, auth })
+        if (url.endsWith('/health')) {
+          healthCalls += 1
+          // Red on the first probe, green on the next: a rollover that recovers.
+          return healthCalls === 1 ? jsonResponse(502, '{}') : jsonResponse(200, '{}')
+        }
+        inferenceCalls += 1
+        return inferenceCalls === 1
+          ? jsonResponse(502, '{"error":"could not reach the gateway"}')
+          : jsonResponse(200, '{"ok":true}')
+      },
+    })
+    const response = await fetchFn(`${BIFROST_PROXY_URL}/chat/completions`, {})
+    assert.equal(response.status, 200)
+    assert.equal(inferenceCalls, 2)
+    const health = seen.find((s) => s.url.endsWith('/health'))
+    assert.ok(health, 'the default probe called /health')
+    assert.equal(health.auth, 'Bearer identity')
+  })
+
+  it('does not replay a 503 when /health answers 200', async () => {
+    let inferenceCalls = 0
+    const fetchFn = createRolloverFetch({
+      baseURL: BIFROST_PROXY_URL,
+      fetch: async (input) => {
+        if (String(input).endsWith('/health')) return jsonResponse(200, '{}')
+        inferenceCalls += 1
+        return jsonResponse(503, '{"error":"provider"}')
+      },
+    })
+    const response = await fetchFn(`${BIFROST_PROXY_URL}/chat/completions`, {})
+    assert.equal(response.status, 503)
+    assert.equal(inferenceCalls, 1)
+  })
+})
