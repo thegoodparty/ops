@@ -2,14 +2,15 @@ name: Agent eval
 
 # Runs the agent eval suites in `agents/` against the pull request's code.
 #
-# The model is Anthropic direct and the only credential is the repository's
-# ANTHROPIC_API_KEY secret, so no AWS role and no OIDC token: `contents: read` is
-# enough for the checkout. Production agents run on Bedrock; this job has no AWS
-# role, so it names the same models through Anthropic direct with AGENT_MODEL.
+# The production path is Bifrost through the inference proxy, and this job takes
+# that path: `id-token: write` lets GitHub mint the OIDC token the proxy
+# verifies, and its `sub` (`repo:thegoodparty/ops:pull_request`) is the
+# `github-ops-pr` role. `AGENT_MODEL`/`AGENT_JUDGE_MODEL` still override the
+# models: a run with ANTHROPIC_API_KEY and no token path can name
+# `anthropic:...` instead, exactly as it did before the proxy existed.
 #
-# Fork PRs are skipped at the job level because they get no repository secrets,
-# and a run without the key fails on its first model call. A same-repo branch
-# with the secret unset skips the eval step for the same reason.
+# Fork PRs are skipped at the job level because they get no repository secrets
+# and no OIDC token, and a run with neither path fails on its first model call.
 
 on:
   pull_request:
@@ -37,6 +38,7 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -49,18 +51,23 @@ jobs:
 
       - run: npm ci
 
-      # The agents' own model strings are Bedrock, and this job has no AWS
-      # credentials — so it points them at the same models through Anthropic
-      # direct, which the registry accepts when a key is present.
+      # The agents' own model strings are Bifrost, and this job's GitHub OIDC
+      # token is the identity the proxy verifies, so the agents run their real
+      # model strings. A run with only ANTHROPIC_API_KEY (a local checkout that
+      # has the secret but no OIDC) points both models at Anthropic direct.
       - name: Run agent evals
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          AGENT_MODEL: anthropic:claude-opus-5-5
-          AGENT_JUDGE_MODEL: anthropic:claude-sonnet-5-5
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::notice::ANTHROPIC_API_KEY is not set, so the agent evals are skipped."
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "using Bifrost through the inference proxy (GitHub OIDC)"
+          elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "using Anthropic direct (no GitHub OIDC)"
+            export AGENT_MODEL=anthropic:claude-opus-5-6
+            export AGENT_JUDGE_MODEL=anthropic:claude-sonnet-5-6
+          else
+            echo "::notice::neither a GitHub OIDC token nor ANTHROPIC_API_KEY is available, so the agent evals are skipped."
             exit 0
           fi
           npm run agent:eval

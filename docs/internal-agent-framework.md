@@ -194,7 +194,11 @@ anything that gates every omni merge depends on it.
       phases, the world boundary, the eval loop and the tool-source layout. No
       agent yet, so this lands as pure runtime with its own tests. The model
       resolves through the AI SDK's provider registry, tested across two providers
-      rather than assumed to work on either.
+      rather than assumed to work on either. Production runs through **Bifrost**
+      via the inference proxy (`agents/bifrost.ts`): the caller's own identity
+      token (STS in the Lambda, GitHub OIDC in Actions) is presented to the
+      proxy and a server-side key does the forwarding, with the gateway's
+      rollover retry around it, so no Bifrost key lives in the process.
 - [ ] 2. **`inspector`.** The first agent: decides whether a reported bug is
       actually fixed. A ticket id goes in, a three-state verdict comes out, and its
       tools are one file per source under `agents/tools/`. It is the framework's
