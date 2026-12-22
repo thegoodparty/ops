@@ -1014,7 +1014,9 @@ they diverged rather than averaging them:
   only the error classes `classifyProviderError` emits trigger a hop
   (`rate_limit`, `credits`, `model_window`, `seat`, `overloaded`,
   `server_error`, `auth`, `pool_empty`) — a task failure, tool error, budget
-  refusal or cancellation never does. The container env floor
+  refusal or cancellation never does, and neither does a pure slow-response
+  timeout (pi's `HTTP idle timeout: ...` carries no 5xx, so it fails the task
+  rather than hopping). The container env floor
   (`LEAD_MODEL_OVERRIDE` / `WORKER_MODEL_OVERRIDE` in
   `agent-swarm/host/render-env.sh`) stays on Standard. The US-only rule is
   unchanged: both router ids are US-only routers on the US endpoint only.

@@ -606,7 +606,11 @@ There are three caveats worth knowing:
   used up), `model_window`, `seat`, `overloaded`, `server_error` (any 5xx),
   `auth`, and `pool_empty` (no usable key before the spawn). A task failure, a
   tool error, context overflow, cancellation and a budget or max-turns refusal
-  never hop.
+  never hop. A Fireworks 429, 503 or 529 does match. A **slow or queued
+  response with no error status does not**: there is no timeout-based hop, and
+  pi's client-side idle timeout text (`HTTP idle timeout: ...`) matches none of
+  the classes unless it carries a 5xx, so a pure slow-response timeout fails the
+  task rather than moving it to Standard.
 
 A raw-model task has no `resolvedProfile`, so it never hops; that is why
 `sync-agent-config.sh` sets each agent's runtime with the `profile` field and
