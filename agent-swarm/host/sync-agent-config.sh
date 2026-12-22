@@ -9,7 +9,10 @@
 # It touches nothing the swarm owns (scripts, skills, schedules, souls,
 # identities, other config), so changes made from Slack or the dashboard
 # survive every deploy. Restarts the agents only when what they read at start
-# changed: the setup script or an MCP server install.
+# changed: the setup script, an MCP server install, or a pending-restart
+# marker left by a restart that failed or was interrupted. The restart runs
+# BEFORE the profile and runtime defaults, so models.json lists the Spot router
+# before any agent defaults to it.
 set -euo pipefail
 cd /opt/agent-swarm
 
@@ -58,6 +61,15 @@ fi
 echo "agents: lead, coder and reviewer registered"
 
 restart=0
+# A restart that failed or was interrupted leaves this marker behind, so the
+# next run restarts even though SETUP_SCRIPT already matches and no MCP was
+# newly installed. Without it the re-run would see no pending restart and
+# leave the agents on a models.json written before the setup-script change.
+RESTART_MARKER=.restart-pending
+if [[ -e "$RESTART_MARKER" ]]; then
+  echo "setup script: pending restart marker present"
+  restart=1
+fi
 
 if api GET '/api/config?scope=global&key=SETUP_SCRIPT' \
   | jq -e --rawfile v global-setup-script.sh '.configs[0].value == $v' >/dev/null; then
@@ -271,6 +283,29 @@ else
   fi
 fi
 
+# --- restart agents before changing their default profile ------------------
+#
+# models.json is written at container start by the setup hook reading the
+# saved SETUP_SCRIPT, so a saved setup-script change (or a new MCP install)
+# only takes effect after a restart. This MUST run before sync_model_profiles
+# and sync_agent_runtime: those point every agent's default at
+# pi-deepseek-spot, and a task claimed before the container has reloaded
+# models.json would ask pi for a router it does not list. pi cannot resolve the
+# default model, which is not a provider-error class, so the task would not hop
+# either. The restart only touches the three agent containers: the API keeps
+# serving, and the profile/runtime PATCHes below are API calls, not agent
+# container calls.
+#
+# The marker persists the intent across runs: touched before the restart and
+# removed only after it succeeds, so a failed or interrupted restart is retried
+# on the next run (see the check beside `restart=0` above).
+if ((restart == 1)); then
+  touch "$RESTART_MARKER"
+  docker compose restart lead worker-coder worker-reviewer
+  rm -f "$RESTART_MARKER"
+  echo "agents: restarted to pick up the setup script and MCP servers"
+fi
+
 # --- model profiles ---------------------------------------------------------
 #
 # The agents prefer the US-only Spot router and fall back to the US-only Standard
@@ -407,8 +442,3 @@ sync_agent_runtime() {
 
 sync_model_profiles
 sync_agent_runtime
-
-if ((restart == 1)); then
-  docker compose restart lead worker-coder worker-reviewer
-  echo "agents: restarted to pick up the setup script and MCP servers"
-fi

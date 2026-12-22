@@ -146,10 +146,11 @@ const shellFunction = (source: string, name: string): string => {
 const overlayBlock = (source: string): string => {
   const start = source.indexOf('# The heredoc body out of')
   assert.ok(start >= 0, 'sync-agent-config.sh no longer reads the models.json heredoc')
-  // The block is the outer if/else that ends just before the model profiles
-  // section header (`\n# --- model profiles`).
-  const end = source.indexOf('\n# --- model profiles', start)
-  assert.ok(end >= 0, 'the overlay block is not closed before the model profiles section')
+  // The block is the outer if/else that ends just before the restart section
+  // header (`\n# --- restart agents`), which sits between the overlay and the
+  // model profiles.
+  const end = source.indexOf('\n# --- restart agents', start)
+  assert.ok(end >= 0, 'the overlay block is not closed before the restart section')
   return source.slice(start, end)
 }
 
@@ -800,5 +801,198 @@ describe('agent-swarm model profiles and agent runtimes', () => {
     // inside a fallback, so a failure reaches set -e.
     assert.match(source, /^sync_model_profiles$/m)
     assert.match(source, /^sync_agent_runtime$/m)
+  })
+
+  it('restarts the agents before the profile and runtime defaults are written', () => {
+    // models.json is written at container start by the setup hook reading the
+    // saved SETUP_SCRIPT. The agents must reload it (the restart) before
+    // sync_agent_runtime points their default at pi-deepseek-spot, or a task
+    // claimed in between asks pi for a router the running worker does not have
+    // (pi cannot resolve the default model; that is not a provider-error class,
+    // so it would not hop either).
+    const source = read(SYNC_AGENT_CONFIG)
+    const restartIdx = source.indexOf('if ((restart == 1)); then\n  touch "$RESTART_MARKER"')
+    assert.ok(restartIdx >= 0, 'sync-agent-config.sh no longer has the restart block')
+    const profilesIdx = source.indexOf('\nsync_model_profiles\n')
+    const runtimeIdx = source.indexOf('\nsync_agent_runtime\n')
+    assert.ok(profilesIdx >= 0, 'sync-agent-config.sh no longer calls sync_model_profiles')
+    assert.ok(runtimeIdx >= 0, 'sync-agent-config.sh no longer calls sync_agent_runtime')
+    assert.ok(
+      restartIdx < profilesIdx,
+      'the agent restart must run before sync_model_profiles',
+    )
+    assert.ok(
+      restartIdx < runtimeIdx,
+      'the agent restart must run before sync_agent_runtime (which points agents at Spot)',
+    )
+    // The restart runs in the script body after the overlay, not inside the
+    // function definitions that come after it.
+    assert.ok(
+      restartIdx > source.indexOf('# --- model catalogue overlay'),
+      'the restart must come after the setup script is saved and MCP servers installed',
+    )
+    assert.ok(
+      restartIdx < source.indexOf('sync_model_profiles() {'),
+      'the restart must run before the model profile functions are defined/called',
+    )
+  })
+
+  it('persists a pending restart across runs with a marker touched before and removed after', () => {
+    // A restart that fails or is interrupted must not be lost: a re-run sees
+    // SETUP_SCRIPT unchanged and would otherwise leave restart=0 while the
+    // new commit's profile/runtime writes succeed, leaving agents defaulting to
+    // Spot on a models.json that does not list it.
+    const source = read(SYNC_AGENT_CONFIG)
+    assert.match(source, /^RESTART_MARKER=\.restart-pending$/m)
+    // The marker check sits beside `restart=0`, before the setup-script diff.
+    const markerCheck = source.indexOf('if [[ -e "$RESTART_MARKER" ]]; then')
+    const restartInit = source.indexOf('\nrestart=0\n')
+    const setupCheck = source.indexOf("if api GET '/api/config?scope=global&key=SETUP_SCRIPT'")
+    assert.ok(restartInit >= 0 && setupCheck >= 0)
+    assert.ok(markerCheck > restartInit && markerCheck < setupCheck)
+    assert.match(
+      source.slice(markerCheck, markerCheck + 120),
+      /restart=1/,
+      'a pending restart marker must set restart=1',
+    )
+    // Inside the restart block the marker is touched before the restart and
+    // removed only after it succeeds (set -e exits on failure, leaving it).
+    const blockStart = source.indexOf('if ((restart == 1)); then\n  touch "$RESTART_MARKER"')
+    const blockEnd = source.indexOf('\nfi\n', blockStart)
+    assert.ok(blockStart >= 0 && blockEnd >= 0, 'the restart block is missing its marker touch/rm')
+    const block = source.slice(blockStart, blockEnd)
+    const touchIdx = block.indexOf('touch "$RESTART_MARKER"')
+    const composeIdx = block.indexOf('docker compose restart lead worker-coder worker-reviewer')
+    const rmIdx = block.indexOf('rm -f "$RESTART_MARKER"')
+    assert.ok(touchIdx >= 0, 'the restart block must touch the pending-restart marker')
+    assert.ok(composeIdx > touchIdx, 'the marker must be touched before the restart')
+    assert.ok(rmIdx > composeIdx, 'the marker must be removed only after the restart succeeds')
+  })
+})
+
+type RestartRun = {
+  status: number | null
+  stdout: string
+  stderr: string
+  /** Lines recorded by the docker/function stubs, in order. */
+  order: string[]
+  /** Whether the pending-restart marker exists after the run. */
+  markerLeft: boolean
+}
+
+/**
+ * Runs the script's real restart-marker check, restart block, and the two
+ * top-level calls (`sync_model_profiles`, `sync_agent_runtime`) against stubbed
+ * `docker` and sync functions, in the order the script defines them. `existing`
+ * seeds the marker file before the run; `dockerFails` makes the restart exit
+ * non-zero (curl-style 1), checking that a failed restart leaves the marker.
+ */
+const runRestart = (
+  opts: { pendingMarker?: boolean; restart?: boolean; dockerFails?: boolean } = {},
+): RestartRun => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-marker-'))
+  try {
+    const source = read(SYNC_AGENT_CONFIG)
+    const markerBlockStart = source.indexOf('\nrestart=0\n') + 1
+    const markerBlockEnd = source.indexOf("if api GET '/api/config?scope=global&key=SETUP_SCRIPT'", markerBlockStart)
+    assert.ok(markerBlockStart > 0 && markerBlockEnd > markerBlockStart)
+    const markerBlock = source.slice(markerBlockStart, markerBlockEnd)
+    const restartStart = source.indexOf('if ((restart == 1)); then\n  touch "$RESTART_MARKER"')
+    const restartEnd = source.indexOf('\nfi\n', restartStart) + 4
+    assert.ok(restartStart >= 0 && restartEnd > restartStart)
+    const restartBlock = source.slice(restartStart, restartEnd)
+    const orderFile = path.join(dir, 'order.txt')
+    const harness = path.join(dir, 'harness.sh')
+    fs.writeFileSync(
+      harness,
+      [
+        'set -euo pipefail',
+        'LEAD=lead-id',
+        'CODER=coder-id',
+        'REVIEWER=reviewer-id',
+        // The SETUP_SCRIPT diff is the only way restart becomes 1 besides the
+        // marker; here the restart flag is seeded directly for the cases.
+        `restart=${opts.restart ? 1 : 0}`,
+        // Drop the script's own `restart=0` initializer so the seeded value
+        // above stands; the marker check that follows it is kept verbatim.
+        markerBlock.replace(/^restart=0\n/, ''),
+        'docker() {',
+        `  echo "docker $*" >> ${JSON.stringify(orderFile)}`,
+        `  return ${opts.dockerFails ? 1 : 0}`,
+        '}',
+        'sync_model_profiles() {',
+        `  echo synced >> ${JSON.stringify(orderFile)}`,
+        '}',
+        'sync_agent_runtime() {',
+        `  echo runtime >> ${JSON.stringify(orderFile)}`,
+        '}',
+        restartBlock,
+        'sync_model_profiles',
+        'sync_agent_runtime',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    if (opts.pendingMarker) fs.writeFileSync(path.join(dir, '.restart-pending'), '')
+    const result = spawnSync('bash', [harness], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', TMPDIR: dir },
+    })
+    return {
+      status: result.status,
+      stdout: result.stdout ?? '',
+      stderr: result.stderr ?? '',
+      order: fs.existsSync(orderFile)
+        ? fs.readFileSync(orderFile, 'utf8').split('\n').filter((line) => line !== '')
+        : [],
+      markerLeft: fs.existsSync(path.join(dir, '.restart-pending')),
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+describe('agent-swarm pending-restart marker', () => {
+  it('restarts before the profile and runtime syncs, then clears the marker', () => {
+    const run = runRestart({ restart: true })
+    assert.equal(run.status, 0, run.stderr)
+    assert.deepEqual(run.order, [
+      'docker compose restart lead worker-coder worker-reviewer',
+      'synced',
+      'runtime',
+    ])
+    assert.equal(run.markerLeft, false, 'the marker must be removed after a successful restart')
+  })
+
+  it('keeps the marker when the restart fails so the next run retries it', () => {
+    const run = runRestart({ restart: true, dockerFails: true })
+    assert.notEqual(run.status, 0, 'a failed docker compose restart must fail the script')
+    assert.equal(run.markerLeft, true, 'a failed restart must leave the pending marker')
+    assert.deepEqual(
+      run.order,
+      ['docker compose restart lead worker-coder worker-reviewer'],
+      'the profile and runtime syncs must not run after a failed restart (set -e exits first)',
+    )
+  })
+
+  it('treats a leftover marker from a previous run as a pending restart', () => {
+    // A re-run has SETUP_SCRIPT unchanged (restart=0), so only the marker can
+    // tell it a restart is still owed. The marker check must set restart=1.
+    const run = runRestart({ pendingMarker: true })
+    assert.equal(run.status, 0, run.stderr)
+    assert.match(run.stdout, /pending restart marker/)
+    assert.ok(
+      run.order.includes('docker compose restart lead worker-coder worker-reviewer'),
+      'the marker must trigger the restart even when SETUP_SCRIPT did not change',
+    )
+    assert.equal(run.order[0], 'docker compose restart lead worker-coder worker-reviewer')
+    assert.equal(run.markerLeft, false)
+  })
+
+  it('does not restart or create a marker when nothing is pending', () => {
+    const run = runRestart()
+    assert.equal(run.status, 0, run.stderr)
+    assert.deepEqual(run.order, ['synced', 'runtime'])
+    assert.equal(run.markerLeft, false)
   })
 })

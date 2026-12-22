@@ -396,13 +396,18 @@ change to them needs:
   Spot profile name (the `*_MODEL_OVERRIDE` values `render-env.sh` writes are
   the container env floor, not the runtime setting)
 
-It restarts the lead and both workers only when the setup script changed or
-an MCP server was newly installed, because agents read those at start. A
-profile or default-model change applies to the next session without a restart.
-A harness or model/profile set by hand in the dashboard is replaced on the
-next deploy. Unlike the catalogue overlay and the prune, a failed profile
-create/update or agent runtime PATCH fails the script: leaving the agents on
-the old model silently is worse than a failed deploy.
+It restarts the lead and both workers only when the setup script changed, an
+MCP server was newly installed, or a `.restart-pending` marker survived a
+failed or interrupted earlier restart (`touch`ed before `docker compose
+restart`, removed only after it succeeds), because agents read those at start.
+That restart runs BEFORE the model profiles and runtime defaults are written,
+so `models.json` lists the Spot router before any agent defaults to it; the
+restart touches only the three agent containers, not the api, so the PATCHes
+that follow still work. A profile or default-model change applies to the next
+session without a restart. A harness or model/profile set by hand in the
+dashboard is replaced on the next deploy. Unlike the catalogue overlay and the
+prune, a failed profile create/update or agent runtime PATCH fails the script:
+leaving the agents on the old model silently is worse than a failed deploy.
 
 To apply them without a deploy, on the host:
 
