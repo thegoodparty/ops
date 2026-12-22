@@ -73,17 +73,16 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 
 // One model judges, for every suite. A suite that picked its own would drift from
 // the others, and the judge is a measuring instrument: it should be the same one
-// across the measurements. Sonnet rather than the agent's own model, so a judge is
-// not grading a sibling.
+// across the measurements. Haiku, not the example agent's Sonnet, so a judge is
+// not grading a sibling, and a cheap model for a yes/no with a short reason.
 //
 // Overridable by environment because the one thing that can force a different
-// judge is which provider the caller can reach: the CI eval job has an Anthropic
-// key and no AWS credentials, so it names the same model through Anthropic
-// direct. `AGENT_MODEL` does not move it: that names the agent's model, and a
-// judge that followed the agent would let a suite grade its own output with the
-// same lens.
+// judge is which provider the caller can reach: a run with no inference
+// identity names the judge through Anthropic direct instead. `AGENT_MODEL` does
+// not move it: that names the agent's model, and a judge that followed the agent
+// would let a suite grade its own output with the same lens.
 const JUDGE_MODEL =
-  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-sonnet-5-6'
+  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-haiku-5-5'
 
 // Fixed for every suite. A suite cannot change it: the judge is a general
 // instrument, and a per-agent prompt would be a way to make a failing answer
