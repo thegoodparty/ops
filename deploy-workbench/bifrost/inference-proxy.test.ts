@@ -1,9 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { generateKeyPairSync, createSign } from "node:crypto";
 
 import {
   MAX_TOKEN_AGE_SECONDS,
+  isAllowedForwardPath,
   STRIPPED_REQUEST_HEADERS,
   downstreamHeaders,
   forwardRequestFrom,
@@ -12,6 +15,7 @@ import {
   streamPrefix,
   STREAM_DELIMITER,
   upstreamHeaders,
+  PROXY_ALLOWED_PATH_PREFIXES,
   verifyBearerToken,
   type KeyStore,
   type StoredKey,
@@ -221,6 +225,9 @@ describe("the server-side key store", () => {
       put: async (name, key) => {
         map.set(name, key);
       },
+      delete: async (name) => {
+        map.delete(name);
+      },
     };
   };
 
@@ -353,5 +360,55 @@ describe("shaping the proxied request", () => {
     const prefix = streamPrefix({ statusCode: 200, headers: { a: "b" } });
     assert.equal(prefix, `${JSON.stringify({ statusCode: 200, headers: { a: "b" } })}${STREAM_DELIMITER}`);
     assert.equal(STREAM_DELIMITER.length, 8);
+  });
+});
+
+describe("the proxy's path allowlist", () => {
+  it("admits the five inference prefixes and /health", () => {
+    for (const path of [
+      "/v1/chat/completions",
+      "/anthropic/v1/messages",
+      "/openai/v1/responses",
+      "/genai/v1beta/models/gemini:generateContent",
+      "/cursor/chat/completions",
+      "/health",
+    ]) {
+      assert.equal(isAllowedForwardPath(path), true, path);
+    }
+  });
+
+  it("refuses admin, metrics and every other path", () => {
+    for (const path of [
+      "/metrics",
+      "/api/governance/virtual-keys",
+      "/",
+      "/v1",
+      "/v1/../api/governance/virtual-keys",
+      "/v1/./x",
+      "/oauth2/start",
+      "/health/extra",
+    ]) {
+      assert.equal(isAllowedForwardPath(path), false, path);
+    }
+  });
+
+  it("checks the path before any query string", () => {
+    assert.equal(isAllowedForwardPath("/v1/models?foo=bar"), true);
+    assert.equal(isAllowedForwardPath("/metrics?foo=/v1/x"), false);
+  });
+
+  it("matches the prefixes ingress.ts sends straight to Bifrost", () => {
+    const ingress = readFileSync(
+      resolve(__dirname, "../ingress.ts"),
+      "utf8",
+    );
+    const block = /INFERENCE_PATH_PATTERNS = \[([\s\S]*?)\] as const/.exec(ingress);
+    assert.ok(block, "INFERENCE_PATH_PATTERNS not found in ingress.ts");
+    const patterns = [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    // Each ingress "/x/*" is the proxy's "/x/" prefix.
+    assert.deepEqual(
+      [...PROXY_ALLOWED_PATH_PREFIXES].sort(),
+      patterns.map((p) => p.replace(/\*$/, "")).sort(),
+    );
   });
 });

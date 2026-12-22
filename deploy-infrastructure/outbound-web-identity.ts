@@ -11,7 +11,7 @@ import * as aws from "@pulumi/aws";
  *
  * The resource is account-level and takes no arguments: creating it enables
  * the feature and assigns the account's issuer URL, and deleting it disables
- * the feature again. That URL is what the mint's `identity-roles.json` names
+ * the feature again. That URL is what `inference-identities.jsonc` names
  * as a role's `issuer`, so it is exported here.
  *
  * Two facts pinned in `outbound-web-identity.test.ts`:

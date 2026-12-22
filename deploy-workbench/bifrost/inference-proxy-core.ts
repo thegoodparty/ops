@@ -2,7 +2,8 @@
  * The inference proxy's decisions, with no AWS SDK and no network in them.
  *
  * The proxy replaces "mint a key and hand it to the caller": the caller presents
- * only its own identity token to `bifrost.workbench.goodparty.org`, and this
+ * only its own identity token to the proxy's hostname
+ * (`inference.workbench.goodparty.org`, `inference-proxy.ts`), and this
  * module maps that token to the Bifrost key the request is forwarded with. None
  * of the key ever leaves the server.
  *
@@ -246,6 +247,8 @@ export type StoredKey = {
 export type KeyStore = {
   get: (keyName: string) => Promise<StoredKey | null>;
   put: (keyName: string, key: StoredKey) => Promise<void>;
+  /** Drop a stored key the gateway no longer accepts, so the next call re-mints. */
+  delete: (keyName: string) => Promise<void>;
 };
 
 /** What a mint did, mirroring the mint's own action vocabulary. */
@@ -287,6 +290,13 @@ export const resolveBifrostKey = async (args: {
     expiresAt: string;
   }) => Promise<{ value: string; action: KeyMintAction }>;
   now: Date;
+  /**
+   * Mint a fresh key even if a live one is stored. Set after Bifrost refused
+   * the stored key with a 401 (deactivated by the janitor, deleted by hand, or
+   * reset): `mintIdentityKey` reactivates a deactivated key and returns its
+   * value, so the retry succeeds without a second 401.
+   */
+  forceMint?: boolean;
 }): Promise<{
   key: StoredKey;
   action: KeyMintAction | "stored";
@@ -300,9 +310,11 @@ export const resolveBifrostKey = async (args: {
     );
   }
 
-  const stored = await store.get(identity.keyName);
-  if (stored && stored.value.length > 0 && isLive(stored.expiresAt, now)) {
-    return { key: stored, action: "stored" };
+  if (args.forceMint !== true) {
+    const stored = await store.get(identity.keyName);
+    if (stored && stored.value.length > 0 && isLive(stored.expiresAt, now)) {
+      return { key: stored, action: "stored" };
+    }
   }
 
   const minted = await mint({ identity, expiresAt });
@@ -320,6 +332,50 @@ export const resolveBifrostKey = async (args: {
  */
 export const policyFor = (identity: ResolvedIdentity): InferencePolicy =>
   identity.policy;
+
+/**
+ * The Bifrost paths the proxy may forward to. These are the same inference
+ * prefixes `ingress.ts` sends straight to the task (`INFERENCE_PATH_PATTERNS`),
+ * plus `/health`: only those five may reach Bifrost without passing
+ * oauth2-proxy, and the proxy is a second door that must not widen that list.
+ *
+ * `/metrics`, the dashboard, `/api/*` and anything a future Bifrost adds stay
+ * refused: a caller behind the proxy holds a valid identity token and nothing
+ * else, and an unlocked admin or metrics route on the raw task port would be a
+ * bypass of the ALB's oauth2-proxy rule.
+ */
+export const PROXY_ALLOWED_PATH_PREFIXES = [
+  "/v1/",
+  "/anthropic/",
+  "/openai/",
+  "/genai/",
+  "/cursor/",
+] as const;
+
+export const PROXY_ALLOWED_EXACT_PATHS = ["/health"] as const;
+
+/**
+ * Whether a Bifrost path is one the proxy may forward. A path must sit under
+ * one of the inference prefixes (or be `/health` exactly); anything else is
+ * refused before a key is resolved or minted.
+ *
+ * Matching is on the path before any query string, and a prefix requires the
+ * trailing slash so `/v1` alone is not admitted and `/v1/../api/x` is refused
+ * (the path is checked as sent; Bifrost's router canonicalises, but the
+ * allowlist refuses the dot-segments itself).
+ */
+export const isAllowedForwardPath = (path: string): boolean => {
+  const withoutQuery = path.split("?")[0];
+  if (withoutQuery.includes("/..") || withoutQuery.includes("/./")) {
+    return false;
+  }
+  if ((PROXY_ALLOWED_EXACT_PATHS as readonly string[]).includes(withoutQuery)) {
+    return true;
+  }
+  return PROXY_ALLOWED_PATH_PREFIXES.some((prefix) =>
+    withoutQuery.startsWith(prefix),
+  );
+};
 
 /**
  * The Bifrost path a caller asked for, from an API Gateway REST v1 event, and

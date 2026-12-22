@@ -24,6 +24,7 @@ import {
 } from "@aws-sdk/client-secrets-manager";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -39,6 +40,7 @@ import {
   INVALID_TOKEN_CHALLENGE,
   downstreamHeaders,
   forwardRequestFrom,
+  isAllowedForwardPath,
   resolveBifrostKey,
   streamPrefix,
   upstreamHeaders,
@@ -114,6 +116,14 @@ export const createKeyStore = (args: {
             expiresAt: key.expiresAt,
             updatedAt: now().toISOString(),
           } satisfies KeyRecord,
+        }),
+      );
+    },
+    delete: async (keyName) => {
+      await client.send(
+        new DeleteCommand({
+          TableName: tableName,
+          Key: { [KEY_TABLE_PK]: keyName },
         }),
       );
     },
@@ -266,6 +276,17 @@ export const proxyRequest = async (
   if (!request) {
     return jsonError(401, "the request could not be read");
   }
+  // Only the inference prefixes and /health may reach Bifrost without the
+  // ALB's oauth2-proxy; the proxy must not be a second way to the raw task
+  // port (`/metrics`, the dashboard, `/api/*`).
+  if (!isAllowedForwardPath(request.path)) {
+    deps.log({
+      event: "inference-proxy",
+      outcome: "refused",
+      reason: "path-not-allowed",
+    });
+    return jsonError(404, "this path is not served through the proxy");
+  }
 
   let key: StoredKey;
   let action: string;
@@ -311,6 +332,41 @@ export const proxyRequest = async (
       keyName: verified.identity.keyName,
     });
     return jsonError(502, "could not reach the gateway");
+  }
+
+  // A 401 from Bifrost means the stored key is dead (the janitor deactivated
+  // it, someone deleted or reset it, or the table outlived the gateway's key).
+  // Drop the stored copy, mint a fresh one (the mint reactivates a
+  // deactivated key), and retry the request once. Never on a 401 twice: a
+  // token or role problem must surface, not loop.
+  if (downstream.status === 401) {
+    await downstream.body?.cancel().catch(() => {});
+    await deps.store.delete(verified.identity.keyName).catch(() => {});
+    let retryKey: StoredKey;
+    try {
+      const resolved = await resolveBifrostKey({
+        identity: verified.identity,
+        store: deps.store,
+        mint: deps.mint,
+        now: deps.now(),
+        forceMint: true,
+      });
+      retryKey = resolved.key;
+      action = resolved.action;
+    } catch {
+      return jsonError(401, "the gateway refused the key and it could not be re-minted");
+    }
+    try {
+      downstream = await deps.forward({
+        method: request.method,
+        path: request.path,
+        headers: upstreamHeaders(request.headers, retryKey.value),
+        body: request.body,
+      });
+    } catch {
+      return jsonError(502, "could not reach the gateway");
+    }
+    key = retryKey;
   }
 
   deps.log({

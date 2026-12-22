@@ -120,6 +120,9 @@ const deps = (options: {
       map.set(name, key);
       puts[name] = key;
     },
+    delete: async (name) => {
+      map.delete(name);
+    },
   };
   let minted = 0;
   const d: ProxyDeps = {
@@ -252,5 +255,67 @@ describe("the inference proxy handler", () => {
     if (response.kind !== "error") return;
     assert.equal(response.status, 502);
     assert.ok(!response.body.includes(KEY_VALUE));
+  });
+});
+
+describe("the proxy's handling of a refused key", () => {
+  it("re-mints and retries once when Bifrost answers 401 for a stored key", async () => {
+    let calls = 0;
+    const { d, forwards, minted } = deps({
+      stored: {
+        "github-omni-pr:999": {
+          value: "sk-bf-stale",
+          expiresAt: "2026-12-22T13:30:00Z",
+        },
+      },
+    });
+    const originalForward = d.forward;
+    d.forward = async (args) => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 401,
+          headers: { "content-type": "application/json" },
+          body: null,
+        };
+      }
+      return originalForward(args);
+    };
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(response.kind, "stream");
+    assert.equal(calls, 2);
+    assert.equal(minted(), 1);
+    // The retry carries the freshly minted key, not the stale one.
+    assert.equal(forwards.at(-1)?.headers.authorization, `Bearer ${KEY_VALUE}`);
+  });
+
+  it("does not retry twice: a second 401 is returned to the caller", async () => {
+    let calls = 0;
+    const { d } = deps();
+    d.forward = async () => {
+      calls += 1;
+      return { status: 401, headers: {}, body: null };
+    };
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(calls, 2);
+    assert.equal(response.kind, "stream");
+    if (response.kind !== "stream") return;
+    assert.equal(response.status, 401);
+  });
+
+  it("refuses a path outside the inference allowlist before touching the key store", async () => {
+    const { d, forwards, minted } = deps();
+    const response = await proxyRequest(
+      gatewayEvent(sign(freshClaims()), {
+        path: "/prod/metrics",
+        pathParameters: { proxy: "/metrics" },
+      }),
+      d,
+    );
+    assert.equal(response.kind, "error");
+    if (response.kind !== "error") return;
+    assert.equal(response.status, 404);
+    assert.equal(forwards.length, 0);
+    assert.equal(minted(), 0);
   });
 });
