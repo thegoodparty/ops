@@ -426,12 +426,19 @@ export const forwardRequestFrom = (
   const basePath = forwardPathFrom(event);
   if (!basePath) return undefined;
   const query = queryStringFrom(event);
+  const isBase64Encoded = event.isBase64Encoded === true;
+  const rawBody = typeof event.body === "string" ? event.body : undefined;
   return {
     method: event.httpMethod,
     path: query ? `${basePath}?${query}` : basePath,
     headers: headerMap(event.headers ?? event.multiValueHeaders),
-    body: typeof event.body === "string" ? event.body : undefined,
-    isBase64Encoded: event.isBase64Encoded === true,
+    body:
+      rawBody === undefined
+        ? undefined
+        : isBase64Encoded
+          ? Buffer.from(rawBody, "base64").toString("utf8")
+          : rawBody,
+    isBase64Encoded,
   };
 };
 
