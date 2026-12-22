@@ -377,24 +377,32 @@ those, for example an S3 permission or a Slack scope, only that part is a PR.
 
 ### Swarm state this repo owns
 
-`host/sync-agent-config.sh` writes four things into the swarm's database.
+`host/sync-agent-config.sh` writes the following into the swarm's database.
 `up.sh` runs it on every deploy, after the stack is up, so merging is all a
 change to them needs:
 
 - the global `SETUP_SCRIPT` config, from `host/global-setup-script.sh` (runs
   as root at every agent container start)
 - the grafana and clickup MCP servers, installed on all three agents
-- the model-catalogue overlay row that teaches the dashboard about the one
-  model the agents run: its reasoning levels, context window, output limit and
-  (display-only) US rates. It never touches the swarm's price book, so it does
-  not change what a session is charged (see "Models")
-- each agent's harness and model, from `HARNESS_PROVIDER` and the
-  `*_MODEL_OVERRIDE` values `render-env.sh` writes
+- the model-catalogue overlay rows that teach the dashboard about the two
+  routers the agents run (Standard and Spot): their reasoning levels, context
+  windows, output limits and (display-only) US rates. They never touch the
+  swarm's price book, so they do not change what a session is charged (see
+  "Models")
+- the two model profiles (`pi-deepseek-standard` and `pi-deepseek-spot`, the
+  latter falling back to the former on a provider error), and the seeded
+  `pi-regular` tier profile pointed at Spot with the same fallback
+- each agent's harness and default profile, from `HARNESS_PROVIDER` and the
+  Spot profile name (the `*_MODEL_OVERRIDE` values `render-env.sh` writes are
+  the container env floor, not the runtime setting)
 
 It restarts the lead and both workers only when the setup script changed or
 an MCP server was newly installed, because agents read those at start. A
-model change applies to the next session without a restart. A harness or
-model set by hand in the dashboard is replaced on the next deploy.
+profile or default-model change applies to the next session without a restart.
+A harness or model/profile set by hand in the dashboard is replaced on the
+next deploy. Unlike the catalogue overlay and the prune, a failed profile
+create/update or agent runtime PATCH fails the script: leaving the agents on
+the old model silently is worse than a failed deploy.
 
 To apply them without a deploy, on the host:
 
@@ -541,16 +549,16 @@ with `Authorization: Bearer $API_KEY` (the `API_KEY` key in the secret).
 
 | Role | Name | Id | Model |
 | --- | --- | --- | --- |
-| lead | Delegate | `9f8efd62-469d-4067-9dca-24d72b13864b` | fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us |
-| coder | Coder | `458bcd6d-4384-4366-83fa-63072ef55eab` | fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us |
-| reviewer | Reviewer | `a0799d09-6816-445a-957d-1339b672d38b` | fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us |
+| lead | Delegate | `9f8efd62-469d-4067-9dca-24d72b13864b` | `pi-deepseek-spot` (Spot router, fallback `pi-deepseek-standard`) |
+| coder | Coder | `458bcd6d-4384-4366-83fa-63072ef55eab` | `pi-deepseek-spot` (Spot router, fallback `pi-deepseek-standard`) |
+| reviewer | Reviewer | `a0799d09-6816-445a-957d-1339b672d38b` | `pi-deepseek-spot` (Spot router, fallback `pi-deepseek-standard`) |
 
 Every agent runs the pi harness. `render-env.sh` sets `HARNESS_PROVIDER=pi`
-and the provider-prefixed models as the container defaults, and
-`sync-agent-config.sh` writes the same values as each agent's runtime on
-every deploy. That runtime is agent-scope config, which wins over the
-container defaults, so a model changed in the dashboard lasts only until the
-next deploy. The api container gets no model setting: it
+and the Standard router as the container env floor (`LEAD_MODEL_OVERRIDE` /
+`WORKER_MODEL_OVERRIDE`), and `sync-agent-config.sh` writes the Spot profile
+as each agent's runtime default on every deploy. That runtime default is
+agent-scope config, which wins over the container defaults, so a model/profile
+changed in the dashboard lasts only until the next deploy. The api container gets no model setting: it
 reads none (session summaries use their own pinned model, and workflow LLM
 nodes need an OpenRouter or OpenAI key, which this swarm does not have).
 
@@ -562,14 +570,63 @@ existing one is renamed with `PUT /api/agents/{id}/name`.
 
 ### Models
 
-The swarm runs **Fireworks US-only**, on exactly one model: the DeepSeek V4.1
-Flash **1214 US** router,
-`accounts/fireworks/routers/deepseek-v4p1-flash-1214-us`. There is no second
-model and no fallback model.
+The swarm runs **Fireworks US-only**, on the DeepSeek V4.1 Flash **1214**
+release, through two US-only routers of the same model:
+
+- **Standard**: `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us`, the
+  container env floor and the fallback.
+- **Spot**: `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot`,
+  preferred, at half the Standard price. Spot is best-effort (Fireworks returns
+  429 or 503 when capacity is unavailable).
+
+Both are listed in the `models.json` heredoc. Every agent's default is the
+`pi-deepseek-spot` model profile, whose `fallbacks` list names
+`pi-deepseek-standard`. The swarm does not go through Bifrost, so the fallback
+is agent-swarm's own provider-error fallback (v2.21.1, migration 284,
+`runbooks/model-tiers.md` "Fallbacks on provider errors"): when a provider
+error ends a task claimed under a profile, the worker classifies it and the
+API resumes the task on the next unvisited fallback profile that passes the
+profile check. It is **per task lineage**: a task that hops to Standard stays on
+Standard for its resumes, and a new task starts at the top (Spot) again.
+
+There are three caveats worth knowing:
+
+- **Per task lineage, not global.** A failover on one task does not move the
+  fleet off Spot; a problem with Spot costs one hop per task, and the task
+  keeps going on Standard.
+- **No time-based re-preference.** A task on Standard does not return to Spot
+  later; only its next new task does.
+- **Only provider errors trigger a hop.** The error classes
+  `classifyProviderError` emits: `rate_limit`, `credits` (spend cap / credits
+  used up), `model_window`, `seat`, `overloaded`, `server_error` (any 5xx),
+  `auth`, and `pool_empty` (no usable key before the spawn). A task failure, a
+  tool error, context overflow, cancellation and a budget or max-turns refusal
+  never hop.
+
+A raw-model task has no `resolvedProfile`, so it never hops; that is why
+`sync-agent-config.sh` sets each agent's runtime with the `profile` field and
+never `model` (a `PATCH /api/agents/{id}/runtime` carrying `model` sets
+`MODEL_OVERRIDE` and clears `MODEL_PROFILE`). The two profiles are:
+
+- `pi-deepseek-spot`: harness `pi`, model
+  `fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot`,
+  `allowCustomModel: true`, `fallbacks: ["pi-deepseek-standard"]`.
+- `pi-deepseek-standard`: harness `pi`, model
+  `fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us`,
+  `allowCustomModel: true`, no fallbacks.
+
+`sync-agent-config.sh` creates or updates both on every deploy (Standard
+first: creating Spot before its fallback exists is a 400), points the seeded
+`pi-regular` tier profile at Spot with the Standard fallback so `modelTier:
+'regular'` tasks (such as `panel-waves-tick.ts`'s) prefer Spot too instead of
+the seed's `openrouter/...` model this swarm cannot run, and PATCHes each
+agent's runtime `{harness_provider: 'pi', profile: 'pi-deepseek-spot'}`. The
+container env floor stays on Standard.
 
 **US-only takes both halves, and either one alone is wrong.** The endpoint must
 be the US host, `https://us.api.fireworks.ai/inference`, and the model id must
-be a US-only router (`accounts/fireworks/routers/<model>-us`). A US router
+be a US-only router: `accounts/fireworks/routers/<model>-us`, or the one pinned
+Spot id `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot`. A US router
 addressed at the global endpoint, or a global model id at the US endpoint, is
 a global request that looks configured and logs nothing unusual. The rule and
 the reason are in `docs/bifrost-gateway.md`, "Inference residency";
@@ -586,12 +643,13 @@ Where it lives:
   1.5.0 a `models` entry on a built-in provider is **added** to that
   provider's catalogue rather than substituted for it, so listing only the US
   router under `fireworks` still leaves every global Fireworks model
-  selectable. The separate id is what makes the one-model rule real; the
+  selectable. The separate id is what makes the US-only rule real; the
   built-in `fireworks` block is left with an `apiKey` that resolves to nothing,
   so pi refuses a global id with "No API key found for fireworks".
-- Cost is the published 2026-12-18 US row, $0.1875 in / $0.00375 cached / $0.75
-  out per 1M tokens (1.25x the base rate the release publishes: $0.15 / $0.003 /
-  $0.60), not the older 1.5x policy figures.
+- Cost is the published 2026-12-18 US rows for 1214: Standard $0.1875 in /
+  $0.00375 cached / $0.75 out per 1M tokens (1.25x the base rate the release
+  publishes: $0.15 / $0.003 / $0.60), not the older 1.5x policy figures, and
+  Spot at exactly half: $0.09375 / $0.001875 / $0.375 per 1M.
   pi's built-in catalogue carries no `1214` row at all, so without this block a
   session would report $0; the nearest rows it has for the family, the `-1017`
   entries at .3 / .006 / 1.2, are the global price of the earlier release and
@@ -601,8 +659,8 @@ pi's price is what the ledger stores (see "Cost accounting" below). What the
 swarm's own price book cannot do is *recognise* it, so these sessions are tagged
 `unpriced`; the dollars are right, the provenance is not.
 
-**The swarm's own model catalogue does not list this model, so
-`sync-agent-config.sh` adds it.** agent-swarm reads a models.dev projection whose
+**The swarm's own model catalogue does not list these models, so
+`sync-agent-config.sh` adds rows for both.** agent-swarm reads a models.dev projection whose
 `fireworks-ai` section has no row for a dated `-us` router and no `fireworks-us`
 provider at all. Before the overlay row existed, the dashboard's agent runtime
 page said *"No reasoning effort applies to this model: the catalog does not list
@@ -614,10 +672,10 @@ model's `thinkingLevelMap` maps that away and pi's clamp walks forward to
 `high`, which goes out as adaptive thinking at high effort. What was missing was
 the console's view of the model.
 
-So `host/sync-agent-config.sh` upserts one model-catalogue overlay row
-(`PUT /api/models-catalog/overlay`, lead-or-operator, an upsert keyed on
-provider and model id) on every deploy, from the same `models.json` heredoc the
-worker loads:
+So `host/sync-agent-config.sh` upserts one model-catalogue overlay row for each
+served router — two rows (`PUT /api/models-catalog/overlay`, lead-or-operator,
+an upsert keyed on provider and model id) — on every deploy, from the same
+`models.json` heredoc the worker loads:
 
 - `reasoning_options` is the `thinkingLevelMap`'s non-null values, i.e. the
   provider's own effort tokens (`none`/`low`/`high`/`max`). Nothing restates
@@ -630,30 +688,35 @@ worker loads:
 - `pricing` is the heredoc's `cost` block, renamed to the overlay's snake_case
   fields. It is **display only**: agent-swarm's `toCatalogModel` copies it into
   the served catalogue, so the runtime page and the model picker print the real
-  US rates ($0.1875 in / $0.00375 cached / $0.75 out per 1M) instead of no price at
-  all. It does **not** price a session — see "Cost accounting" below.
+  US rates (Standard $0.1875 in / $0.00375 cached / $0.75 out per 1M, Spot half
+  of those) instead of no price at all. It does **not** price a session — see
+  "Cost accounting" below.
 - `expiresWhenUpstreamMatches: false`. Overlay rows normally delete themselves
   once models.dev catches up, but models.dev has no `fireworks-us` section, so
   that can never happen and that row is permanent by design.
 
-The upsert only ever adds, so after it succeeds the same script prunes the rows
+The upserts only ever add, so after they succeed the same script prunes the rows
 an earlier pin left behind: it reads the served catalogue, and deletes every
-`fireworks-us` id other than the one `models.json` defines. That set is exactly
+`fireworks-us` id other than the two `models.json` defines (Standard and Spot).
+That set is exactly
 the overlay rows this script wrote, because models.dev has no `fireworks-us`
 section to contribute one. Without it a release bump would leave the retired
-router in the picker at the retired price, which is the one-model rule failing
-where no test looks. A prune that cannot run is printed to the journal and the
-sync carries on; if one ever fails, delete the row from the model catalogue
-overlay in the dashboard.
+router in the picker at the retired price, which is the US-only-router rule
+failing where no test looks. A prune that cannot run is printed to the journal
+and the sync carries on; if one ever fails, delete the row from the model
+catalogue overlay in the dashboard.
 
 A failed overlay write is printed to the journal and the sync carries on
 (`model catalogue overlay: the upsert failed ...`), because the setup script,
-the MCP servers and the runtime model are what make the agents run. The write is
-an upsert, so re-running the script is the retry.
+the MCP servers, the profiles and the runtime default are what make the agents
+run. The write is an upsert, so re-running the script is the retry. The profile
+and runtime writes below it are NOT best-effort: `set -euo pipefail` fails the
+script on any failed create/update or runtime PATCH, so a deploy that cannot
+write them fails loudly instead of leaving the agents on the old model.
 
 #### Cost accounting
 
-A session of this model records the **right dollars** and the **wrong
+A session of either router records the **right dollars** and the **wrong
 provenance**, and both halves matter to a reader of the dashboard.
 
 The dollars are right because pi reports its own cost: the worker sends
@@ -701,12 +764,13 @@ include them) rather than `avgCostPerTaskUsd` (which does not).
 
 **Adding a model is a reviewed change, not an automatic upgrade.** Adding one
 means minting a new dated US router id with Fireworks and editing
-`host/global-setup-script.sh` and `host/render-env.sh` together, in one PR that
-re-opens the residency and cost decision. Bumping the release (say `1017` to
-`1214`, which this file records) is the same edit plus one thing the deploy does
-for you: the overlay row the old pin wrote is pruned on the next sync, so the
-console stops offering it. There is no `-latest` US router to track a release,
-which is why the dated id is pinned deliberately.
+`host/global-setup-script.sh`, `host/render-env.sh` and the profile models in
+`host/sync-agent-config.sh` together, in one PR that re-opens the residency and
+cost decision. Bumping the release (say `1017` to `1214`, which this file
+records) is the same edit plus one thing the deploy does for you: the overlay
+row the old pin wrote is pruned on the next sync, so the console stops offering
+it. There is no `-latest` US router to track a release, which is why the dated
+id is pinned deliberately.
 
 `FIREWORKS_API_KEY` is a key in the `DELEGATE_SWARM` secret (see "Where it
 runs"). There is no `ANTHROPIC_API_KEY` in it: no agent runs an Anthropic
