@@ -42,16 +42,16 @@ describe("bedrockInvokeResources", () => {
   // switch; the field is gone from the type, so a reintroduction has to be a
   // deliberate edit here rather than a value nobody notices. `us.` survives
   // nowhere in the composed resources: no ARN, for any principal, names a geo
-  // profile. Sonnet 5.5 is checked by name because it is the entry with the
-  // longest history and the one a careless revert would put back first.
+  // profile. Sonnet 5.6 is checked by name because it inherited Sonnet 5.5's
+  // entry and is the one a careless revert would put back first.
   it("permits no us. geo profile anywhere in the resources", () => {
     const sonnet = WORKBENCH_MODELS.find(
-      (m) => m.id === "anthropic.claude-sonnet-5-5"
+      (m) => m.id === "anthropic.claude-sonnet-5-6"
     );
     assert.ok(sonnet);
-    assert.equal(sonnet.invokeId, "global.anthropic.claude-sonnet-5-5");
-    assert.ok(resources.includes(profileArn("global.anthropic.claude-sonnet-5-5")));
-    assert.ok(resources.includes(foundationArn("anthropic.claude-sonnet-5-5")));
+    assert.equal(sonnet.invokeId, "global.anthropic.claude-sonnet-5-6");
+    assert.ok(resources.includes(profileArn("global.anthropic.claude-sonnet-5-6")));
+    assert.ok(resources.includes(foundationArn("anthropic.claude-sonnet-5-6")));
 
     assert.equal(
       resources.some((r) => r.includes(":inference-profile/us.")),
@@ -108,7 +108,7 @@ describe("bedrockInvokeResources", () => {
     const other = bedrockInvokeResources("111122223333");
     assert.ok(
       other.includes(
-        "arn:aws:bedrock:*:111122223333:inference-profile/global.anthropic.claude-sonnet-5-5"
+        "arn:aws:bedrock:*:111122223333:inference-profile/global.anthropic.claude-sonnet-5-6"
       )
     );
     assert.equal(

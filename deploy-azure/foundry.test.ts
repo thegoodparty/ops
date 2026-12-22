@@ -182,8 +182,8 @@ describe("the three Foundry lists partition the served classes", () => {
       [
         "amazon.ergo-1.0",
         "anthropic.claude-haiku-5-5",
-        "anthropic.claude-opus-5-5",
-        "anthropic.claude-sonnet-5-5",
+        "anthropic.claude-opus-5-6",
+        "anthropic.claude-sonnet-5-6",
       ],
     );
     for (const gap of FOUNDRY_GAPS) {

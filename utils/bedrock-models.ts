@@ -79,24 +79,29 @@ export type BedrockModel = {
 
 export const WORKBENCH_MODELS: BedrockModel[] = [
   {
-    // Sonnet 5.5 has moved twice, which is why its history is the longest.
-    // It launched on 2026-09-28 with only `global.anthropic.claude-sonnet-5-5`
-    //; AWS added `us.anthropic.claude-sonnet-5-5` on 2026-10-01 and the entry
-    // moved to the geo profile for residency, keeping `global.` transitional.
-    // On 2026-11-04 the account moved every Bedrock model back to its
-    // `global.` profile to stop paying the geo premium, so the pair swapped
-    // again: `invokeId` is `global.`, and the `us.` rollover that kept the
-    // old images working has since been removed.
-    id: "anthropic.claude-sonnet-5-5",
-    invokeId: "global.anthropic.claude-sonnet-5-5",
+    // Anthropic's successor to Sonnet 5.5, launched 2026-12-21 at the same
+    // $2.00 / $10.00 per 1M tokens. The model card names
+    // `global.anthropic.claude-sonnet-5-6` as the Global inference ID, offers
+    // `us.` and `in.` geo profiles too, and lists Global availability in
+    // us-west-2. The card gives 1M context, 128K output and Marketplace
+    // product prod-tte5djynnjkug.
+    id: "anthropic.claude-sonnet-5-6",
+    invokeId: "global.anthropic.claude-sonnet-5-6",
     crossRegion: true,
-    note: "moved to the global profile on 2026-11-04, about 10% cheaper than the geo profile; the us. profile was added 2026-10-01 and removed with the rollover",
+    note: "replaced claude-sonnet-5-5 on 2026-12-22; Marketplace product prod-tte5djynnjkug",
   },
   {
-    id: "anthropic.claude-opus-5-5",
-    invokeId: "global.anthropic.claude-opus-5-5",
+    // Anthropic's successor to Opus 5.5, launched 2026-12-21 at the same
+    // $4.00 / $20.00 per 1M tokens. The model card names
+    // `global.anthropic.claude-opus-5-6` as the Global inference ID, offers
+    // `us.` geo only otherwise, and lists Global availability in us-west-2.
+    // The card gives 1M context, 128K output and Marketplace product
+    // prod-mkkamtvun4hci. It is the COMPLEX target in the complexity-pilot
+    // router, so that target moves with it.
+    id: "anthropic.claude-opus-5-6",
+    invokeId: "global.anthropic.claude-opus-5-6",
     crossRegion: true,
-    note: "GetFoundationModel reports inferenceTypesSupported: [INFERENCE_PROFILE] and nothing else, so there is no in-region invocation to fall back to and a cross-region profile is mandatory",
+    note: "replaced claude-opus-5-5 on 2026-12-22; Marketplace product prod-mkkamtvun4hci",
   },
   {
     // Moonshot's successor to Kimi K3, swapped in on 2026-11-10. The model id

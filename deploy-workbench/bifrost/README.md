@@ -234,7 +234,7 @@ a later tag. It holds:
   decision model (`decision-1-1` on the wire), sending SIMPLE to
   `fireworks/worker-default` (DeepSeek, uncapped), MEDIUM to
   `bedrock/global.openai.gpt-6.2-sol`, and COMPLEX to
-  `bedrock/global.anthropic.claude-opus-5-5`. Its routing is `global`, priority
+  `bedrock/global.anthropic.claude-opus-5-6`. Its routing is `global`, priority
   `0`, enabled, with `cel_expression: 'model == "router-default"'`, and
   `router-default` is a Fireworks alias of the same US-only wire id and catalog
   `model_name` as the other served names, so a harness opts in by selecting it
