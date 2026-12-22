@@ -98,7 +98,7 @@ export const proxyExecutionPolicy = (args: {
     {
       Sid: "KeyTable",
       Effect: "Allow",
-      Action: ["dynamodb:GetItem", "dynamodb:PutItem"],
+      Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
       Resource: [args.tableArn],
     },
     {

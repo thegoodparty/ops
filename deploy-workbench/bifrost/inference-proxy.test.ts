@@ -377,14 +377,19 @@ describe("the proxy's path allowlist", () => {
     }
   });
 
-  it("refuses admin, metrics and every other path", () => {
+  it("refuses admin, metrics and every other path, including encoded traversal", () => {
     for (const path of [
       "/metrics",
       "/api/governance/virtual-keys",
       "/",
       "/v1",
       "/v1/../api/governance/virtual-keys",
-      "/v1/./x",
+      "/v1/%2e%2e/metrics",
+      "/v1/%2e%2e/api/governance/virtual-keys",
+      "/v1/%252e%252e/metrics",
+      "/v1/.%2e/metrics",
+      "/v1/%2e./metrics",
+      "/v1/x\\..\\..\\metrics",
       "/oauth2/start",
       "/health/extra",
     ]) {

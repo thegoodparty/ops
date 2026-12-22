@@ -289,6 +289,52 @@ describe("the proxy's handling of a refused key", () => {
     assert.equal(forwards.at(-1)?.headers.authorization, `Bearer ${KEY_VALUE}`);
   });
 
+  it("re-mints and retries when Bifrost answers 403 for an inactive key", async () => {
+    let calls = 0;
+    const { d, forwards, minted } = deps({
+      stored: {
+        "github-omni-pr:999": {
+          value: "sk-bf-inactive",
+          expiresAt: "2026-12-22T13:30:00Z",
+        },
+      },
+    });
+    const originalForward = d.forward;
+    d.forward = async (args) => {
+      calls += 1;
+      if (calls === 1) {
+        return { status: 403, headers: {}, body: null };
+      }
+      return originalForward(args);
+    };
+    // The mint reports a reactivation, so the retry is worth making.
+    const originalMint = d.mint;
+    d.mint = async (args) => {
+      const result = await originalMint(args);
+      return { ...result, action: "reactivated" };
+    };
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(calls, 2);
+    assert.equal(minted(), 1);
+    assert.equal(forwards.at(-1)?.headers.authorization, `Bearer ${KEY_VALUE}`);
+    assert.equal(response.kind, "stream");
+  });
+
+  it("returns a 403 without retrying when the key was not deactivated", async () => {
+    let calls = 0;
+    const { d } = deps();
+    d.mint = async () => ({ value: KEY_VALUE, action: "existing" });
+    d.forward = async () => {
+      calls += 1;
+      return { status: 403, headers: {}, body: null };
+    };
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(calls, 1);
+    assert.equal(response.kind, "error");
+    if (response.kind !== "error") return;
+    assert.equal(response.status, 403);
+  });
+
   it("does not retry twice: a second 401 is returned to the caller", async () => {
     let calls = 0;
     const { d } = deps();

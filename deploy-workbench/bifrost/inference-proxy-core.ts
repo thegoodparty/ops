@@ -365,15 +365,39 @@ export const PROXY_ALLOWED_EXACT_PATHS = ["/health"] as const;
  * allowlist refuses the dot-segments itself).
  */
 export const isAllowedForwardPath = (path: string): boolean => {
-  const withoutQuery = path.split("?")[0];
-  if (withoutQuery.includes("/..") || withoutQuery.includes("/./")) {
-    return false;
+  // Decode percent-encoding (repeatedly, so a double-encoded `%252e%252e`
+  // cannot slip through a single pass), turn backslashes into slashes, and
+  // resolve `.`/`..` segments before matching. The WHATWG URL parser does all
+  // three before `fetch` sends the request, so a check that looked at the raw
+  // path could admit `/v1/%2e%2e/metrics` and then fetch `/metrics`.
+  let decoded = path.split("?")[0];
+  for (let pass = 0; pass < 5; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return false;
+    }
+    if (next === decoded) break;
+    decoded = next;
   }
-  if ((PROXY_ALLOWED_EXACT_PATHS as readonly string[]).includes(withoutQuery)) {
+  if (decoded.includes("%")) return false;
+  const slashed = decoded.replace(/\\/g, "/");
+  const segments: string[] = [];
+  for (const segment of slashed.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  const normalized = `/${segments.join("/")}`;
+  if ((PROXY_ALLOWED_EXACT_PATHS as readonly string[]).includes(normalized)) {
     return true;
   }
   return PROXY_ALLOWED_PATH_PREFIXES.some((prefix) =>
-    withoutQuery.startsWith(prefix),
+    normalized.startsWith(prefix),
   );
 };
 

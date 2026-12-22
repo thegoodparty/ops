@@ -334,15 +334,30 @@ export const proxyRequest = async (
     return jsonError(502, "could not reach the gateway");
   }
 
-  // A 401 from Bifrost means the stored key is dead (the janitor deactivated
-  // it, someone deleted or reset it, or the table outlived the gateway's key).
-  // Drop the stored copy, mint a fresh one (the mint reactivates a
-  // deactivated key), and retry the request once. Never on a 401 twice: a
-  // token or role problem must surface, not loop.
-  if (downstream.status === 401) {
-    await downstream.body?.cancel().catch(() => {});
-    await deps.store.delete(verified.identity.keyName).catch(() => {});
+  // A refusal from Bifrost about the key itself means the stored copy is dead:
+  // 401 is a missing key, 403 is an inactive one (the janitor deactivated it
+  // after the role left the document, or someone reset it). Drop the stored
+  // copy, mint a fresh one (the mint reactivates a deactivated key), and retry
+  // the request once. On a 403 only when the mint actually reactivated or
+  // created the key: 403 is also how Bifrost refuses a model or provider the
+  // key is not allowed, and re-minting would change nothing there. Never more
+  // than one retry, so a token or role problem surfaces rather than looping.
+  if (downstream.status === 401 || downstream.status === 403) {
+    const refused = downstream;
+    await refused.body?.cancel().catch(() => {});
+    try {
+      await deps.store.delete(verified.identity.keyName);
+    } catch {
+      deps.log({
+        event: "inference-proxy",
+        outcome: "failed",
+        reason: "key-store-delete",
+        role: verified.identity.roleName,
+        keyName: verified.identity.keyName,
+      });
+    }
     let retryKey: StoredKey;
+    let mintAction: string;
     try {
       const resolved = await resolveBifrostKey({
         identity: verified.identity,
@@ -352,10 +367,14 @@ export const proxyRequest = async (
         forceMint: true,
       });
       retryKey = resolved.key;
-      action = resolved.action;
+      mintAction = resolved.action;
     } catch {
-      return jsonError(401, "the gateway refused the key and it could not be re-minted");
+      return jsonError(refused.status, "the gateway refused the key and it could not be re-minted");
     }
+    if (refused.status === 403 && mintAction === "existing") {
+      return jsonError(403, "the gateway refused this request");
+    }
+    action = mintAction;
     try {
       downstream = await deps.forward({
         method: request.method,

@@ -10,9 +10,8 @@
 // identity), or `{role}:{identity claim value}` (many identities under one
 // policy).
 //
-// The two GitHub PR roles give each run its own key (`identity: run_id`), so a
-// key copied out of a PR job is only valid for that run's ttl and concurrent
-// PRs do not share one rate-limit bucket.
+// The two GitHub PR roles have no identity: every PR job in a repo resolves to
+// the same role key (`github-omni-pr`, `github-ops-pr`), not one key per run.
 //
 // The engineer role (Google ID token) is not here yet; until then people are
 // keyed by the Function URL door.
@@ -98,7 +97,6 @@
       "conditions": [
         { "claim": "sub", "equals": "repo:thegoodparty/omni:pull_request" }
       ],
-      "identity": "run_id",
       "policy": "workload-default",
       "ttl": "2h"
     },
@@ -107,7 +105,6 @@
       "conditions": [
         { "claim": "sub", "equals": "repo:thegoodparty/ops:pull_request" }
       ],
-      "identity": "run_id",
       "policy": "workload-default",
       "ttl": "2h"
     },

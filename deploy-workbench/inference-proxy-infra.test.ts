@@ -117,6 +117,7 @@ describe("the proxy Lambda and its role", () => {
     const statements = policy().Statement;
     const actions = statements.flatMap((s) => s.Action);
     assert.deepEqual(actions.sort(), [
+      "dynamodb:DeleteItem",
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "logs:CreateLogStream",
