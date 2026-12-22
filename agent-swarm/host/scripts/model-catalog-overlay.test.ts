@@ -867,6 +867,32 @@ describe('agent-swarm model profiles and agent runtimes', () => {
     assert.ok(touchIdx >= 0, 'the restart block must touch the pending-restart marker')
     assert.ok(composeIdx > touchIdx, 'the marker must be touched before the restart')
     assert.ok(rmIdx > composeIdx, 'the marker must be removed only after the restart succeeds')
+
+    // The marker must also be written where `restart=1` is decided, not only at
+    // the restart block: a failure or interrupt between saving SETUP_SCRIPT (or
+    // an MCP install POST) and the restart block would otherwise lose the
+    // pending restart, because `restart` lives only in memory.
+    const saveStart = source.indexOf("if api GET '/api/config?scope=global&key=SETUP_SCRIPT'")
+    const saveEnd = source.indexOf('\nfi\n', saveStart)
+    assert.ok(saveStart >= 0 && saveEnd > saveStart)
+    const saveBlock = source.slice(saveStart, saveEnd)
+    const saveTouch = saveBlock.indexOf('touch "$RESTART_MARKER"')
+    const savePut = saveBlock.indexOf('api PUT /api/config')
+    const saveFlagMatch = saveBlock.match(/^\s*restart=1$/m)
+    assert.ok(saveTouch >= 0, 'the setup-script save branch must touch the pending-restart marker')
+    assert.ok(savePut > saveTouch, 'the marker must be touched before the setup-script PUT')
+    assert.ok(
+      saveFlagMatch && saveFlagMatch.index! > savePut,
+      'restart=1 must follow the save, after the marker touch',
+    )
+
+    const installMcp = shellFunction(source, 'install_mcp')
+    const mcpTouch = installMcp.indexOf('touch "$RESTART_MARKER"')
+    const mcpPost = installMcp.indexOf('api POST "/api/mcp-servers/$server/install"')
+    const mcpFlagMatch = installMcp.match(/^\s*restart=1$/m)
+    assert.ok(mcpTouch >= 0, 'the MCP install path must touch the pending-restart marker')
+    assert.ok(mcpPost > mcpTouch, 'the marker must be touched before the MCP install POST')
+    assert.ok(mcpFlagMatch && mcpFlagMatch.index! > mcpPost)
   })
 })
 
@@ -994,5 +1020,64 @@ describe('agent-swarm pending-restart marker', () => {
     assert.equal(run.status, 0, run.stderr)
     assert.deepEqual(run.order, ['synced', 'runtime'])
     assert.equal(run.markerLeft, false)
+  })
+
+  it('leaves the marker when a failure lands between the setup-script save and the restart', () => {
+    // The reviewer's second finding: `restart` lives only in memory, so the
+    // marker has to be written where `restart=1` is set (before the
+    // SETUP_SCRIPT PUT), not only at the restart block. Fail the MCP lookup
+    // that follows the save and the script must exit with the marker on disk,
+    // so the next run still restarts even though SETUP_SCRIPT now matches.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-save-fail-'))
+    try {
+      const source = read(SYNC_AGENT_CONFIG)
+      const saveStart = source.indexOf("if api GET '/api/config?scope=global&key=SETUP_SCRIPT'")
+      const saveEnd = source.indexOf('\nfi\n', saveStart) + 4
+      assert.ok(saveStart >= 0 && saveEnd > saveStart)
+      const restartInit = source.indexOf('\nrestart=0\n') + 1
+      const markerCheckEnd = saveStart
+      const prelude = source.slice(restartInit, markerCheckEnd)
+      const saveBlock = source.slice(saveStart, saveEnd)
+      const setup = path.join(dir, 'global-setup-script.sh')
+      fs.writeFileSync(setup, read(SETUP_SCRIPT))
+      const harness = path.join(dir, 'harness.sh')
+      fs.writeFileSync(
+        harness,
+        [
+          'set -euo pipefail',
+          prelude,
+          saveBlock,
+          // The first thing after the save in the script is an MCP lookup under
+          // set -e; stub it to fail like a transient 502.
+          "api GET '/api/mcp-servers?scope=swarm' >/dev/null",
+        ].join('\n'),
+        { mode: 0o755 },
+      )
+      // Stub api as a function injected into the harness via a sourced file.
+      const stub = `api() {
+  if [[ "$1 $2" == "GET /api/config?scope=global&key=SETUP_SCRIPT" ]]; then
+    printf '{"configs":[{"value":"old"}]}'
+    return 0
+  fi
+  if [[ "$1 $2" == "PUT /api/config" ]]; then cat >/dev/null; return 0; fi
+  return 22
+}
+`
+      fs.writeFileSync(harness, stub + fs.readFileSync(harness, 'utf8'))
+      const result = spawnSync('bash', [harness], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', TMPDIR: dir },
+      })
+      assert.notEqual(result.status, 0, 'the failing MCP lookup must exit the script')
+      assert.match(result.stdout ?? '', /setup script: saved as global config/)
+      assert.equal(
+        fs.existsSync(path.join(dir, '.restart-pending')),
+        true,
+        'the marker must already be on disk before the setup-script save is attempted',
+      )
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

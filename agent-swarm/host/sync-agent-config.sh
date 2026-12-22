@@ -75,6 +75,12 @@ if api GET '/api/config?scope=global&key=SETUP_SCRIPT' \
   | jq -e --rawfile v global-setup-script.sh '.configs[0].value == $v' >/dev/null; then
   echo "setup script: unchanged"
 else
+  # Persist the pending restart BEFORE saving: `restart=1` lives only in this
+  # process, and any failure or interrupt from here to the restart block (an
+  # MCP lookup or install, a SIGINT) would otherwise exit with no marker on
+  # disk, leaving the next run with SETUP_SCRIPT already matching and no
+  # restart owed. The marker is removed only after the restart succeeds.
+  touch "$RESTART_MARKER"
   jq -n --rawfile v global-setup-script.sh \
     '{scope: "global", key: "SETUP_SCRIPT", value: $v,
       description: "Root hook: AWS CLI v2, GitHub App token helper, pi models.json"}' \
@@ -92,6 +98,10 @@ install_mcp() {
       'any(.servers[]; .id == $s)' >/dev/null; then
       continue
     fi
+    # Same reason as the setup-script save: the marker goes down before the
+    # install POST, so a failure or interrupt after it still forces a restart
+    # on the next run even though the server is already installed.
+    touch "$RESTART_MARKER"
     jq -n --arg a "$agent" '{agentId: $a}' \
       | api POST "/api/mcp-servers/$server/install" -d @- >/dev/null
     echo "$name mcp: installed on $agent"
@@ -296,9 +306,11 @@ fi
 # serving, and the profile/runtime PATCHes below are API calls, not agent
 # container calls.
 #
-# The marker persists the intent across runs: touched before the restart and
-# removed only after it succeeds, so a failed or interrupted restart is retried
-# on the next run (see the check beside `restart=0` above).
+# The marker persists the intent across runs: touched BEFORE the setup-script
+# save and before any MCP install POST (wherever `restart=1` is set, so a
+# failure between that and here cannot lose it), and removed only after the
+# restart succeeds, so a failed or interrupted restart is retried on the next
+# run (see the check beside `restart=0` above).
 if ((restart == 1)); then
   touch "$RESTART_MARKER"
   docker compose restart lead worker-coder worker-reviewer

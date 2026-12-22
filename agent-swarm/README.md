@@ -398,8 +398,9 @@ change to them needs:
 
 It restarts the lead and both workers only when the setup script changed, an
 MCP server was newly installed, or a `.restart-pending` marker survived a
-failed or interrupted earlier restart (`touch`ed before `docker compose
-restart`, removed only after it succeeds), because agents read those at start.
+failed or interrupted earlier run (`touch`ed where `restart=1` is set — before
+the setup-script `PUT` and before any MCP install `POST` — and removed only
+after `docker compose restart` succeeds), because agents read those at start.
 That restart runs BEFORE the model profiles and runtime defaults are written,
 so `models.json` lists the Spot router before any agent defaults to it; the
 restart touches only the three agent containers, not the api, so the PATCHes
