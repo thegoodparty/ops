@@ -1,0 +1,256 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createSign, generateKeyPairSync } from "node:crypto";
+
+import {
+  proxyRequest,
+  writeProxyResponse,
+  type DownstreamResponse,
+  type ProxyDeps,
+  type ResponseWriter,
+} from "./inference-proxy-handler";
+import { STREAM_DELIMITER } from "./inference-proxy-core";
+import {
+  MINT_AUDIENCE,
+  type InferenceIdentitiesDocument,
+  type JsonWebKeySet,
+} from "./inference-identities";
+import type { KeyStore, StoredKey } from "./inference-proxy-core";
+
+/**
+ * The proxy handler's wiring: the streaming response shape, the refusals, and
+ * that the Bifrost key never appears in a log line or a caller response.
+ */
+
+const NOW = new Date("2026-12-22T12:00:00Z");
+const KEY_VALUE = "sk-bf-the-server-key";
+const CALLER_TOKEN_MARKER = "caller-token-that-must-not-leak";
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+
+const jwks: JsonWebKeySet = {
+  keys: [
+    { kty: "RSA", kid: "k1", use: "sig", alg: "RS256", ...publicKey.export({ format: "jwk" }) },
+  ],
+};
+
+const b64 = (value: string | Buffer): string =>
+  Buffer.from(value).toString("base64url");
+
+const sign = (claims: Record<string, unknown>): string => {
+  const header = b64(JSON.stringify({ alg: "RS256", kid: "k1" }));
+  const payload = b64(JSON.stringify(claims));
+  const signer = createSign("RSA-SHA256");
+  signer.update(`${header}.${payload}`);
+  return `${header}.${payload}.${signer.sign(privateKey).toString("base64url")}`;
+};
+
+const ISSUER = "https://token.actions.githubusercontent.com";
+
+const document: InferenceIdentitiesDocument = {
+  policies: {
+    "workload-default": {
+      provider_configs: [
+        { provider: "bedrock", allowed_models: ["m"], key_ids: ["*"] },
+      ],
+      rate_limit: {
+        request_max_limit: 600,
+        request_reset_duration: "5m",
+        token_max_limit: 200000,
+        token_reset_duration: "5m",
+      },
+    },
+  },
+  roles: {
+    "github-omni-pr": {
+      issuer: ISSUER,
+      conditions: [{ claim: "sub", equals: "repo:thegoodparty/omni:pull_request" }],
+      identity: "run_id",
+      policy: "workload-default",
+      ttl: "2h",
+    },
+  },
+};
+
+const freshClaims = (overrides: Record<string, unknown> = {}) => ({
+  iss: ISSUER,
+  aud: MINT_AUDIENCE,
+  sub: "repo:thegoodparty/omni:pull_request",
+  run_id: "999",
+  iat: Math.floor(NOW.getTime() / 1000) - 30,
+  exp: Math.floor(NOW.getTime() / 1000) + 3600,
+  ...overrides,
+});
+
+const gatewayEvent = (token: string, overrides: Record<string, unknown> = {}) => ({
+  httpMethod: "POST",
+  path: "/prod/v1/chat/completions",
+  pathParameters: { proxy: "/v1/chat/completions" },
+  headers: {
+    authorization: `Bearer ${token}`,
+    "content-type": "application/json",
+  },
+  body: JSON.stringify({ model: "m", messages: [] }),
+  isBase64Encoded: false,
+  ...overrides,
+});
+
+const streamOf = (chunks: string[]): ReadableStream<Uint8Array> =>
+  new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(Buffer.from(chunk));
+      controller.close();
+    },
+  });
+
+const deps = (options: {
+  token?: string;
+  stored?: Record<string, StoredKey>;
+  downstream?: DownstreamResponse;
+} = {}) => {
+  const logs: Record<string, unknown>[] = [];
+  const forwards: Array<{ headers: Record<string, string>; path: string; method: string }> = [];
+  const puts: Record<string, StoredKey> = {};
+  const map = new Map(Object.entries(options.stored ?? {}));
+  const store: KeyStore = {
+    get: async (name) => map.get(name) ?? null,
+    put: async (name, key) => {
+      map.set(name, key);
+      puts[name] = key;
+    },
+  };
+  let minted = 0;
+  const d: ProxyDeps = {
+    readIdentities: async () => document,
+    fetchJson: async () => ({ jwks_uri: `${ISSUER}/keys` }),
+    jwksFetcher: async () => jwks,
+    store,
+    mint: async () => {
+      minted += 1;
+      return { value: KEY_VALUE, action: "created" };
+    },
+    forward: async ({ method, path, headers }) => {
+      forwards.push({ headers, path, method });
+      return (
+        options.downstream ?? {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+          body: streamOf(["data: a\n\n", "data: [DONE]\n\n"]),
+        }
+      );
+    },
+    now: () => NOW,
+    log: (entry) => logs.push(entry),
+  };
+  return { d, logs, forwards, puts, minted: () => minted, token: options.token ?? sign(freshClaims()) };
+};
+
+describe("the inference proxy handler", () => {
+  it("forwards with the server-side key and streams the response back", async () => {
+    const { d, forwards, logs } = deps();
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(response.kind, "stream");
+    if (response.kind !== "stream") return;
+    assert.equal(response.status, 200);
+    assert.equal(response.headers["content-type"], "text/event-stream");
+
+    assert.equal(forwards.length, 1);
+    assert.equal(forwards[0].path, "/v1/chat/completions");
+    assert.equal(forwards[0].method, "POST");
+    assert.equal(forwards[0].headers.authorization, `Bearer ${KEY_VALUE}`);
+    // The caller's token never reaches Bifrost.
+    assert.ok(!JSON.stringify(forwards[0].headers).includes(CALLER_TOKEN_MARKER));
+
+    // The response body is Bifrost's, streamed.
+    const text = await new Response(response.body!).text();
+    assert.equal(text, "data: a\n\ndata: [DONE]\n\n");
+
+    // The Bifrost key is in no log line.
+    assert.ok(!JSON.stringify(logs).includes(KEY_VALUE));
+  });
+
+  it("writes the API Gateway streaming prefix: metadata, eight nulls, then body", async () => {
+    const { d } = deps();
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    const written: string[] = [];
+    const writer: ResponseWriter = {
+      write: (bytes) => written.push(typeof bytes === "string" ? bytes : Buffer.from(bytes).toString()),
+      end: () => {},
+    };
+    await writeProxyResponse(response, writer);
+    const all = written.join("");
+    const delimiterAt = all.indexOf(STREAM_DELIMITER);
+    assert.ok(delimiterAt > 0, "no metadata delimiter");
+    const metadata = JSON.parse(all.slice(0, delimiterAt));
+    assert.equal(metadata.statusCode, 200);
+    assert.equal(metadata.headers["content-type"], "text/event-stream");
+    assert.equal(all.slice(delimiterAt + STREAM_DELIMITER.length), "data: a\n\ndata: [DONE]\n\n");
+  });
+
+  it("refuses a request with no bearer token with a 401 challenge", async () => {
+    const { d, forwards } = deps();
+    const response = await proxyRequest(
+      gatewayEvent("", { headers: { "content-type": "application/json" } }),
+      d,
+    );
+    assert.equal(response.kind, "error");
+    if (response.kind !== "error") return;
+    assert.equal(response.status, 401);
+    assert.equal(response.headers["www-authenticate"], 'Bearer error="invalid_token"');
+    assert.equal(forwards.length, 0);
+  });
+
+  it("refuses a bad token before touching the store or Bifrost", async () => {
+    const { d, forwards, minted } = deps();
+    const response = await proxyRequest(
+      gatewayEvent(sign(freshClaims({ aud: "someone-else" }))),
+      d,
+    );
+    assert.equal(response.kind, "error");
+    if (response.kind !== "error") return;
+    assert.equal(response.status, 401);
+    assert.equal(forwards.length, 0);
+    assert.equal(minted(), 0);
+  });
+
+  it("reuses a stored key without minting and moves nothing", async () => {
+    const { d, forwards, minted } = deps({
+      stored: {
+        "github-omni-pr:999": {
+          value: "sk-bf-already-there",
+          expiresAt: "2026-12-22T13:30:00Z",
+        },
+      },
+    });
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(response.kind, "stream");
+    assert.equal(minted(), 0);
+    assert.equal(forwards[0].headers.authorization, "Bearer sk-bf-already-there");
+  });
+
+  it("mints and stores a key the first time a role is used", async () => {
+    const { d, forwards, puts, minted } = deps();
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(response.kind, "stream");
+    assert.equal(minted(), 1);
+    assert.deepEqual(puts["github-omni-pr:999"], {
+      value: KEY_VALUE,
+      expiresAt: "2026-12-22T14:00:00Z",
+    });
+    assert.equal(forwards[0].headers.authorization, `Bearer ${KEY_VALUE}`);
+  });
+
+  it("returns a 502 when Bifrost cannot be reached, without leaking anything", async () => {
+    const { d } = deps();
+    d.forward = async () => {
+      throw new Error("connect ECONNREFUSED");
+    };
+    const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
+    assert.equal(response.kind, "error");
+    if (response.kind !== "error") return;
+    assert.equal(response.status, 502);
+    assert.ok(!response.body.includes(KEY_VALUE));
+  });
+});

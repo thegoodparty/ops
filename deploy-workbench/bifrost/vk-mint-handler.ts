@@ -67,7 +67,6 @@ import {
   GatewayFailure,
   KeyNameConflict,
   MintFailure,
-  mintIdentityKey,
   mintVirtualKey,
   requireEngineer,
   workbenchAccessCaller,
@@ -78,18 +77,6 @@ import {
   type VirtualKeyTemplate,
 } from "./vk-mint-core";
 import { isEmailShaped } from "./key-name";
-import {
-  MINT_AUDIENCE,
-  checkJwtClaims,
-  configuredIssuers,
-  createJwksFetcher,
-  decodeJwt,
-  identityExpiry,
-  resolveIdentity,
-  verifyJwtSignature,
-  type InferenceIdentitiesDocument,
-  type JsonWebKeySet,
-} from "./inference-identities";
 import type { GovernanceOverrides } from "./governance-desired-state";
 
 export const SETUP_TOKEN_JSON_KEY = "BIFROST_SETUP_TOKEN";
@@ -125,21 +112,6 @@ export type HandlerDeps = {
   createDirectory: () => Promise<MembershipDirectory>;
   /** The gateway client, carrying the setup token. */
   createGateway: (setupToken: string) => VirtualKeyGateway;
-  /**
-   * The inference identities document: the policies and roles the token door
-   * resolves against. Optional so the person-path tests need not supply it;
-   * absent, the token door refuses with 500 rather than admitting anyone.
-   */
-  readIdentities?: () => Promise<InferenceIdentitiesDocument>;
-  /**
-   * The issuer JWKS fetcher. Module-scoped in the real handler so the cache
-   * survives warm invocations; a test injects one over a local key set.
-   */
-  jwksFetcher?: (issuer: string) => Promise<JsonWebKeySet>;
-  /** Fetches one issuer's OIDC discovery and JWKS. Optional for the same reason. */
-  fetchJson?: (url: string) => Promise<unknown>;
-  /** The clock the token's `exp` and the key's `expires_at` are read against. */
-  now?: () => Date;
   /** One structured line per invocation; never given a key or a body. */
   log: (entry: Record<string, unknown>) => void;
 };
@@ -163,15 +135,12 @@ export const createHandler =
   async (event: unknown): Promise<HttpResponse> => {
     const caller = workbenchAccessCaller(event);
     if (!caller) {
-      // Not a WorkbenchAccess session. The second door: a verified JWT from an
-      // identity role. Anything else, including a direct `lambda:Invoke` with
-      // no authorizer and no token, is refused.
-      const token = bearerToken(event);
-      if (token) return identityDoor(event, token, deps);
+      // The token door moved to the inference proxy: this endpoint now mints
+      // only for a WorkbenchAccess session, and anything else (including a
+      // direct `lambda:Invoke` with no authorizer) is refused.
       deps.log({ event: "vk-mint", outcome: "refused", reason: "caller" });
       return json(403, {
-        error:
-          "this endpoint mints a key for a WorkbenchAccess session or a verified identity token only",
+        error: "this endpoint mints a key for a WorkbenchAccess session only",
       });
     }
 
@@ -238,228 +207,6 @@ export const createHandler =
       return failureResponse(deps, error, { email: caller.email });
     }
   };
-
-/**
- * The `Authorization: Bearer <jwt>` header of an event, if any.
- *
- * ALB lambda-target events carry `headers` (case varies) and, when
- * multi-value header mode is on, `multiValueHeaders`. Both are read; the
- * bearer scheme is matched case-insensitively per RFC 6750.
- */
-export const bearerToken = (event: unknown): string | undefined => {
-  if (typeof event !== "object" || event === null) return undefined;
-  const headers = (event as { headers?: unknown }).headers;
-  const multi = (event as { multiValueHeaders?: unknown }).multiValueHeaders;
-  const values: string[] = [];
-  const collect = (source: unknown): void => {
-    if (typeof source !== "object" || source === null) return;
-    for (const [name, value] of Object.entries(source)) {
-      if (name.toLowerCase() !== "authorization") continue;
-      if (typeof value === "string") values.push(value);
-      else if (Array.isArray(value)) {
-        for (const entry of value) if (typeof entry === "string") values.push(entry);
-      }
-    }
-  };
-  collect(headers);
-  collect(multi);
-  for (const value of values) {
-    const match = /^Bearer\s+(\S+)$/i.exec(value.trim());
-    if (match) return match[1];
-  }
-  return undefined;
-};
-
-/**
- * The token door: verify the JWT, resolve the role, mint the role's key.
- *
- * Every failure is a refusal before the gateway is reached, and no log line
- * carries the token. A matched role's key gets the role's policy and the
- * role's ttl as `expires_at`, so the caller re-mints with a fresh token to
- * refresh. The key name is derived from the role (`{role}` or
- * `{role}:{identity}`).
- */
-const identityDoor = async (
-  event: unknown,
-  token: string,
-  deps: HandlerDeps,
-): Promise<HttpResponse> => {
-  try {
-    const decoded = decodeJwt(token);
-    if (!decoded) {
-      throw new MintFailure("invalid-token", "the bearer token is not a JWT");
-    }
-    const now = deps.now ? deps.now() : new Date();
-
-    let identities: InferenceIdentitiesDocument | undefined;
-    try {
-      identities = deps.readIdentities ? await deps.readIdentities() : undefined;
-    } catch {
-      throw new MintFailure(
-        "identities-unavailable",
-        "could not read the inference identities document",
-      );
-    }
-    if (!identities) {
-      throw new MintFailure(
-        "identities-unavailable",
-        "the inference identities document is not configured",
-      );
-    }
-
-    const issuer =
-      typeof decoded.payload.iss === "string" ? decoded.payload.iss : undefined;
-    if (!issuer || !configuredIssuers(identities).includes(issuer)) {
-      throw new MintFailure(
-        "invalid-token",
-        "the token's issuer is not one the mint trusts",
-      );
-    }
-
-    let jwks;
-    let verified = false;
-    try {
-      const fetcher =
-        deps.jwksFetcher ??
-        (deps.fetchJson
-          ? createJwksFetcher({
-              now: () => now.getTime(),
-              fetchJson: deps.fetchJson,
-            })
-          : defaultJwksFetcher);
-      jwks = await fetcher(issuer);
-      verified = verifyJwtSignature(decoded, jwks);
-      if (!verified) {
-        // A key the issuer rotated in since the cache was filled: one forced
-        // refetch, rate-limited by the fetcher, before refusing.
-        jwks = await fetcher(issuer, { force: true });
-        verified = verifyJwtSignature(decoded, jwks);
-      }
-    } catch {
-      throw new MintFailure(
-        "identities-unavailable",
-        "could not read the issuer's signing keys",
-      );
-    }
-    if (!verified) {
-      throw new MintFailure(
-        "invalid-token",
-        "the token's signature did not verify",
-      );
-    }
-    const claims = checkJwtClaims({
-      payload: decoded.payload,
-      issuer,
-      audience: MINT_AUDIENCE,
-      now,
-    });
-    if (!claims.ok) {
-      throw new MintFailure("invalid-token", `token ${claims.reason}`);
-    }
-
-    const resolution = resolveIdentity(identities, decoded.payload, issuer);
-    if (resolution.kind === "none") {
-      throw new MintFailure(
-        "unknown-identity",
-        "no role in the inference identities document matches this token",
-      );
-    }
-    if (resolution.kind === "ambiguous") {
-      throw new MintFailure(
-        "ambiguous-identity",
-        "more than one role matches this token",
-      );
-    }
-    if (resolution.kind === "invalid-key-name") {
-      throw new MintFailure(
-        "invalid-token",
-        "the matched role's identity claim did not produce a usable key name",
-      );
-    }
-    const identity = resolution.identity;
-
-    let governance: {
-      template: VirtualKeyTemplate;
-      overrides: GovernanceOverrides;
-    };
-    try {
-      governance = await deps.readGovernance();
-    } catch {
-      throw new MintFailure(
-        "template-unavailable",
-        "could not read the governance documents",
-      );
-    }
-
-    let setupToken: string;
-    try {
-      setupToken = await deps.readSetupToken();
-    } catch {
-      throw new MintFailure(
-        "template-unavailable",
-        "could not read the setup token",
-      );
-    }
-    const gateway = deps.createGateway(setupToken);
-
-    const expiresAt = identityExpiry(identity.role, now);
-    if (!expiresAt) {
-      throw new MintFailure(
-        "invalid-token",
-        "the matched role carries no usable ttl",
-      );
-    }
-    const result = await mintIdentityKey({
-      gateway,
-      roleName: identity.roleName,
-      keyName: identity.keyName,
-      policy: identity.policy,
-      expiresAt,
-      // A role that derives an identity names one key per caller (a GitHub run
-      // id), so the key is deleted once it expires rather than accumulating.
-      deleteOnExpire: identity.role.identity !== undefined,
-    });
-    deps.log({
-      event: "vk-mint",
-      door: "identity",
-      role: identity.roleName,
-      outcome: result.action,
-      keyName: result.keyName,
-    });
-    return json(200, {
-      key: result.key,
-      name: result.keyName,
-      role: result.role,
-      expires_at: result.expiresAt,
-      usage: result.usage,
-    });
-  } catch (error) {
-    return failureResponse(deps, error, { door: "identity" });
-  }
-};
-
-const defaultFetchJson = async (url: string): Promise<unknown> => {
-  const response = await fetch(url, {
-    headers: { accept: "application/json" },
-    // An issuer that never answers must not hold the invocation: the token
-    // door is public, and a slow issuer would spend the Lambda's timeout.
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!response.ok) throw new Error(`fetch ${url} answered ${response.status}`);
-  return (await response.json()) as unknown;
-};
-
-/**
- * The module-scoped JWKS fetcher: one cache per warm Lambda, so the 5-minute
- * TTL actually hits. Built once at module load, the same way the clients the
- * other handlers create inside each call are not: this one is pure (a Map and
- * a fetch), so a warm invocation reuses the keys instead of re-discovering
- * the issuer on every bearer value that decodes as a JWT.
- */
-const defaultJwksFetcher = createJwksFetcher({
-  now: () => Date.now(),
-  fetchJson: defaultFetchJson,
-});
 
 const failureResponse = (
   deps: HandlerDeps,
@@ -724,10 +471,6 @@ export const createBifrostGateway = (args: {
  * at module load, so importing this module (in a test, or in a bundler) does
  * not construct one.
  */
-/** How long one warm Lambda reuses the identities document. */
-const IDENTITIES_CACHE_TTL_MS = 60 * 1000;
-let identitiesCache: { at: number; value: InferenceIdentitiesDocument } | undefined;
-
 export const handler = createHandler({
   readGovernance: async () => {
     const ssm = new SSMClient({ region: AWS_REGION });
@@ -751,26 +494,6 @@ export const handler = createHandler({
         "OVERRIDES_PARAMETER_NAME",
       )) as GovernanceOverrides,
     };
-  },
-
-  readIdentities: async () => {
-    // A short module-scope cache, for the same reason the JWKS fetcher is
-    // module-scoped: a public route must not spend an SSM read per unauthenticated
-    // bearer value. The reconciler's five-minute tick is the freshness bound the
-    // rest of the deployment already lives with.
-    const now = Date.now();
-    if (identitiesCache && now - identitiesCache.at < IDENTITIES_CACHE_TTL_MS) {
-      return identitiesCache.value;
-    }
-    const ssm = new SSMClient({ region: AWS_REGION });
-    const response = await ssm.send(
-      new GetParameterCommand({ Name: requireEnv("IDENTITIES_PARAMETER_NAME") }),
-    );
-    const value = response.Parameter?.Value;
-    if (!value) throw new Error("IDENTITIES_PARAMETER_NAME has no value");
-    const parsed = JSON.parse(value) as InferenceIdentitiesDocument;
-    identitiesCache = { at: now, value: parsed };
-    return parsed;
   },
 
   readSetupToken: async () => {
