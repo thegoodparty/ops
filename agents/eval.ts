@@ -83,7 +83,7 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 // judge that followed the agent would let a suite grade its own output with the
 // same lens.
 const JUDGE_MODEL =
-  process.env.AGENT_JUDGE_MODEL?.trim() || 'bedrock:global.anthropic.claude-sonnet-5-5'
+  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-sonnet-5-6'
 
 // Fixed for every suite. A suite cannot change it: the judge is a general
 // instrument, and a per-agent prompt would be a way to make a failing answer
