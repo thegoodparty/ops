@@ -162,11 +162,11 @@ export const FOUNDRY_DEPLOYMENTS: FoundryDeployment[] = [
  */
 export const FOUNDRY_GAPS: FoundryGap[] = [
   {
-    covers: "anthropic.claude-sonnet-5-5",
+    covers: "anthropic.claude-sonnet-5-6",
     why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
   },
   {
-    covers: "anthropic.claude-opus-5-5",
+    covers: "anthropic.claude-opus-5-6",
     why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
   },
   {

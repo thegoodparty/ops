@@ -283,8 +283,8 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
 const SERVED_MODEL_CLASSES: Record<string, string[]> = {
   azure: ["decision-1-1", "gpt-6-luna"],
   bedrock: [
-    "global.anthropic.claude-sonnet-5-5",
-    "global.anthropic.claude-opus-5-5",
+    "global.anthropic.claude-sonnet-5-6",
+    "global.anthropic.claude-opus-5-6",
     "global.moonshotai.kimi-k3.1",
     "global.openai.gpt-6.2-sol",
     "global.openai.gpt-6.1-terra",
@@ -1532,7 +1532,7 @@ describe("bifrost config.json", () => {
     const expected: Record<string, { provider: string; model: string }> = {
       SIMPLE: { provider: "fireworks", model: "worker-default" },
       MEDIUM: { provider: "bedrock", model: "global.openai.gpt-6.2-sol" },
-      COMPLEX: { provider: "bedrock", model: "global.anthropic.claude-opus-5-5" },
+      COMPLEX: { provider: "bedrock", model: "global.anthropic.claude-opus-5-6" },
     };
     for (const [tier, want] of Object.entries(expected)) {
       const target = byTier.get(tier as RouterTarget["tier"])!;
