@@ -33,8 +33,8 @@
 import { isManagedKeyDescription } from "./vk-marker";
 import { isEmailShaped } from "./key-name";
 import {
-  identityGovernanceBody,
-  roleForIdentityKey,
+  policyGovernanceBody,
+  roleOwnsKey,
   type InferenceIdentitiesDocument,
 } from "./inference-identities";
 import { identityKeyRole } from "./vk-mint-core";
@@ -373,8 +373,7 @@ export const reconcileVirtualKeys = async (args: {
         verdicts.push({ kind: "skip", name, reason: "already-inactive" });
         continue;
       }
-      const role = identities.roles[identityRole];
-      if (role !== undefined && role.keyName === name) {
+      if (roleOwnsKey(identities, identityRole, name)) {
         // The role is still in the document and still owns this key. Its
         // lifetime is the expiry on the key, which the mint refreshes; a
         // retired role is the only thing this loop revokes.
@@ -743,7 +742,7 @@ export const reconcileGovernance = async (args: {
   directory: MembershipDirectory;
   template: GovernanceTemplate;
   overrides: GovernanceOverrides;
-  /** The inference identities document: an identity key converges to its role's profile. */
+  /** The inference identities document: an identity key converges to its role's policy. */
   identities?: InferenceIdentitiesDocument;
 }): Promise<ReconcileResult> => {
   const { gateway, directory, template, overrides, identities } = args;
@@ -816,12 +815,13 @@ export const reconcileGovernance = async (args: {
         verdicts.push({ kind: "skip", name, reason: "identity-key" });
         continue;
       }
-      const identity = roleForIdentityKey(identities, identityRole, name);
-      if (!identity) {
+      const role = identities.roles[identityRole];
+      const policy = role ? identities.policies[role.policy] : undefined;
+      if (!role || !policy || !roleOwnsKey(identities, identityRole, name)) {
         verdicts.push({ kind: "skip", name, reason: "role-retired" });
         continue;
       }
-      const body = identityGovernanceBody(identity.profile);
+      const body = policyGovernanceBody(policy);
       const fields = differingFields(
         body as unknown as GovernanceDesiredState,
         key,

@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { identityKeyDescription, type VirtualKey } from "./vk-mint-core";
+import {
+  identityKeyDescription,
+  mintIdentityKey,
+  type VirtualKey,
+} from "./vk-mint-core";
 import type { InferenceIdentitiesDocument } from "./inference-identities";
 import {
   reconcileGovernance,
@@ -45,8 +49,8 @@ const directory = () => ({
 
 const identities = (
   roles: InferenceIdentitiesDocument["roles"] = {},
-  profiles: InferenceIdentitiesDocument["profiles"] = {},
-): InferenceIdentitiesDocument => ({ profiles, roles });
+  policies: InferenceIdentitiesDocument["policies"] = {},
+): InferenceIdentitiesDocument => ({ policies, roles });
 
 const PROFILE = {
   provider_configs: [
@@ -86,9 +90,8 @@ describe("the revocation loop's identity keys", () => {
       identities: identities({
         "bugboss-investigator": {
           issuer: "https://i",
-          sub: "s",
-          keyName: "bugboss-investigator",
-          profile: "p",
+          conditions: [{ claim: "sub", equals: "s" }],
+          policy: "p",
           ttl: "24h",
         },
       }),
@@ -189,9 +192,8 @@ describe("the convergence loop's identity keys", () => {
         {
           "bugboss-investigator": {
             issuer: "https://i",
-            sub: "s",
-            keyName: "bugboss-investigator",
-            profile: "p",
+            conditions: [{ claim: "sub", equals: "s" }],
+            policy: "p",
             ttl: "24h",
           },
         },
@@ -251,5 +253,88 @@ describe("the convergence loop's identity keys", () => {
     assert.deepEqual(result.skipped, [
       { name: "bugboss-investigator", reason: "identity-key" },
     ]);
+  });
+});
+
+describe("deleteOnExpire on identity keys", () => {
+  it("creates a run-scoped key with delete_after_expire, and keeps it on a re-mint", async () => {
+    const creates: Record<string, unknown>[] = [];
+    const updates: Record<string, unknown>[] = [];
+    const policy = { provider_configs: [{ provider: "bedrock", allowed_models: ["m"], key_ids: ["*"] }] };
+    let stored: VirtualKey | undefined;
+
+    const gateway = {
+      list: async () => ({ keys: stored ? [stored] : [], totalCount: stored ? 1 : 0 }),
+      create: async (body: Record<string, unknown>) => {
+        creates.push(body);
+        stored = {
+          id: "k1",
+          name: String(body.name),
+          value: "sk-bf-value",
+          is_active: true,
+          expires_at: String(body.expires_at),
+          delete_after_expire: body.delete_after_expire as boolean | undefined,
+          description: String(body.description),
+        };
+        return stored;
+      },
+      update: async (_id: string, body: Record<string, unknown>) => {
+        updates.push(body);
+        stored = { ...(stored as VirtualKey), ...body, value: "sk-bf-value" } as VirtualKey;
+        return stored as VirtualKey;
+      },
+    };
+
+    await mintIdentityKey({
+      gateway,
+      roleName: "github-omni-pr",
+      keyName: "github-omni-pr:12345",
+      policy: policy as never,
+      expiresAt: "2026-12-19T12:00:00Z",
+      deleteOnExpire: true,
+    });
+    assert.equal(creates[0].delete_after_expire, true);
+
+    // A second job of the same run re-mints: the flag must survive.
+    await mintIdentityKey({
+      gateway,
+      roleName: "github-omni-pr",
+      keyName: "github-omni-pr:12345",
+      policy: policy as never,
+      expiresAt: "2026-12-19T13:00:00Z",
+      deleteOnExpire: true,
+    });
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].delete_after_expire, true);
+  });
+
+  it("clears the flag on a role that does not delete on expiry", async () => {
+    const updates: Record<string, unknown>[] = [];
+    const policy = { provider_configs: [{ provider: "bedrock", allowed_models: ["m"], key_ids: ["*"] }] };
+    const existing: VirtualKey = {
+      id: "k1",
+      name: "bugboss-investigator",
+      value: "sk-bf-value",
+      is_active: false,
+      expires_at: "2027-03-18T12:00:00Z",
+      delete_after_expire: true,
+      description: identityKeyDescription("bugboss-investigator"),
+    };
+    const gateway = {
+      list: async () => ({ keys: [existing], totalCount: 1 }),
+      create: async () => existing,
+      update: async (_id: string, body: Record<string, unknown>) => {
+        updates.push(body);
+        return { ...existing, ...body } as VirtualKey;
+      },
+    };
+    await mintIdentityKey({
+      gateway,
+      roleName: "bugboss-investigator",
+      keyName: "bugboss-investigator",
+      policy: policy as never,
+      expiresAt: "2026-12-19T12:00:00Z",
+    });
+    assert.equal(updates[0].delete_after_expire, null);
   });
 });

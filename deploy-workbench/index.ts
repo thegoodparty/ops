@@ -15,13 +15,14 @@ import { createOauth2ProxyRepository } from "./oauth2-proxy-image";
 import { createBifrostBootstrapRepository } from "./bootstrap-image";
 import { createBifrostGatewayRepository } from "./pg-password-image";
 import { BIFROST_HOSTNAME, createBifrostIngress } from "./ingress";
+import { createWorkbenchOutboundWebIdentity } from "./outbound-web-identity";
 import { createBifrostDatabase } from "./rds";
 import { createBifrostEcs } from "./ecs";
 import { createBifrostDiscovery } from "./discovery";
 import { createBifrostGovernanceParameters } from "./governance-parameters";
 import { createModelMetadataOverridesParameter } from "./model-metadata-parameters";
 import { createBifrostVkMint } from "./bifrost-vk-mint";
-import { createBifrostMintIngress } from "./mint-ingress";
+import { createBifrostInferenceProxy, PROXY_HOSTNAME } from "./inference-proxy";
 import { createBifrostVkJanitor } from "./bifrost-vk-janitor";
 import { WORKBENCH_ALERT_EMAIL } from "./alert-email";
 import { createBifrostGatewayAlarms } from "./alarms";
@@ -391,6 +392,10 @@ export const previewRoleArn = previewRole.arn;
 // in docs/workbench-account.md. That record must be in place before the phase
 // 1 ACM certificate for `bifrost.workbench.goodparty.org` can validate;
 // nothing else in this account needs a name in the production zone.
+const workbenchOutboundWebIdentity = createWorkbenchOutboundWebIdentity({ provider });
+
+export const workbenchIssuer = workbenchOutboundWebIdentity.issuerIdentifier;
+
 const workbenchZone = createWorkbenchZone({ provider });
 
 export const workbenchZoneId = workbenchZone.zoneId;
@@ -684,27 +689,28 @@ const vkMint = createBifrostVkMint({
   // `docs/bifrost-reconciler.md`). Two arguments rather than one object keeps the
   // grant's ARNs bound to the parameters this apply actually creates.
   overridesParameter: governance.overrides,
-  identitiesParameter: governance.identities,
 });
 
 // ---------------------------------------------------------------------------
-// The token door's route.
+// The inference proxy.
 //
-// The second way into the mint: `POST /mint` on the gateway's own hostname,
-// forwarded to the same Lambda as an ALB target, for callers holding a JWT from
-// an issuer the inference identities document trusts. The handler decides
-// whether the token is one of those; the ALB only carries the request. See
-// `mint-ingress.ts` for why the ALB and not a second Function URL, and
-// `bifrost/inference-identities.ts` for the contract.
-const mintIngress = createBifrostMintIngress({
+// The door a caller's identity token goes through: an API Gateway REST API
+// (v1) with response streaming, on its own hostname, in front of a Lambda that
+// verifies the token, resolves the role from the identities document, and
+// forwards the request to Bifrost with a server-side virtual key. See
+// `inference-proxy.ts` for why a REST API and why its own hostname.
+const inferenceProxy = createBifrostInferenceProxy({
   provider,
-  ingress,
-  functionArn: vkMint.tokenFunction.arn,
-  functionName: vkMint.tokenFunction.name,
+  network,
+  zone: workbenchZone,
+  identitiesParameter: governance.identities,
 });
 
-/** The mint's public route, for a human and for a caller's config. */
-export const bifrostMintUrl = `https://${BIFROST_HOSTNAME}/mint`;
+/** The inference proxy's hostname, for a harness config. */
+export const bifrostInferenceProxyHostname = PROXY_HOSTNAME;
+
+/** The proxy API's stage, for a human debugging a 5xx from the console. */
+export const bifrostInferenceProxyStageArn = inferenceProxy.stage.arn;
 
 /** The IAM-gated endpoint step 4 grants people permission to call. */
 export const vkBifrostMintUrl = vkMint.functionUrl;

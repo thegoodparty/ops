@@ -245,7 +245,6 @@ describe("the template, the secret and the logs", () => {
     const environment = vkMintEnvironment();
     assert.deepEqual(Object.keys(environment).sort(), [
       "BIFROST_BASE_URL",
-      "IDENTITIES_PARAMETER_NAME",
       "OVERRIDES_PARAMETER_NAME",
       "READER_ROLE_ARN",
       "READER_SESSION_NAME",

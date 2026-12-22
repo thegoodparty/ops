@@ -135,7 +135,7 @@ export type JanitorDeps = {
     overrides: GovernanceOverrides;
   }>;
   /**
-   * Reads `/bifrost/inference-identities`: the profiles and roles the token
+   * Reads `/bifrost/inference-identities`: the policies and roles the token
    * door mints against, and the document that says which identity keys should
    * exist. Optional so the person-path tests stand alone; absent (or a read
    * that throws), identity keys are skipped and person keys are still

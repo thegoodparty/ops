@@ -38,8 +38,8 @@
 
 import { WORKBENCH_ACCOUNT_ID } from "../../utils/accounts";
 import {
-  identityGovernanceBody,
-  type InferenceProfile,
+  policyGovernanceBody,
+  type InferencePolicy,
 } from "./inference-identities";
 import { isEmailShaped } from "./key-name";
 import {
@@ -156,7 +156,7 @@ const FAILURE_STATUS: Record<MintFailureCode, number> = {
   // A verified token whose (iss, sub) no role names.
   "unknown-identity": 403,
   // A verified token that matches two roles: the document no longer says
-  // which profile applies, so it mints nothing.
+  // which policy applies, so it mints nothing.
   "ambiguous-identity": 403,
 };
 
@@ -311,7 +311,7 @@ export const findExactKey = (
  * match on a later page is still found; a response without `total_count` is
  * treated as one page, which is what the observed response carried.
  */
-const listExactKey = async (
+export const listExactKey = async (
   gateway: VirtualKeyGateway,
   email: string,
 ): Promise<VirtualKey | undefined> => {
@@ -474,7 +474,7 @@ export type IdentityMintResult = {
 };
 
 /**
- * The identity door's mint: a role's key, created already at its profile and
+ * The identity door's mint: a role's key, created already at its policy and
  * with an expiry.
  *
  * Unlike the person path, an existing key's reactivation **sets** the expiry
@@ -487,14 +487,22 @@ export const mintIdentityKey = async (args: {
   gateway: VirtualKeyGateway;
   roleName: string;
   keyName: string;
-  profile: InferenceProfile;
+  policy: InferencePolicy;
   expiresAt: string;
+  /**
+   * Whether the gateway deletes the key once `expires_at` passes. Set for a
+   * role that derives one identity per caller (GitHub PR runs): each run's key
+   * would otherwise accumulate forever in the gateway's table.
+   */
+  deleteOnExpire?: boolean;
 }): Promise<IdentityMintResult> => {
-  const { gateway, roleName, keyName, profile, expiresAt } = args;
+  const { gateway, roleName, keyName, policy, expiresAt } = args;
 
   const settle = async (
     existing: VirtualKey,
   ): Promise<IdentityMintResult> => {
+    const deleteAfterExpire =
+      args.deleteOnExpire === true ? true : null;
     const role = identityKeyRole(existing.description);
     if (role === undefined) {
       throw new MintFailure(
@@ -511,13 +519,15 @@ export const mintIdentityKey = async (args: {
     // Re-minting is how a caller refreshes: the expiry always moves forward,
     // and a key the janitor deactivated is reactivated in the same call.
     const reactivating = existing.is_active !== true;
-    // `delete_after_expire: null` clears any retention timer the janitor set
-    // when the role was retired: an omitted tri-state field keeps the old
-    // `true`, and the reactivated key would then be deleted on schedule.
+    // A role that deletes on expiry keeps that flag on every re-mint: a
+    // re-run or second job of the same run shares the key name, and clearing
+    // the flag there would leave a key nobody ever deletes. Any other role
+    // clears it, so a key the janitor marked for deletion survives a
+    // reactivation (an omitted tri-state field would keep the old `true`).
     const updated = await gateway.update(existing.id, {
       is_active: true,
       expires_at: expiresAt,
-      delete_after_expire: null,
+      delete_after_expire: deleteAfterExpire,
     });
     const value =
       typeof updated.value === "string" && updated.value.length > 0
@@ -539,10 +549,11 @@ export const mintIdentityKey = async (args: {
   let created: VirtualKey;
   try {
     created = await gateway.create({
-      ...identityGovernanceBody(profile),
+      ...policyGovernanceBody(policy),
       description: identityKeyDescription(roleName),
       is_active: true,
       expires_at: expiresAt,
+      ...(args.deleteOnExpire === true ? { delete_after_expire: true } : {}),
       name: keyName,
     });
   } catch (error) {

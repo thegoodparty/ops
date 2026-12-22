@@ -1,43 +1,35 @@
 /**
- * Inference identities: named roles a non-person caller assumes with a signed
- * token, and the Bifrost key governance each role's key carries.
+ * Inference identities: who may mint a Bifrost key with a signed token, and the
+ * governance that key carries. One document, two maps: `policies` and `roles`.
  *
  * The person path (`vk-mint-core.ts`, `docs/bifrost-virtual-keys.md`) is
- * unchanged: a `WorkbenchAccess` session arrives SigV4-signed and gets its
- * own email-named key. This module is the second door for callers that are
- * not a person's AWS session: a GitHub Actions workflow, an AWS role, a
- * Lambda. The caller presents a JWT from its issuer; the mint verifies the
- * signature against that issuer's JWKS and looks the `(iss, sub)` up in this
- * document.
+ * unchanged: a `WorkbenchAccess` session arrives SigV4-signed and gets its own
+ * email-named key. This module is the second door, for callers that hold a
+ * JWT: a GitHub Actions job, an AWS role session, a Google identity. The
+ * caller presents the token; the mint verifies it against the issuer's JWKS
+ * and finds the one role whose issuer and conditions match.
  *
- * A **profile** is governance only: the same fields a per-person override may
- * set (`provider_configs`, `budgets`, `rate_limit`, `calendar_aligned`). There
- * is one `engineers` profile shared by every engineer who can assume the role,
- * not one profile per person.
+ * A **policy** is governance only: `provider_configs`, `budgets`, `rate_limit`,
+ * `calendar_aligned` -- the same fields an override may set. Policies are
+ * referenced by roles and never appear in usage.
  *
- * A **role** is the grant: an issuer, a `sub` matcher, the profile it gets and
- * the lifetime of the key it mints. `keyName` is either a literal (one
- * workload, one key) or a template over the `sub` pattern's capture groups
- * (`"$1"`), which is how a shared role still attributes spend per person: the
- * captured email is the key's name, the same key the person path mints, while
- * every holder gets the role's profile.
+ * A **role** is the identity. It has an issuer, a condition set (what a token
+ * must satisfy to assume it), an optional way to derive an identity from the
+ * token, and the policy its key gets. Attribution is the Bifrost key name:
+ * `{role}` when the role has no identity rule (one identity), or
+ * `{role}:{identity}` (many identities under one policy).
  *
  * Two properties are the point:
  *
  * - **The document is the whole authorisation.** Adding a role is a reviewed
- *   block in a JSON file; nobody can widen their own access by asking, and the
- *   mint holds no second rule.
+ *   block in a committed file; nobody can widen their own access by asking.
  * - **The key name is the reconciler's handle.** A role names its key(s)
- *   deterministically, so the janitor can converge governance onto every
- *   identity key and deactivate one whose role has left the document. A key
- *   named like an email belongs to the person path, so an identity role may
- *   not produce one unless the sub template does it deliberately — see
- *   `resolveKeyName`.
+ *   deterministically, so the janitor converges governance onto every identity
+ *   key and deactivates one whose role has left the document.
  */
 
 import { createPublicKey, verify } from "node:crypto";
 
-import { isEmailShaped } from "./key-name";
 import {
   RECONCILED_FIELDS,
   governanceBody,
@@ -56,69 +48,65 @@ import {
  */
 export const MINT_AUDIENCE = "gp-bifrost-mint";
 
-/** The key every profile body is composed under; never a real person. */
-const PROFILE_KEY = "profile";
+/** The key every policy body is composed under; never a real person. */
+const POLICY_KEY = "policy";
 
-/** A profile is a governance body: the reconciled fields only. */
-export type InferenceProfile = GovernanceOverride;
+/** Identifier constraint for policies and roles. */
+const NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 /**
- * The key name a shared role expands to: the captured subject, which for the
- * engineers role is the person's email. A captured name is governed like a
- * person's key (template + overrides, membership check), not by a profile, so
- * `profile` is omitted on such a role.
+ * Characters a derived key name may hold. Looser than the role-name rule
+ * because an identity is a claim value: an email has `@`, a UUID has hyphens.
  */
-export const CAPTURED_KEY_NAME = "$1";
+const KEY_NAME = /^[a-z0-9:._@+-]+$/;
 
-export type InferenceIdentityRole = {
+/** A policy is a governance body: the reconciled fields only. */
+export type InferencePolicy = GovernanceOverride;
+
+/** One condition on a role: a claim path and the value it must have. */
+export type RoleCondition = {
+  /** Top-level claim (`sub`) or a slash/dot path to a nested one. */
+  claim: string;
+  /** Exact equality (after a string cast). */
+  equals?: string;
+  /** Regular expression matched against the whole value. */
+  matches?: string;
+};
+
+export type InferenceRole = {
   /** The token issuer: an https URL whose OIDC discovery carries a JWKS. */
   issuer: string;
-  /** Exact `sub`, or a pattern matched against the whole `sub`. */
-  sub: string | { pattern: string };
+  /** All must hold for a token to assume the role. */
+  conditions: RoleCondition[];
   /**
-   * The Bifrost key name: a literal (one workload, one key), or `$1` to use
-   * the first capture of the `sub` pattern (the shared engineers role, where
-   * the captured subject is the person's email and the key stays that
-   * person's).
+   * Claim path whose value is this caller's identity, used as the suffix of
+   * the key name (`{role}:{value}`). Omitted: one identity, the role name.
    */
-  keyName: string;
-  /**
-   * Which profile in `profiles` the key's governance comes from. Required for
-   * a literal key name; forbidden when `keyName` is `$1`, because a captured
-   * email-named key is the person key the Function URL door mints, governed
-   * by the template and overrides.
-   */
-  profile?: string;
-  /**
-   * The key's lifetime, a Bifrost duration (`1d`, `12h`, `30s`). Required for
-   * a literal key name; forbidden when `keyName` is `$1`, because the person
-   * key it names expires by membership, not by the clock.
-   */
-  ttl?: string;
+  identity?: string;
+  /** Which policy in `policies` the role's key gets. */
+  policy: string;
+  /** The key's lifetime, a Bifrost duration (`2h`, `24h`). */
+  ttl: string;
 };
 
 export type InferenceIdentitiesDocument = {
-  profiles: Record<string, InferenceProfile>;
-  roles: Record<string, InferenceIdentityRole>;
+  policies: Record<string, InferencePolicy>;
+  roles: Record<string, InferenceRole>;
 };
 
 export type ResolvedIdentity = {
   roleName: string;
-  role: InferenceIdentityRole;
-  /** The role's profile, or `undefined` for a captured (per-person) key. */
-  profile: InferenceProfile | undefined;
+  role: InferenceRole;
+  policy: InferencePolicy;
   keyName: string;
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const TOP_LEVEL_FIELDS = ["$comment", "profiles", "roles"] as const;
-const ROLE_FIELDS = ["issuer", "sub", "keyName", "profile", "ttl"] as const;
-
-const PROFILE_NAME = /^[a-z0-9][a-z0-9-]*$/;
-const ROLE_NAME = /^[a-z0-9][a-z0-9-]*$/;
-const KEY_NAME = /^[a-z0-9][a-z0-9._-]*$/;
+const TOP_LEVEL_FIELDS = ["policies", "roles"] as const;
+const ROLE_FIELDS = ["issuer", "conditions", "identity", "policy", "ttl"] as const;
+const CONDITION_FIELDS = ["claim", "equals", "matches"] as const;
 
 const isHttpsUrl = (value: string): boolean => {
   try {
@@ -130,105 +118,136 @@ const isHttpsUrl = (value: string): boolean => {
 };
 
 /**
- * The `sub` matcher as a regular expression when it is a pattern, or `null`
- * when it is a literal. A pattern must match the whole sub, so anchoring is
- * applied here rather than left to each document's author.
+ * Strip `//` and block comments from JSONC without touching string contents.
+ *
+ * The document is full of `https://` URLs, so a naive regex breaks on the
+ * first issuer. This walks the text, tracking whether it is inside a quoted
+ * string with escapes, and removes comments outside strings.
  */
-export const subPattern = (
-  sub: InferenceIdentityRole["sub"],
-): RegExp | undefined => {
-  if (typeof sub !== "object") return undefined;
-  try {
-    return new RegExp(`^(?:${sub.pattern})$`);
-  } catch {
-    return undefined;
+export const stripJsoncComments = (text: string): string => {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
   }
+  return out;
 };
 
-const KEY_NAME_TEMPLATE = /\$(\d+)/g;
+export const parseInferenceIdentities = (text: string): unknown =>
+  JSON.parse(stripJsoncComments(text));
 
-const checkSub = (
-  value: unknown,
+const checkPolicy = (
+  policy: unknown,
   path: string,
   problems: GovernanceProblem[],
 ): void => {
-  if (typeof value === "string") {
-    if (value.trim() === "") {
-      problems.push({ path, message: "must be a non-empty subject" });
-    }
-    return;
-  }
-  if (!isPlainObject(value) || typeof value.pattern !== "string") {
-    problems.push({
-      path,
-      message:
-        'must be the exact sub string, or { "pattern": "<regular expression>" }',
-    });
-    return;
-  }
-  for (const key of Object.keys(value)) {
-    if (key !== "pattern") {
-      problems.push({
-        path: `${path}.${key}`,
-        message: "is not a field of a sub matcher; only pattern is",
-      });
-    }
-  }
-  try {
-    new RegExp(value.pattern);
-  } catch (error) {
-    problems.push({
-      path: `${path}.pattern`,
-      message: `is not a valid regular expression: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    });
-  }
-};
-
-const checkProfile = (
-  profile: unknown,
-  path: string,
-  problems: GovernanceProblem[],
-): void => {
-  if (!isPlainObject(profile)) {
+  if (!isPlainObject(policy)) {
     problems.push({ path, message: "must be an object of governance fields" });
     return;
   }
-  for (const key of Object.keys(profile)) {
+  for (const key of Object.keys(policy)) {
     if (key === "$comment") continue;
     if (!(RECONCILED_FIELDS as readonly string[]).includes(key)) {
       problems.push({
         path: `${path}.${key}`,
-        message: `is not a governance field a profile sets (${RECONCILED_FIELDS.join(
+        message: `is not a governance field a policy sets (${RECONCILED_FIELDS.join(
           ", ",
-        )}); description and is_active belong to the mint, not the profile`,
+        )})`,
       });
     }
   }
-  if (profile.provider_configs === "inherit") {
+  if (policy.provider_configs === "inherit") {
     problems.push({
       path: `${path}.provider_configs`,
       message:
-        '"inherit" has nothing to inherit from: a profile is the whole provider list, not a delta on a template',
+        '"inherit" has nothing to inherit from: a policy is the whole provider list',
     });
     return;
   }
-  // The field rules are the override validator's own, wrapped under a
-  // placeholder person so the two documents cannot disagree about what a
-  // budget, a provider config or a rate limit may be.
+  // The field rules are the override validator's own: no second transcription
+  // of what a budget, a provider config or a rate limit may be.
   const wrapped = validateGovernanceOverrides({
-    "profile@placeholder.invalid": profile,
+    "policy@placeholder.invalid": policy,
   });
-  const prefix = "profile@placeholder.invalid.";
+  const prefix = "policy@placeholder.invalid.";
   for (const problem of wrapped) {
     problems.push({
       path:
-        problem.path === "profile@placeholder.invalid"
+        problem.path === "policy@placeholder.invalid"
           ? path
           : `${path}.${problem.path.slice(prefix.length)}`,
       message: problem.message,
     });
+  }
+};
+
+const checkCondition = (
+  condition: unknown,
+  path: string,
+  problems: GovernanceProblem[],
+): void => {
+  if (!isPlainObject(condition)) {
+    problems.push({ path, message: "must be an object" });
+    return;
+  }
+  for (const key of Object.keys(condition)) {
+    if (!(CONDITION_FIELDS as readonly string[]).includes(key)) {
+      problems.push({
+        path: `${path}.${key}`,
+        message: `is not a field of a condition (${CONDITION_FIELDS.join(", ")})`,
+      });
+    }
+  }
+  if (typeof condition.claim !== "string" || condition.claim.trim() === "") {
+    problems.push({ path: `${path}.claim`, message: "must name a claim" });
+  }
+  const hasEquals = typeof condition.equals === "string";
+  const hasMatches = typeof condition.matches === "string";
+  if (hasEquals === hasMatches) {
+    problems.push({
+      path,
+      message: "must set exactly one of equals or matches",
+    });
+  }
+  if (hasMatches) {
+    try {
+      new RegExp(condition.matches as string);
+    } catch (error) {
+      problems.push({
+        path: `${path}.matches`,
+        message: `is not a valid regular expression: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      });
+    }
   }
 };
 
@@ -244,27 +263,27 @@ export const validateInferenceIdentities = (
     if (!(TOP_LEVEL_FIELDS as readonly string[]).includes(key)) {
       problems.push({
         path: key,
-        message: `is not a field of the document (profiles, roles)`,
+        message: "is not a field of the document (policies, roles)",
       });
     }
   }
 
-  const profiles = isPlainObject(value.profiles) ? value.profiles : undefined;
-  if (!profiles) {
+  const policies = isPlainObject(value.policies) ? value.policies : undefined;
+  if (!policies) {
     problems.push({
-      path: "profiles",
-      message: "must be an object keyed by profile name",
+      path: "policies",
+      message: "must be an object keyed by policy name",
     });
   } else {
-    for (const [name, profile] of Object.entries(profiles)) {
-      const path = `profiles.${name}`;
-      if (!PROFILE_NAME.test(name)) {
+    for (const [name, policy] of Object.entries(policies)) {
+      const path = `policies.${name}`;
+      if (!NAME.test(name)) {
         problems.push({
           path,
-          message: "is not a profile name (lowercase letters, digits and hyphens)",
+          message: "is not a policy name (lowercase letters, digits and hyphens)",
         });
       }
-      checkProfile(profile, path, problems);
+      checkPolicy(policy, path, problems);
     }
   }
 
@@ -275,10 +294,9 @@ export const validateInferenceIdentities = (
       message: "must be an object keyed by role name",
     });
   } else {
-    const literals = new Map<string, string>();
     for (const [roleName, role] of Object.entries(roles)) {
       const path = `roles.${roleName}`;
-      if (!ROLE_NAME.test(roleName)) {
+      if (!NAME.test(roleName)) {
         problems.push({
           path,
           message: "is not a role name (lowercase letters, digits and hyphens)",
@@ -302,82 +320,39 @@ export const validateInferenceIdentities = (
           message: "must be an https issuer URL",
         });
       }
-      checkSub(role.sub, `${path}.sub`, problems);
-
-      const keyName = role.keyName;
-      if (typeof keyName !== "string" || keyName.trim() === "") {
+      if (!Array.isArray(role.conditions) || role.conditions.length === 0) {
         problems.push({
-          path: `${path}.keyName`,
-          message: "must be the key's name, e.g. \"github-omni-ci\", or $1 to use the captured subject",
-        });
-      } else if (keyName === CAPTURED_KEY_NAME) {
-        if (!subPattern(role.sub as InferenceIdentityRole["sub"])) {
-          problems.push({
-            path: `${path}.keyName`,
-            message:
-              "uses $1 but sub is a literal with nothing to capture; make sub a pattern or keyName a literal",
-          });
-        }
-        if (role.profile !== undefined) {
-          problems.push({
-            path: `${path}.profile`,
-            message:
-              "is not allowed with keyName $1: a captured key is named by the subject (an email), so it is governed per person from the template and the overrides, the same as the Function URL door",
-          });
-        }
-        if (role.ttl !== undefined) {
-          problems.push({
-            path: `${path}.ttl`,
-            message:
-              "is not allowed with keyName $1: the captured key is the person key, which expires by Engineers membership rather than by the clock, the same as the Function URL door",
-          });
-        }
-      } else if (keyName.includes("$")) {
-        problems.push({
-          path: `${path}.keyName`,
-          message: `may only use a capture as the whole name (${CAPTURED_KEY_NAME}); a literal is a fixed key name`,
+          path: `${path}.conditions`,
+          message: "must be a non-empty array of conditions",
         });
       } else {
-        if (isEmailShaped(keyName)) {
+        role.conditions.forEach((condition, index) =>
+          checkCondition(condition, `${path}.conditions[${index}]`, problems),
+        );
+      }
+      if (role.identity !== undefined) {
+        if (typeof role.identity !== "string" || role.identity.trim() === "") {
           problems.push({
-            path: `${path}.keyName`,
-            message:
-              "is email-shaped; an email-named key belongs to the person path (docs/bifrost-virtual-keys.md). Use keyName $1 with a sub pattern that captures the email instead",
-          });
-        } else if (!KEY_NAME.test(keyName)) {
-          problems.push({
-            path: `${path}.keyName`,
-            message:
-              "must be lowercase letters, digits, dots, underscores and hyphens",
-          });
-        } else if (literals.has(keyName)) {
-          problems.push({
-            path: `${path}.keyName`,
-            message: `duplicates the key name ${literals.get(keyName)} uses; one key has one role`,
-          });
-        } else {
-          literals.set(keyName, roleName);
-        }
-        if (typeof role.profile !== "string" || role.profile === "") {
-          problems.push({
-            path: `${path}.profile`,
-            message: "must name a profile in this document",
-          });
-        } else if (profiles && !(role.profile in profiles)) {
-          problems.push({
-            path: `${path}.profile`,
-            message: `names profile "${role.profile}", which this document does not define`,
+            path: `${path}.identity`,
+            message: "must be a claim path",
           });
         }
       }
-
-      if (keyName === CAPTURED_KEY_NAME) {
-        // The profile and ttl checks for a captured key are the refusals above.
-      } else if (typeof role.ttl !== "string") {
+      if (typeof role.policy !== "string" || role.policy === "") {
+        problems.push({
+          path: `${path}.policy`,
+          message: "must name a policy in this document",
+        });
+      } else if (policies && !(role.policy in policies)) {
+        problems.push({
+          path: `${path}.policy`,
+          message: `names policy "${role.policy}", which this document does not define`,
+        });
+      }
+      if (typeof role.ttl !== "string") {
         problems.push({
           path: `${path}.ttl`,
-          message:
-            "is required: an identity key must expire so the caller re-mints with the token instead of holding it forever",
+          message: "is required: an identity key must expire",
         });
       } else {
         const ms = parseBifrostDuration(role.ttl);
@@ -394,10 +369,12 @@ export const validateInferenceIdentities = (
   return problems;
 };
 
-export const checkInferenceIdentities = (text: string): GovernanceProblem[] => {
+export const checkInferenceIdentities = (
+  text: string,
+): GovernanceProblem[] => {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseInferenceIdentities(text);
   } catch (error) {
     return [
       {
@@ -415,24 +392,70 @@ export const formatInferenceIdentityProblems = (
   problems: readonly GovernanceProblem[],
 ): string => problems.map((problem) => `  ${problem.path}: ${problem.message}`).join("\n");
 
-/** The profile as the governance body a create or convergence sends. */
-export const identityGovernanceState = (profile: InferenceProfile) =>
+/** The policy as the governance body a create or convergence sends. */
+export const policyGovernanceState = (policy: InferencePolicy) =>
   governanceDesiredState({
     template: {},
-    overrides: { [PROFILE_KEY]: profile },
-    email: PROFILE_KEY,
+    overrides: { [POLICY_KEY]: policy },
+    email: POLICY_KEY,
   });
 
-export const identityGovernanceBody = (profile: InferenceProfile) =>
-  governanceBody(identityGovernanceState(profile).state);
+export const policyGovernanceBody = (policy: InferencePolicy) =>
+  governanceBody(policyGovernanceState(policy).state);
 
-const matchesSub = (
-  matcher: InferenceIdentityRole["sub"],
-  sub: string,
+/**
+ * A claim's value. A top-level name reads `payload[name]`; a path with dots or
+ * slashes walks nested objects, so `https://sts.amazonaws.com/identity_store_user_id`
+ * works for the STS token's namespaced claim.
+ */
+export const claimValue = (
+  payload: Record<string, unknown>,
+  path: string,
+): string | undefined => {
+  const found = lookupClaim(payload, path);
+  // Numeric claims such as GitHub's `run_id` are legitimate identity values:
+  // accept them as their decimal string rather than refusing the role.
+  if (typeof found === "string") return found;
+  if (typeof found === "number" && Number.isFinite(found)) return String(found);
+  return undefined;
+};
+
+/**
+ * A key can be a full claim name (`sub`) or one that itself contains dots and
+ * slashes (`https://sts.amazonaws.com/`), so a path is resolved by trying each
+ * split point as a key boundary, preferring the whole rest as a single key.
+ */
+const lookupClaim = (value: unknown, path: string): unknown => {
+  if (!isPlainObject(value)) return undefined;
+  if (path in value) return value[path];
+  // A claim name can itself contain dots and slashes (`https://sts.amazonaws.com/`),
+  // so the split point is a key that is a prefix of the whole path, not a
+  // separator position.
+  for (const key of Object.keys(value)) {
+    if (key === "" || !path.startsWith(key)) continue;
+    const rest = path.slice(key.length).replace(/^[./]/, "");
+    if (rest === "") return value[key];
+    const found = lookupClaim(value[key], rest);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+};
+
+const conditionHolds = (
+  condition: RoleCondition,
+  payload: Record<string, unknown>,
 ): boolean => {
-  if (typeof matcher === "string") return matcher === sub;
-  const pattern = subPattern(matcher);
-  return pattern !== undefined && pattern.test(sub);
+  const value = claimValue(payload, condition.claim);
+  if (value === undefined) return false;
+  if (condition.equals !== undefined) return value === condition.equals;
+  if (condition.matches !== undefined) {
+    try {
+      return new RegExp(`^(?:${condition.matches})$`).test(value);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 };
 
 export type RoleResolution =
@@ -442,55 +465,55 @@ export type RoleResolution =
   | { kind: "invalid-key-name" };
 
 /**
- * The role a verified `(iss, sub)` belongs to, with the key name the token
- * expands to. Fail closed: a pair that matches two roles is refused rather
- * than resolved by ordering, and an expansion that is not a valid, non-email
- * key name is refused rather than minted.
+ * The role a verified token belongs to: same issuer, all conditions hold, and
+ * exactly one such role. The key name is `{role}` when the role has no
+ * identity field, or `{role}:{identity claim value}`.
  */
 export const resolveIdentity = (
   document: InferenceIdentitiesDocument,
-  claims: { iss: string; sub: string },
+  payload: Record<string, unknown>,
+  issuer: string,
 ): RoleResolution => {
   const matched = Object.entries(document.roles).filter(
-    ([, role]) => role.issuer === claims.iss && matchesSub(role.sub, claims.sub),
+    ([, role]) =>
+      role.issuer === issuer &&
+      role.conditions.every((condition) => conditionHolds(condition, payload)),
   );
   if (matched.length === 0) return { kind: "none" };
   if (matched.length > 1) {
     return { kind: "ambiguous", roles: matched.map(([name]) => name) };
   }
   const [roleName, role] = matched[0];
-  const profile =
-    role.profile === undefined ? undefined : document.profiles[role.profile];
-  if (role.profile !== undefined && !profile) return { kind: "none" };
+  const policy = document.policies[role.policy];
+  if (!policy) return { kind: "none" };
 
-  const keyName = expandKeyName(role, claims.sub);
-  if (!keyName) return { kind: "invalid-key-name" };
-  return { kind: "matched", identity: { roleName, role, profile, keyName } };
+  let keyName = roleName;
+  if (role.identity !== undefined) {
+    const value = claimValue(payload, role.identity);
+    if (value === undefined || value.trim() === "") {
+      return { kind: "invalid-key-name" };
+    }
+    keyName = `${roleName}:${value}`;
+  }
+  const normalized = keyName.toLowerCase();
+  if (!KEY_NAME.test(normalized)) return { kind: "invalid-key-name" };
+  return { kind: "matched", identity: { roleName, role, policy, keyName: normalized } };
 };
 
 /**
- * The key name a role produces for one sub.
- *
- * A literal is returned as is. `$1` expands to the first capture of the sub
- * pattern, lowercased, and must come out email-shaped: a captured key is a
- * person's key whichever door minted it, so the mint applies the same
- * `Engineers` membership check it applies to the Function URL door.
+ * Whether a key name belongs to a role's key set. A role with no identity rule
+ * owns exactly its role name; a role with one owns `{role}:{anything}`, since
+ * the identity values are not enumerable from the document.
  */
-export const expandKeyName = (
-  role: Pick<InferenceIdentityRole, "sub" | "keyName">,
-  sub: string,
-): string | undefined => {
-  if (role.keyName !== CAPTURED_KEY_NAME) {
-    return KEY_NAME.test(role.keyName) && !isEmailShaped(role.keyName)
-      ? role.keyName
-      : undefined;
-  }
-  const pattern = subPattern(role.sub);
-  if (!pattern) return undefined;
-  const match = pattern.exec(sub);
-  const captured = match?.[1]?.trim().toLowerCase();
-  if (!captured || !isEmailShaped(captured)) return undefined;
-  return captured;
+export const roleOwnsKey = (
+  document: InferenceIdentitiesDocument,
+  roleName: string,
+  keyName: string,
+): boolean => {
+  const role = document.roles[roleName];
+  if (!role) return false;
+  if (role.identity === undefined) return keyName === roleName;
+  return keyName.startsWith(`${roleName}:`);
 };
 
 /** Every issuer the document names, for the mint's allowlist check. */
@@ -499,52 +522,13 @@ export const configuredIssuers = (
 ): string[] =>
   [...new Set(Object.values(document.roles).map((role) => role.issuer))].sort();
 
-/**
- * The role and profile an identity key should hold, by the role name its
- * description carries and the key's name. `undefined` means the role left the
- * document (or no longer owns this name), which is the revocation signal.
- */
-export const roleForIdentityKey = (
-  document: InferenceIdentitiesDocument,
-  roleName: string,
-  keyName: string,
-): { roleName: string; role: InferenceIdentityRole; profile: InferenceProfile } | undefined => {
-  const role = document.roles[roleName];
-  if (!role) return undefined;
-  if (role.keyName !== keyName) return undefined;
-  if (role.profile === undefined) return undefined;
-  const profile = document.profiles[role.profile];
-  if (!profile) return undefined;
-  return { roleName, role, profile };
-};
-
-/** The role that owns a key name, if any. */
-export const roleForKeyName = (
-  document: InferenceIdentitiesDocument,
-  keyName: string,
-):
-  | {
-      roleName: string;
-      role: InferenceIdentityRole;
-      profile: InferenceProfile;
-    }
-  | undefined => {
-  for (const [roleName, role] of Object.entries(document.roles)) {
-    if (role.keyName !== keyName) continue;
-    const profile =
-      role.profile === undefined ? undefined : document.profiles[role.profile];
-    if (profile) return { roleName, role, profile };
-  }
-  return undefined;
-};
-
 /** RFC3339 with a `Z`, no fractional seconds: the shape Bifrost stores. */
 export const rfc3339 = (date: Date): string =>
   date.toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** The key's expiry for one mint. A role always carries a valid ttl. */
 export const identityExpiry = (
-  role: InferenceIdentityRole,
+  role: InferenceRole,
   now: Date,
 ): string | undefined => {
   if (role.ttl === undefined) return undefined;
@@ -708,15 +692,15 @@ type CachedJwks = { at: number; keys: JsonWebKeySet };
 export const JWKS_TTL_MS = 5 * 60 * 1000;
 
 /**
- * The JWKS fetcher, through the issuer's OIDC discovery document and cached
- * per issuer. A failed discovery is not cached, so the next mint retries.
- */
-/**
  * How soon a forced refetch may repeat for one issuer, so a storm of random
  * `kid`s cannot turn into a fetch storm against the issuer.
  */
 export const JWKS_FORCED_REFRESH_MIN_MS = 30 * 1000;
 
+/**
+ * The JWKS fetcher, through the issuer's OIDC discovery document and cached
+ * per issuer. A failed discovery is not cached, so the next mint retries.
+ */
 export const createJwksFetcher = (args: {
   now: () => number;
   fetchJson: (url: string) => Promise<unknown>;
