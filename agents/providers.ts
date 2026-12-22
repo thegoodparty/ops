@@ -106,8 +106,11 @@ export const isBedrockModel = (modelId: string): boolean =>
 // Bifrost's OpenAI-compatible surface answers the OpenAI chat shape, not
 // Bedrock's, so a `bifrost:` id carries no provider options of its own (the
 // cache point below is a Bedrock wire block, not something to send through the
-// proxy). `maxOutputTokensFor` still applies: Opus through Bifrost thinks the
-// same way it does through Bedrock.
+// proxy). Prompt caching still happens: the gateway injects it for Bedrock with
+// `prompt_cache.auto_inject` (a point on the system message and the last one,
+// `config.json`), so the client does not place a cache point and the cache
+// reads are the gateway's. `maxOutputTokensFor` still applies: Opus through
+// Bifrost thinks the same way it does through Bedrock.
 
 // Provider defaults are too low for a long answer or a large tool call:
 // `@ai-sdk/amazon-bedrock` sends no cap at all, and `@ai-sdk/anthropic` falls
