@@ -311,7 +311,7 @@ export const findExactKey = (
  * match on a later page is still found; a response without `total_count` is
  * treated as one page, which is what the observed response carried.
  */
-const listExactKey = async (
+export const listExactKey = async (
   gateway: VirtualKeyGateway,
   email: string,
 ): Promise<VirtualKey | undefined> => {

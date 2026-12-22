@@ -52,6 +52,7 @@ import {
 } from "./inference-proxy-core";
 import {
   MintFailure,
+  listExactKey,
   mintIdentityKey,
   type VirtualKeyGateway,
 } from "./vk-mint-core";
@@ -580,6 +581,49 @@ export const forwardToBifrost = async (args: {
 };
 
 /**
+ * Mint (or reactivate) a role's key only when Bifrost reports it inactive.
+ *
+ * A 403 from Bifrost is ambiguous: an inactive key and a disallowed model or
+ * provider are both 403. This reads the exact key (paging the substring
+ * search the way the mint does, so a name that shares a prefix with others is
+ * still found) and touches nothing unless the key is missing or inactive.
+ * Returns `reactivated: false` when the key is already active, so the caller
+ * knows the 403 was not about the key.
+ */
+export const mintActivation = async (args: {
+  gateway: VirtualKeyGateway;
+  identity: VerifiedIdentity["identity"];
+  expiresAt: string;
+}): Promise<{
+  value: string;
+  action: "created" | "reactivated" | "existing";
+  reactivated?: boolean;
+}> => {
+  const { gateway, identity, expiresAt } = args;
+  const existing = await listExactKey(gateway, identity.keyName);
+  if (existing && existing.is_active === true) {
+    return {
+      value: typeof existing.value === "string" ? existing.value : "",
+      action: "existing",
+      reactivated: false,
+    };
+  }
+  const result = await mintIdentityKey({
+    gateway,
+    roleName: identity.roleName,
+    keyName: identity.keyName,
+    policy: identity.policy,
+    expiresAt,
+    deleteOnExpire: identity.role.identity !== undefined,
+  });
+  return {
+    value: result.key,
+    action: result.action,
+    reactivated: result.action !== "existing",
+  };
+};
+
+/**
  * The deployed Lambda's dependency set, built on the first invocation rather
  * than at module load, so importing this module (in a test, or a bundler) does
  * not read environment variables or construct a client.
@@ -621,37 +665,12 @@ const createRealDeps = (): ProxyDeps => ({
       setupToken,
     });
     if (onlyIfInactive === true) {
-      // Read the key first and touch nothing unless Bifrost says it is
-      // inactive: a 403 is also how Bifrost refuses a disallowed model, and
-      // that case must not rewrite the key or move its expiry.
-      const page = await gateway.list({
-        search: identity.keyName,
-        limit: 50,
-        offset: 0,
+      const result = await mintActivation({
+        gateway,
+        identity,
+        expiresAt,
       });
-      const exact = page.keys.find((key) => key.name === identity.keyName);
-      if (!exact) {
-        const created = await mintIdentityKey({
-          gateway,
-          roleName: identity.roleName,
-          keyName: identity.keyName,
-          policy: identity.policy,
-          expiresAt,
-          deleteOnExpire: identity.role.identity !== undefined,
-        });
-        return {
-          value: created.key,
-          action: created.action,
-          reactivated: true,
-        };
-      }
-      if (exact.is_active === true) {
-        return {
-          value: typeof exact.value === "string" ? exact.value : "",
-          action: "existing",
-          reactivated: false,
-        };
-      }
+      return result;
     }
     const result = await mintIdentityKey({
       gateway,

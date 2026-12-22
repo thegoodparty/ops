@@ -356,6 +356,19 @@ describe("shaping the proxied request", () => {
     });
   });
 
+  it("drops content-encoding, which fetch has already undone, and asks upstream for none", () => {
+    const headers = downstreamHeaders({
+      "content-type": "application/json",
+      "content-encoding": "gzip",
+    });
+    assert.equal(headers["content-encoding"], undefined);
+    const outgoing = upstreamHeaders(
+      { "accept-encoding": "gzip, br", "content-type": "application/json" },
+      "sk-bf-key",
+    );
+    assert.equal(outgoing["accept-encoding"], undefined);
+  });
+
   it("writes the metadata block, eight null bytes, then the payload", () => {
     const prefix = streamPrefix({ statusCode: 200, headers: { a: "b" } });
     assert.equal(prefix, `${JSON.stringify({ statusCode: 200, headers: { a: "b" } })}${STREAM_DELIMITER}`);

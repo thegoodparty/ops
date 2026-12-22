@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync } from "node:crypto";
 
 import {
+  mintActivation,
   proxyRequest,
   writeProxyResponse,
   type DownstreamResponse,
@@ -378,5 +379,137 @@ describe("the proxy's handling of a refused key", () => {
     assert.equal(response.status, 404);
     assert.equal(forwards.length, 0);
     assert.equal(minted(), 0);
+  });
+});
+
+describe("mintActivation: the 403 only-if-inactive adapter", () => {
+  const identity = {
+    roleName: "github-omni-pr",
+    role: {
+      issuer: ISSUER,
+      conditions: [{ claim: "sub", equals: "repo:thegoodparty/omni:pull_request" }],
+      policy: "workload-default",
+      ttl: "2h",
+    },
+    policy: document.policies["workload-default"],
+    keyName: "github-omni-pr",
+  };
+
+  const gateway = (
+    keys: Array<{
+      id: string;
+      name: string;
+      value?: string;
+      is_active?: boolean;
+      description?: string;
+      provider_configs?: unknown;
+      budgets?: unknown;
+    }>,
+    pages?: Record<number, typeof keys>,
+  ) => {
+    const updates: Array<{ id: string; body: Record<string, unknown> }> = [];
+    return {
+      updates,
+      gateway: {
+        list: async ({ offset }: { offset: number }) => ({
+          keys: (pages?.[offset] ?? (offset === 0 ? keys : [])) as never,
+          totalCount: keys.length,
+        }),
+        create: async (body: Record<string, unknown>) => ({
+          id: "created",
+          name: String(body.name),
+          value: KEY_VALUE,
+          is_active: true,
+          description: body.description as string,
+          expires_at: body.expires_at as string,
+        }),
+        update: async (id: string, body: Record<string, unknown>) => {
+          updates.push({ id, body });
+          return {
+            id,
+            name: identity.keyName,
+            value: "sk-bf-value",
+            is_active: true,
+            description: `lambda-managed identity:github-omni-pr`,
+            expires_at: body.expires_at as string,
+          };
+        },
+      } as never,
+    };
+  };
+
+  it("touches nothing when Bifrost reports the key active", async () => {
+    const { gateway: g, updates } = gateway([
+      {
+        id: "k1",
+        name: "github-omni-pr",
+        value: "sk-bf-active",
+        is_active: true,
+        description: "lambda-managed identity:github-omni-pr",
+      },
+    ]);
+    const result = await mintActivation({
+      gateway: g,
+      identity,
+      expiresAt: "2026-12-22T14:00:00Z",
+    });
+    assert.equal(result.reactivated, false);
+    assert.equal(result.action, "existing");
+    assert.equal(updates.length, 0);
+  });
+
+  it("finds the exact key on a later page of a substring search", async () => {
+    const decoy = {
+      id: "k2",
+      name: "github-omni-pr:12",
+      value: "sk-bf-decoy",
+      is_active: true,
+      description: "lambda-managed identity:github-omni-pr",
+    };
+    const exact = {
+      id: "k1",
+      name: "github-omni-pr",
+      value: "sk-bf-active",
+      is_active: true,
+      description: "lambda-managed identity:github-omni-pr",
+    };
+    // First page 50 decoys, exact on the second page.
+    const firstPage = Array.from({ length: 50 }, (_, i) => ({
+      ...decoy,
+      id: `d${i}`,
+      name: `github-omni-pr:1${i}`,
+    }));
+    const { gateway: g, updates } = gateway([...firstPage, exact], {
+      0: firstPage,
+      50: [exact],
+    });
+    const result = await mintActivation({
+      gateway: g,
+      identity,
+      expiresAt: "2026-12-22T14:00:00Z",
+    });
+    assert.equal(result.reactivated, false);
+    assert.equal(updates.length, 0);
+  });
+
+  it("reactivates an inactive key", async () => {
+    const { gateway: g, updates } = gateway([
+      {
+        id: "k1",
+        name: "github-omni-pr",
+        value: "sk-bf-inactive",
+        is_active: false,
+        description: "lambda-managed identity:github-omni-pr",
+      },
+    ]);
+    const result = await mintActivation({
+      gateway: g,
+      identity,
+      expiresAt: "2026-12-22T14:00:00Z",
+    });
+    assert.equal(result.action, "reactivated");
+    assert.equal(result.reactivated, true);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].body.is_active, true);
   });
 });

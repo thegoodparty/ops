@@ -71,6 +71,10 @@ export const MAX_TOKEN_AGE_SECONDS = 60 * 60;
  */
 export const STRIPPED_REQUEST_HEADERS = [
   "authorization",
+  // Ask Bifrost for an uncompressed answer: Node's fetch would decompress it
+  // anyway, and a compressed stream is one more thing between Bifrost and the
+  // caller.
+  "accept-encoding",
   "x-api-key",
   "x-bf-vk",
   "x-goog-api-key",
@@ -93,6 +97,9 @@ export const STRIPPED_RESPONSE_HEADERS = [
   "connection",
   "keep-alive",
   "content-length",
+  // Node's fetch decompresses the body but leaves the header, so copying it
+  // would label plain JSON or SSE as gzip.
+  "content-encoding",
   "set-cookie",
   "proxy-authenticate",
 ] as const;
