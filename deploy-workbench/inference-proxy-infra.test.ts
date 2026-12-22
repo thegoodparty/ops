@@ -14,6 +14,8 @@ import {
   PROXY_INTEGRATION_TIMEOUT_MS,
   PROXY_KEY_TABLE_NAME,
   PROXY_LOG_GROUP_NAME,
+  PROXY_STAGE_BURST_LIMIT,
+  PROXY_STAGE_RATE_LIMIT,
   PROXY_ROLE_NAME,
   PROXY_STAGE_NAME,
   proxyEnvironment,
@@ -155,6 +157,20 @@ describe("the proxy Lambda and its role", () => {
     assert.match(INDEX_SOURCE, /createBifrostInferenceProxy\(\{/);
     assert.match(INDEX_SOURCE, /identitiesParameter:\s*governance\.identities/);
     assert.match(INDEX_SOURCE, /export const bifrostInferenceProxyHostname = PROXY_HOSTNAME/);
+  });
+
+  it("does not cap concurrency below what a role's rate limit can hold open", () => {
+    // A streamed response holds the slot for its whole life; a cap of 40 would
+    // throttle callers the gateway would still serve.
+    assert.doesNotMatch(SOURCE, /reservedConcurrentExecutions/);
+  });
+
+  it("throttles the stage, since the API has no authorizer in front of it", () => {
+    assert.match(SOURCE, /new aws\.apigateway\.MethodSettings\(/);
+    assert.match(SOURCE, /throttlingRateLimit:\s*PROXY_STAGE_RATE_LIMIT/);
+    assert.match(SOURCE, /throttlingBurstLimit:\s*PROXY_STAGE_BURST_LIMIT/);
+    assert.ok(PROXY_STAGE_RATE_LIMIT > 0);
+    assert.ok(PROXY_STAGE_BURST_LIMIT >= PROXY_STAGE_RATE_LIMIT);
   });
 
   it("bundles the proxy handler, not the mint handler", () => {

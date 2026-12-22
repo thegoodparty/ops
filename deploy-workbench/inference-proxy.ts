@@ -44,7 +44,18 @@ export const PROXY_LOG_GROUP_NAME = `/aws/lambda/${PROXY_FUNCTION_NAME}`;
 export const PROXY_LOG_RETENTION_DAYS = 30;
 export const PROXY_TIMEOUT_SECONDS = 900;
 export const PROXY_MEMORY_MB = 512;
-export const PROXY_RESERVED_CONCURRENCY = 40;
+
+/**
+ * No reserved concurrency cap. A streamed model response holds a Lambda slot
+ * for the whole stream (up to 15 minutes), so a fixed cap of 40 would refuse
+ * requests at the gateway while Bifrost would still accept them: one role's
+ * `workload-default` rate limit (600 requests / 5 min) is ~2 req/s, and at
+ * 30-120 s per streamed answer that is tens to hundreds of concurrent streams.
+ * The account's Lambda concurrency is the only ceiling, and the stage's
+ * throttling below is what protects the pool from junk calls.
+ */
+export const PROXY_STAGE_RATE_LIMIT = 50;
+export const PROXY_STAGE_BURST_LIMIT = 100;
 
 export const PROXY_KEY_TABLE_NAME = "bifrost-inference-keys";
 export const PROXY_KEY_TABLE_PK = "pk";
@@ -287,7 +298,6 @@ export const createBifrostInferenceProxy = (args: {
       code: buildProxyCode(),
       timeout: PROXY_TIMEOUT_SECONDS,
       memorySize: PROXY_MEMORY_MB,
-      reservedConcurrentExecutions: PROXY_RESERVED_CONCURRENCY,
       vpcConfig: {
         subnetIds: network.privateSubnetIds,
         securityGroupIds: [securityGroup.id],
@@ -387,6 +397,25 @@ export const createBifrostInferenceProxy = (args: {
       stageName: PROXY_STAGE_NAME,
     },
     { provider },
+  );
+
+  // Stage throttling: the public API has no authorizer (the token is checked
+  // in the Lambda), so a flood of junk calls would otherwise take every
+  // Lambda slot the account has. The limit is a little above the sum of the
+  // committed roles' own Bifrost rate limits, and Bifrost enforces those per
+  // key; this only stops an unauthenticated flood from starving real work.
+  new aws.apigateway.MethodSettings(
+    "bifrostInferenceProxyThrottle",
+    {
+      restApi: restApi.id,
+      stageName: stage.stageName,
+      methodPath: "*/*",
+      settings: {
+        throttlingRateLimit: PROXY_STAGE_RATE_LIMIT,
+        throttlingBurstLimit: PROXY_STAGE_BURST_LIMIT,
+      },
+    },
+    { provider, dependsOn: [stage] },
   );
 
   const certificate = new aws.acm.Certificate(

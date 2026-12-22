@@ -159,7 +159,12 @@ export type ProxyDeps = {
   mint: (args: {
     identity: VerifiedIdentity["identity"];
     expiresAt: string;
-  }) => Promise<{ value: string; action: "created" | "reactivated" | "existing" }>;
+    onlyIfInactive?: boolean;
+  }) => Promise<{
+    value: string;
+    action: "created" | "reactivated" | "existing";
+    reactivated?: boolean;
+  }>;
   /** Forwards one request to Bifrost, streaming the response body. */
   forward: (args: {
     method: string;
@@ -393,7 +398,7 @@ export const proxyRequest = async (
         store: deps.store,
         mint: deps.mint,
         now: deps.now(),
-        forceMint: true,
+        mintIfInactive: true,
       });
       if (resolved.action === "reactivated" || resolved.action === "created") {
         retryKey = resolved.key;
@@ -609,12 +614,45 @@ const createRealDeps = (): ProxyDeps => ({
     now: () => new Date(),
   }),
 
-  mint: async ({ identity, expiresAt }) => {
+  mint: async ({ identity, expiresAt, onlyIfInactive }) => {
     const setupToken = await readSetupToken();
     const gateway: VirtualKeyGateway = createBifrostGateway({
       baseUrl: requireEnv("BIFROST_BASE_URL"),
       setupToken,
     });
+    if (onlyIfInactive === true) {
+      // Read the key first and touch nothing unless Bifrost says it is
+      // inactive: a 403 is also how Bifrost refuses a disallowed model, and
+      // that case must not rewrite the key or move its expiry.
+      const page = await gateway.list({
+        search: identity.keyName,
+        limit: 50,
+        offset: 0,
+      });
+      const exact = page.keys.find((key) => key.name === identity.keyName);
+      if (!exact) {
+        const created = await mintIdentityKey({
+          gateway,
+          roleName: identity.roleName,
+          keyName: identity.keyName,
+          policy: identity.policy,
+          expiresAt,
+          deleteOnExpire: identity.role.identity !== undefined,
+        });
+        return {
+          value: created.key,
+          action: created.action,
+          reactivated: true,
+        };
+      }
+      if (exact.is_active === true) {
+        return {
+          value: typeof exact.value === "string" ? exact.value : "",
+          action: "existing",
+          reactivated: false,
+        };
+      }
+    }
     const result = await mintIdentityKey({
       gateway,
       roleName: identity.roleName,

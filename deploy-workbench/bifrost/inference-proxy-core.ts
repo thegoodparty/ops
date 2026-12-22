@@ -288,15 +288,24 @@ export const resolveBifrostKey = async (args: {
   mint: (args: {
     identity: ResolvedIdentity;
     expiresAt: string;
-  }) => Promise<{ value: string; action: KeyMintAction }>;
+    /** Reactivate an inactive key instead of updating an active one. */
+    onlyIfInactive?: boolean;
+  }) => Promise<{ value: string; action: KeyMintAction; reactivated?: boolean }>;
   now: Date;
   /**
    * Mint a fresh key even if a live one is stored. Set after Bifrost refused
-   * the stored key with a 401 (deactivated by the janitor, deleted by hand, or
-   * reset): `mintIdentityKey` reactivates a deactivated key and returns its
-   * value, so the retry succeeds without a second 401.
+   * the stored key with a 401 (deleted by hand or reset): `mintIdentityKey`
+   * reactivates a deactivated key and returns its value, so the retry succeeds
+   * without a second 401.
    */
   forceMint?: boolean;
+  /**
+   * Mint only if the stored key is not active in Bifrost. Set after a 403,
+   * which is how Bifrost refuses an inactive key *and* a disallowed model: the
+   * key is re-minted (reactivated) only when Bifrost reports it inactive, and
+   * an ordinary model denial leaves the stored key and Bifrost untouched.
+   */
+  mintIfInactive?: boolean;
 }): Promise<{
   key: StoredKey;
   action: KeyMintAction | "stored";
@@ -310,19 +319,25 @@ export const resolveBifrostKey = async (args: {
     );
   }
 
-  if (args.forceMint !== true) {
+  if (args.forceMint !== true && args.mintIfInactive !== true) {
     const stored = await store.get(identity.keyName);
     if (stored && stored.value.length > 0 && isLive(stored.expiresAt, now)) {
       return { key: stored, action: "stored" };
     }
   }
 
-  const minted = await mint({ identity, expiresAt });
+  const minted = await mint({
+    identity,
+    expiresAt,
+    ...(args.mintIfInactive === true ? { onlyIfInactive: true } : {}),
+  });
   const key: StoredKey = {
     value: minted.value,
     expiresAt,
   };
-  await store.put(identity.keyName, key);
+  if (minted.reactivated !== false) {
+    await store.put(identity.keyName, key);
+  }
   return { key, action: minted.action };
 };
 

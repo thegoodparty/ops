@@ -311,7 +311,7 @@ describe("the proxy's handling of a refused key", () => {
     const originalMint = d.mint;
     d.mint = async (args) => {
       const result = await originalMint(args);
-      return { ...result, action: "reactivated" };
+      return { ...result, action: "reactivated", reactivated: true };
     };
     const response = await proxyRequest(gatewayEvent(sign(freshClaims())), d);
     assert.equal(calls, 2);
@@ -322,8 +322,12 @@ describe("the proxy's handling of a refused key", () => {
 
   it("returns Bifrost's own 403, body intact, when the key was not deactivated", async () => {
     let calls = 0;
-    const { d } = deps();
-    d.mint = async () => ({ value: KEY_VALUE, action: "existing" });
+    const { d, puts } = deps();
+    d.mint = async () => ({
+      value: KEY_VALUE,
+      action: "existing",
+      reactivated: false,
+    });
     d.forward = async () => {
       calls += 1;
       return {
@@ -340,9 +344,10 @@ describe("the proxy's handling of a refused key", () => {
       await new Response(response.body!).text(),
       JSON.stringify({ error: "model not allowed" }),
     );
-    // Only the original forward: the forced mint ran but changed nothing, so
-    // no second request was sent.
+    // Only the original forward: the mint saw an active key and changed
+    // nothing, so no second request was sent and nothing was stored.
     assert.equal(calls, 1);
+    assert.deepEqual(puts, {});
   });
 
   it("does not retry twice: a second 401 is returned to the caller", async () => {
