@@ -16,11 +16,13 @@ import type { Prepared, World } from '../types'
 export const REVIEW_DIFF_PATH = '.agent-review.diff'
 
 // The selector is a plain call, not an agent: it reads nothing, has no tools
-// and answers with JSON. Like the judge, its model is fixed and overridable by
-// environment for a caller that cannot reach Bedrock, so the agent's own
-// AGENT_MODEL does not silently change the thing that picks the post-mortems.
+// and answers with JSON. Its model is Sonnet through the same Bifrost workload
+// identity as the reviewer — the proxy, not a key in this process — and is
+// overridable by environment like the judge, so the agent's own AGENT_MODEL
+// does not silently change the thing that picks the post-mortems, and a
+// caller with only Anthropic direct can name `anthropic:...` instead.
 export const POSTMORTEM_SELECTOR_MODEL =
-  process.env.AGENT_SELECTOR_MODEL?.trim() || 'bedrock:global.anthropic.claude-sonnet-5-5'
+  process.env.AGENT_SELECTOR_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-sonnet-5-6'
 
 const selectorModel = (): string => process.env.AGENT_SELECTOR_MODEL?.trim() || POSTMORTEM_SELECTOR_MODEL
 

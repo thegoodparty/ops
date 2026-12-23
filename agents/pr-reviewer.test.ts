@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { gradeReview } from './pr-reviewer/grade'
 import { planCompletion } from './pr-reviewer/on-complete'
 import { replayGating } from './pr-reviewer/decide'
-import { prepareReview } from './pr-reviewer/prepare'
+import { prepareReview, POSTMORTEM_SELECTOR_MODEL } from './pr-reviewer/prepare'
+import { PR_REVIEWER_EVAL_OPT_IN, prReviewerEvalEnabled } from './pr-reviewer/evals'
 import { reviewCases } from './pr-reviewer/cases'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
 import { BundleSchema, ReviewOutputSchema } from './pr-reviewer/schema'
@@ -326,6 +327,26 @@ describe('the agent definition', () => {
   it('keeps the prompt free of tools this runtime does not have', () => {
     assert.doesNotMatch(reviewer.instructions, /mcp__git__/)
     assert.match(reviewer.instructions, /no `Task` tool/)
+  })
+
+  it('is skipped by default and runs only with PR_REVIEWER_EVAL=1', () => {
+    // `npm run agent:eval` globs every agents/**/evals.ts inside a 15-minute CI
+    // job. This suite is 55 cases x 3 attempts of a ~2-minute review each, so it
+    // is opt-in and the CI job stays green and short without it.
+    assert.equal(prReviewerEvalEnabled({}), false)
+    assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '0' }), false)
+    assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '1' }), true)
+    assert.equal(PR_REVIEWER_EVAL_OPT_IN, 'PR_REVIEWER_EVAL=1')
+  })
+
+  it('names a Bifrost workload model, not a direct Bedrock one', () => {
+    // Every agent Lambda and the eval job authenticate to the inference proxy
+    // with their workload identity and the proxy forwards a `bifrost:` id to
+    // Bifrost. A bare `bedrock:` id would bypass the gateway (no rate limit,
+    // no attribution, no rollover retry), and `workload-default` allows
+    // Opus 5.6 and Sonnet 5.6.
+    assert.match(reviewer.model, /^bifrost:bedrock\/global\.anthropic\.claude-opus-5-6$/)
+    assert.match(POSTMORTEM_SELECTOR_MODEL, /^bifrost:bedrock\/global\.anthropic\.claude-sonnet-5-6$/)
   })
 })
 

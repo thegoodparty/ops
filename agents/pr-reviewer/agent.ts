@@ -21,7 +21,7 @@ export default defineAgent({
   description:
     'Reviews a pull request at its pinned head commit and decides whether it must block: findings, plan consistency, and whether a human must look.',
   instructions: PROMPT,
-  model: modelFor('pr-reviewer', 'bedrock:global.anthropic.claude-opus-5-5'),
+  model: modelFor('pr-reviewer', 'bifrost:bedrock/global.anthropic.claude-opus-5-6'),
   input: ReviewInput,
   prepare: (input, ctx) => prepareReview(input, { checkouts: ctx.world.checkouts }),
   output: ReviewOutputSchema,
