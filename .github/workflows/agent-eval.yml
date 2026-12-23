@@ -66,6 +66,7 @@ jobs:
             echo "using Anthropic direct (no GitHub OIDC)"
             export AGENT_MODEL=anthropic:claude-opus-5-6
             export AGENT_JUDGE_MODEL=anthropic:claude-sonnet-5-6
+            export AGENT_SELECTOR_MODEL=anthropic:claude-sonnet-5-6
           else
             echo "::notice::neither a GitHub OIDC token nor ANTHROPIC_API_KEY is available, so the agent evals are skipped."
             exit 0
