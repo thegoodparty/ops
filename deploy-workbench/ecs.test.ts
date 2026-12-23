@@ -2045,9 +2045,9 @@ describe("bifrost ecs", () => {
     // complexity-routing pilot on 2026-12-17 (`model_routers` and the
     // `router-default` alias): 6,138 bytes, 2,054 of headroom; the Fireworks
     // Spot fallback on 2026-12-18 (Spot catalog alias, role rule, router
-    // fallback): 7,241 bytes, 951 of headroom; the 2026-12-23 readdition of
-    // Opus 5.5 beside 5.6 (it needs no data retention agreement): 7,289 bytes,
-    // 903 of headroom. The
+    // fallback): 7,241 bytes, 951 of headroom; the 2026-12-23 removal of
+    // Opus 5.6 (it requires the account's data retention mode to be `aws_review`)
+    // leaves 7,241 bytes, 951 of headroom. The
     // number is asserted rather than left to a comment, because the failure
     // mode of getting it wrong is a rejected `PutParameter` in an apply that
     // has already merged. The step-5 block is the cheapest form it can take —
@@ -2071,8 +2071,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      903,
-      "the 903-byte headroom in the ecs.ts comment block must be the measured one",
+      951,
+      "the 951-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 

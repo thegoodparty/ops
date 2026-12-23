@@ -79,7 +79,7 @@
           "fallbacks": ["fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214-us"]
         },
         { "tier": "MEDIUM", "provider": "bedrock", "model": "global.openai.gpt-6.2-sol", "weight": 1 },
-        { "tier": "COMPLEX", "provider": "bedrock", "model": "global.anthropic.claude-opus-5-6", "weight": 1 }
+        { "tier": "COMPLEX", "provider": "bedrock", "model": "global.anthropic.claude-opus-5-5", "weight": 1 }
       ],
       "routing": {
         "enabled": true,
@@ -176,7 +176,6 @@
           "value": "",
           "models": [
             "global.anthropic.claude-sonnet-5-6",
-            "global.anthropic.claude-opus-5-6",
             "global.anthropic.claude-opus-5-5",
             "global.moonshotai.kimi-k3.1",
             "global.openai.gpt-6.2-sol",

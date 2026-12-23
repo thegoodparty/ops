@@ -8,7 +8,7 @@ import { createBifrost } from './bifrost'
 // One registry: Bifrost (through the inference proxy) for production, Bedrock
 // direct and Anthropic direct only while a caller has a credential for them. An
 // agent names `bifrost:<provider>/<model>` (for example
-// `bifrost:bedrock/global.anthropic.claude-opus-5-6`), or the old
+// `bifrost:bedrock/global.anthropic.claude-opus-5-5`), or the old
 // `bedrock:<model>` / `anthropic:<model>`.
 //
 // The production path is Bifrost, because it is the only one that carries the

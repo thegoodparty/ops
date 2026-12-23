@@ -78,13 +78,13 @@ describe('the bifrost model ids', () => {
     // Bifrost model beneath it. Building the model must not need a credential —
     // the identity token is fetched per request — so this would throw if
     // createBifrost required a key at import time.
-    const model = resolveModel('bifrost:bedrock/global.anthropic.claude-opus-5-6')
+    const model = resolveModel('bifrost:bedrock/global.anthropic.claude-opus-5-5')
     assert.ok(model)
-    assert.equal((model as { modelId?: string }).modelId, 'bedrock/global.anthropic.claude-opus-5-6')
+    assert.equal((model as { modelId?: string }).modelId, 'bedrock/global.anthropic.claude-opus-5-5')
   })
 
   it('gives a bifrost: id the Opus output budget and no Bedrock cache point', async () => {
-    assert.equal(isBedrockModel('bifrost:bedrock/global.anthropic.claude-opus-5-6'), false)
-    assert.equal(maxOutputTokensFor('bifrost:bedrock/global.anthropic.claude-opus-5-6'), OPUS_MAX_OUTPUT_TOKENS)
+    assert.equal(isBedrockModel('bifrost:bedrock/global.anthropic.claude-opus-5-5'), false)
+    assert.equal(maxOutputTokensFor('bifrost:bedrock/global.anthropic.claude-opus-5-5'), OPUS_MAX_OUTPUT_TOKENS)
   })
 })
