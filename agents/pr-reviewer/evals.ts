@@ -4,7 +4,13 @@ import { join } from 'node:path'
 import { gradeReview } from './grade'
 import { defineAgentEvalSuite } from '../eval'
 import reviewer from './agent'
-import { buildCheckout, reviewCases } from './cases'
+import {
+  buildCheckout,
+  prReviewerEvalAttempts,
+  prReviewerEvalEnabled,
+  reviewCases,
+  selectPrReviewerCases,
+} from './cases'
 import { prReviewerTools } from './tools'
 import type { ReviewCase } from './cases'
 import type { ReviewOutput } from './schema'
@@ -54,35 +60,6 @@ const checkFor =
 // has its own model name because the agent's AGENT_MODEL may point at a provider
 // that does not serve Sonnet; set AGENT_SELECTOR_MODEL beside AGENT_MODEL and
 // AGENT_JUDGE_MODEL for a run outside Bifrost's workload identity.
-export const PR_REVIEWER_EVAL_OPT_IN = 'PR_REVIEWER_EVAL=1'
-export const prReviewerEvalEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
-  env.PR_REVIEWER_EVAL === '1'
-
-// A subset is runnable so a short CI job or a local session does not have to pay
-// for all 165 runs: `PR_REVIEWER_EVAL_CASES=a,b` narrows the ids,
-// `PR_REVIEWER_EVAL_ATTEMPTS` overrides the three attempts per case (a case that
-// runs once still fails on a wrong answer, it just cannot see a flake).
-export const selectPrReviewerCases = (
-  all: typeof cases,
-  env: NodeJS.ProcessEnv = process.env,
-): typeof cases => {
-  const ids = (env.PR_REVIEWER_EVAL_CASES ?? '')
-    .split(',')
-    .map((id) => id.trim())
-    .filter(Boolean)
-  return ids.length === 0 ? all : all.filter((entry) => ids.includes(entry.id))
-}
-
-export const prReviewerEvalAttempts = (env: NodeJS.ProcessEnv = process.env): number | undefined => {
-  const raw = env.PR_REVIEWER_EVAL_ATTEMPTS
-  if (raw === undefined || raw.trim() === '') return undefined
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n < 1) {
-    throw new Error(`PR_REVIEWER_EVAL_ATTEMPTS must be a positive integer, got "${raw}"`)
-  }
-  return n
-}
-
 const selected = selectPrReviewerCases(cases)
 const attempts = prReviewerEvalAttempts()
 

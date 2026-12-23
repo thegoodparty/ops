@@ -181,3 +181,36 @@ export const buildCheckout = (
 ): World['checkouts'] => ({
   [entry.request.repo]: materializeCheckout(entry.request, entry.case.source, dir, mirrorDir),
 })
+
+// --- running the suite -------------------------------------------------------
+
+export const PR_REVIEWER_EVAL_OPT_IN = 'PR_REVIEWER_EVAL=1'
+export const prReviewerEvalEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.PR_REVIEWER_EVAL === '1'
+
+// A subset is runnable so a short CI job or a local session does not have to pay
+// for all 165 runs: `PR_REVIEWER_EVAL_CASES=a,b` narrows the ids,
+// `PR_REVIEWER_EVAL_ATTEMPTS` overrides the three attempts per case (a case that
+// runs once still fails on a wrong answer, it just cannot see a flake).
+export const selectPrReviewerCases = (
+  all: ReviewCase[],
+  env: NodeJS.ProcessEnv = process.env,
+): ReviewCase[] => {
+  const ids = (env.PR_REVIEWER_EVAL_CASES ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+  return ids.length === 0 ? all : all.filter((entry) => ids.includes(entry.id))
+}
+
+export const prReviewerEvalAttempts = (env: NodeJS.ProcessEnv = process.env): number | undefined => {
+  const raw = env.PR_REVIEWER_EVAL_ATTEMPTS
+  if (raw === undefined || raw.trim() === '') return undefined
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`PR_REVIEWER_EVAL_ATTEMPTS must be a positive integer, got "${raw}"`)
+  }
+  return n
+}
+
+export const PR_REVIEWER_EVAL_CASES = 'PR_REVIEWER_EVAL_CASES'

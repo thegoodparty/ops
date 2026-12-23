@@ -7,7 +7,12 @@ import { gradeReview } from './pr-reviewer/grade'
 import { planCompletion } from './pr-reviewer/on-complete'
 import { replayGating } from './pr-reviewer/decide'
 import { prepareReview, POSTMORTEM_SELECTOR_MODEL } from './pr-reviewer/prepare'
-import { PR_REVIEWER_EVAL_OPT_IN, prReviewerEvalEnabled } from './pr-reviewer/evals'
+import {
+  PR_REVIEWER_EVAL_OPT_IN,
+  prReviewerEvalAttempts,
+  prReviewerEvalEnabled,
+  selectPrReviewerCases,
+} from './pr-reviewer/cases'
 import { reviewCases } from './pr-reviewer/cases'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
 import { BundleSchema, ReviewOutputSchema } from './pr-reviewer/schema'
@@ -337,6 +342,18 @@ describe('the agent definition', () => {
     assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '0' }), false)
     assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '1' }), true)
     assert.equal(PR_REVIEWER_EVAL_OPT_IN, 'PR_REVIEWER_EVAL=1')
+  })
+
+  it('lets a run pick a subset of cases and a lower attempt count', () => {
+    const all = reviewCases()
+    assert.equal(selectPrReviewerCases(all, {}).length, 55)
+    assert.deepEqual(
+      selectPrReviewerCases(all, { PR_REVIEWER_EVAL_CASES: 'secret-exposure, omni-2713-auth-bypass' }).map((c) => c.id),
+      ['secret-exposure', 'omni-2713-auth-bypass'],
+    )
+    assert.equal(prReviewerEvalAttempts({}), undefined)
+    assert.equal(prReviewerEvalAttempts({ PR_REVIEWER_EVAL_ATTEMPTS: '1' }), 1)
+    assert.throws(() => prReviewerEvalAttempts({ PR_REVIEWER_EVAL_ATTEMPTS: '0' }), /positive integer/)
   })
 
   it('names a Bifrost workload model, not a direct Bedrock one', () => {
