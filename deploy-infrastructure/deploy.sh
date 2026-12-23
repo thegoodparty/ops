@@ -65,8 +65,12 @@ export PULUMI_CONFIG_PASSPHRASE
 
   # The bash tool's image tag: the commit being deployed. A fixed `latest` would
   # leave the runtime's containerUri unchanged on a Dockerfile edit, so the new
-  # image would never reach a session.
-  pulumi config set sandboxImageTag "${IMAGE_TAG:-latest}"
+  # image would never reach a session. Only an apply pushes an image, so only an
+  # apply sets the tag; a preview keeps whatever tag the stack already holds, and
+  # no preview can plan a move to a tag nothing pushed.
+  if [ -n "${IMAGE_TAG:-}" ]; then
+    pulumi config set sandboxImageTag "$IMAGE_TAG"
+  fi
 
   # Set in both modes, not left to the program's default. The config file is
   # local and persists, so a local preview that set `pulumi-preview` and did

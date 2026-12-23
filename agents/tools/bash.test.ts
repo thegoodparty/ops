@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { bashTool, MAX_OUTPUT_BYTES, stopBash } from './bash'
+import { bashTool, MAX_OUTPUT_BYTES, readAgentCoreStream, stopBash } from './bash'
 
 // Against a real docker daemon, so these skip rather than fail where there is
 // none: the eval CI job and a laptop both have one.
@@ -77,7 +77,7 @@ describe('the bash tool', () => {
     const bash = tool('fail')
     try {
       const out = String(await bash.execute!({ command: 'ls /no/such/path' } as never, {} as never))
-      assert.match(out, /exit: 1/)
+      assert.match(out, /exit: [12]\n/)
       assert.match(out, /No such file/)
     } finally {
       await stopBash('fail')
@@ -103,12 +103,21 @@ describe('the bash tool', () => {
     const bash = tool('timeout')
     try {
       const out = String(
-        await bash.execute!({ command: 'sleep 30 && touch /workspace/ran', timeoutMs: 1_000 } as never, {} as never),
+        await bash.execute!({ command: 'sleep 37 && touch /workspace/ran', timeoutMs: 1_000 } as never, {} as never),
       )
       assert.match(out, /exit: 124/)
       assert.match(out, /exceeded 1s/)
       const after = String(await bash.execute!({ command: 'ls /workspace' } as never, {} as never))
       assert.doesNotMatch(after, /ran/)
+      // The whole group is killed, not only the bash the timeout started: a
+      // backgrounded child would otherwise keep the exec pipe open and the box
+      // busy, which is the state the timeout exists to avoid.
+      // Anchored, and with a duration nothing else uses: the container's own
+      // `sleep infinity` is PID 1, and an unanchored grep matches its own line.
+      const stragglers = String(
+        await bash.execute!({ command: "ps -eo args | grep -c '^sleep 37' || true" } as never, {} as never),
+      )
+      assert.match(stragglers.trim(), /\n0$/)
     } finally {
       await stopBash('timeout')
     }
@@ -146,5 +155,62 @@ describe('the bash tool', () => {
     const { stdout } = await run('docker', ['ps', '-a', '--filter', `label=agent-run=${runId}`, '--format', '{{.Names}}'])
     assert.deepEqual(stdout.trim(), '', 'no container was made for an unused tool')
     assert.equal(fetched, 0, 'the checkout was not fetched')
+  })
+})
+
+// The production path's response reading, without AWS. This is the only coverage
+// the AgentCore branch gets before its first real call: the event stream's
+// shape is what the SDK hands back, and a dropped error type would turn a
+// refusal into an empty success the model reads as "printed nothing".
+describe('reading an AgentCore command response', () => {
+  const events = (...list: Record<string, unknown>[]) =>
+    (async function* () {
+      for (const event of list) yield event
+    })() as AsyncIterable<never>
+
+  it('collects both streams and the exit code', async () => {
+    const result = await readAgentCoreStream(
+      events(
+        { chunk: { contentStart: {} } },
+        { chunk: { contentDelta: { stdout: 'out' } } },
+        { chunk: { contentDelta: { stderr: 'err' } } },
+        { chunk: { contentStop: { exitCode: 7, status: 'COMPLETED' } } },
+      ),
+      60_000,
+    )
+    assert.deepEqual(result, { exitCode: 7, stdout: 'out', stderr: 'err' })
+  })
+
+  it('says when the command timed out', async () => {
+    const result = await readAgentCoreStream(
+      events({ chunk: { contentStop: { exitCode: 124, status: 'TIMED_OUT' } } }),
+      60_000,
+    )
+    assert.match(result.stderr, /exceeded 60s and was killed/)
+  })
+
+  it('reports an exit code of -1 when no stop event arrives', async () => {
+    const result = await readAgentCoreStream(events({ chunk: { contentDelta: { stdout: 'x' } } }), 1_000)
+    assert.equal(result.exitCode, -1)
+    assert.equal(result.stdout, 'x')
+  })
+
+  it('throws on every error event type, rather than reading it as an empty success', async () => {
+    const types = [
+      'accessDeniedException',
+      'internalServerException',
+      'resourceNotFoundException',
+      'serviceQuotaExceededException',
+      'throttlingException',
+      'validationException',
+      'runtimeClientError',
+    ]
+    for (const type of types) {
+      await assert.rejects(
+        () => readAgentCoreStream(events({ [type]: { message: 'no' } }), 1_000),
+        /AgentCore refused the command: no/,
+        type,
+      )
+    }
   })
 })

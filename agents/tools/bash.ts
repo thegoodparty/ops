@@ -130,7 +130,10 @@ const dockerBox = async (
         const { stdout, stderr } = await run(
           'docker',
           ['exec', '-w', WORKSPACE, name, 'sh', '-c', dockerExecScript, '--', String(Math.ceil(timeoutMs / 1000)), command],
-          { maxBuffer: 32 * 1024 * 1024 },
+          // A backstop, not the timeout: the in-box timeout is what reports the
+          // reason and leaves the box usable. This only bounds a client that a
+          // wedged exec could otherwise hold open forever.
+          { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs + 30_000 },
         )
         return { exitCode: 0, stdout, stderr }
       } catch (error) {
@@ -156,6 +159,55 @@ const dockerBox = async (
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`
 
+// One InvokeAgentRuntimeCommand response, read into an exit code and two
+// streams. Pure, because it is the part with the branches — seven error event
+// types, a TIMED_OUT stop, a missing stop — and the only way to exercise them
+// before the first real AWS call is to feed it events.
+export const readAgentCoreStream = async (
+  stream: AsyncIterable<EventStreamEvent> | undefined,
+  timeoutMs: number,
+): Promise<ExecResult> => {
+  let stdout = ''
+  let stderr = ''
+  let exitCode = -1
+  let status = 'COMPLETED'
+  for await (const event of stream ?? []) {
+    if (event.chunk?.contentDelta?.stdout) stdout += event.chunk.contentDelta.stdout
+    if (event.chunk?.contentDelta?.stderr) stderr += event.chunk.contentDelta.stderr
+    if (event.chunk?.contentStop) {
+      exitCode = event.chunk.contentStop.exitCode ?? -1
+      status = event.chunk.contentStop.status ?? 'COMPLETED'
+    }
+    // Errors arrive as events on the same stream as the output, so a loop that
+    // only looked for `chunk` would report "printed nothing" for a refusal.
+    const failure =
+      event.accessDeniedException ??
+      event.internalServerException ??
+      event.resourceNotFoundException ??
+      event.serviceQuotaExceededException ??
+      event.throttlingException ??
+      event.validationException ??
+      event.runtimeClientError
+    if (failure) throw new Error(`AgentCore refused the command: ${failure.message ?? JSON.stringify(failure)}`)
+  }
+  if (status === 'TIMED_OUT') stderr += `${stderr ? '\n' : ''}${timeoutNote(timeoutMs)}`
+  return { exitCode, stdout, stderr }
+}
+
+type EventStreamEvent = {
+  chunk?: {
+    contentDelta?: { stdout?: string; stderr?: string }
+    contentStop?: { exitCode?: number; status?: string }
+  }
+  accessDeniedException?: { message?: string }
+  internalServerException?: { message?: string }
+  resourceNotFoundException?: { message?: string }
+  serviceQuotaExceededException?: { message?: string }
+  throttlingException?: { message?: string }
+  validationException?: { message?: string }
+  runtimeClientError?: { message?: string }
+}
+
 const agentCoreBox = async (
   runId: string,
   runtimeArn: string,
@@ -177,31 +229,7 @@ const agentCoreBox = async (
         body: { command, timeout: Math.ceil(timeoutMs / 1000) },
       }),
     )
-    let stdout = ''
-    let stderr = ''
-    let exitCode = -1
-    let status = 'COMPLETED'
-    // Errors arrive as events on the same stream as the output, so a loop that
-    // only looked for `chunk` would report "printed nothing" for a refusal.
-    for await (const event of response.stream ?? []) {
-      if (event.chunk?.contentDelta?.stdout) stdout += event.chunk.contentDelta.stdout
-      if (event.chunk?.contentDelta?.stderr) stderr += event.chunk.contentDelta.stderr
-      if (event.chunk?.contentStop) {
-        exitCode = event.chunk.contentStop.exitCode ?? -1
-        status = event.chunk.contentStop.status ?? 'COMPLETED'
-      }
-      const failure =
-        event.accessDeniedException ??
-        event.internalServerException ??
-        event.resourceNotFoundException ??
-        event.serviceQuotaExceededException ??
-        event.throttlingException ??
-        event.validationException ??
-        event.runtimeClientError
-      if (failure) throw new Error(`AgentCore refused the command: ${failure.message ?? JSON.stringify(failure)}`)
-    }
-    if (status === 'TIMED_OUT') stderr += `${stderr ? '\n' : ''}${timeoutNote(timeoutMs)}`
-    return { exitCode, stdout, stderr }
+    return readAgentCoreStream(response.stream as AsyncIterable<EventStreamEvent> | undefined, timeoutMs)
   }
 
   const stop = async () => {

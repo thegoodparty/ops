@@ -10,7 +10,10 @@
 # a build for it is `docker buildx build --platform linux/arm64`.
 FROM alpine:3.20
 
-RUN apk add --no-cache bash git ripgrep socat
+# coreutils for GNU timeout: busybox's signals only the process it started, so a
+# `sleep 30; echo done` leaves the child running and the pipe open past the
+# deadline. GNU moves the command into its own group and signals the group.
+RUN apk add --no-cache bash git ripgrep socat coreutils
 COPY bash-respond.sh /usr/local/bin/respond
 RUN chmod +x /usr/local/bin/respond && mkdir -p /workspace
 

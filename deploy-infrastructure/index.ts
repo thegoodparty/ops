@@ -232,7 +232,10 @@ const groupSync = createGroupSync({ provider });
 // that is alpine, git and ripgrep. Shared by every agent, so a new agent that
 // needs a shell needs no infrastructure. The runtime ARN is what each agent's
 // role is granted and what `prepare` reads to choose the AgentCore backend.
-const imageTag = new pulumi.Config().require("sandboxImageTag");
+// Unset only before the first apply that pushes one: the config is written by
+// deploy.sh on an apply, from the commit being deployed. A placeholder here is
+// what lets a preview of a stack that has no runtime yet still evaluate.
+const imageTag = config.get("sandboxImageTag") ?? "unset";
 const sandbox = createSandbox({ provider, providerRoleName, imageTag });
 
 const agents = createAgents({ provider, sandboxRuntimeArn: sandbox.runtime.agentRuntimeArn });
