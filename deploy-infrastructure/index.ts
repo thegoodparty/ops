@@ -242,6 +242,9 @@ const agents = createAgents({ provider, sandboxRuntimeArn: sandbox.runtime.agent
 
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 export const sandboxRuntimeArn = sandbox.runtime.agentRuntimeArn;
+// The image the live runtime points at. A preview reads it back so it plans the
+// PR's real diff instead of a move to a tag nothing pushed.
+export const sandboxImageTag = imageTag;
 
 export const groupSyncFunctionName = groupSync.fn.name;
 export const groupSyncParameterName = groupSync.parameter.name;

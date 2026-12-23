@@ -35,7 +35,9 @@ describe("the sandbox deployment", () => {
     );
     assert.equal(sandbox.length, 1, "one sandbox statement");
     const resources = sandbox[0].Resource as string[];
-    assert.equal(resources.every((r) => !r.endsWith("*") || r.includes("/runtime-session/*")), true);
+    // The endpoint qualifier, not a `runtime-session` type: the authorization
+    // reference lists only `runtime` and `runtime-endpoint` for these actions.
+    assert.equal(resources.every((r) => !r.endsWith("*") || r.includes("/runtime-endpoint/*")), true);
     assert.match(resources[0], /^arn:aws:bedrock-agentcore:[^:]+:\d+:runtime\/agent_sandbox-abc123$/);
   });
 
@@ -104,6 +106,9 @@ describe("the sandbox deployment", () => {
     assert.match(workflow, /\$\{GITHUB_SHA\}|\$GITHUB_SHA/);
     const deploySh = readFileSync(join(repoRoot, "deploy-infrastructure", "deploy.sh"), "utf8");
     assert.match(deploySh, /pulumi config set sandboxImageTag/);
+    // A preview has no IMAGE_TAG and must not plan a move to a placeholder: it
+    // reads back the tag the deployed stack holds.
+    assert.match(deploySh, /pulumi stack output sandboxImageTag/);
     // The runtime is the only thing the stack creates for the box: no ECR repo,
     // which would be an empty repository a runtime cannot use.
     const text = source();

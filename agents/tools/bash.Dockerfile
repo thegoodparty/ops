@@ -8,6 +8,10 @@
 #
 # AgentCore runs ARM64 unless the runtime is x86_64 on platform version V2, so
 # a build for it is `docker buildx build --platform linux/arm64`.
+#
+# safe.directory: the docker box bind-mounts a checkout made by the host user
+# while the container runs as root, and alpine's git refuses a repo owned by
+# another uid with "dubious ownership".
 FROM alpine:3.20
 
 # coreutils for GNU timeout: busybox's signals only the process it started, so a
@@ -15,7 +19,8 @@ FROM alpine:3.20
 # deadline. GNU moves the command into its own group and signals the group.
 RUN apk add --no-cache bash git ripgrep socat coreutils
 COPY bash-respond.sh /usr/local/bin/respond
-RUN chmod +x /usr/local/bin/respond && mkdir -p /workspace
+RUN chmod +x /usr/local/bin/respond && mkdir -p /workspace \
+  && git config --system --add safe.directory '*'
 
 WORKDIR /workspace
 EXPOSE 8080

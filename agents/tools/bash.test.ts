@@ -72,6 +72,30 @@ describe('the bash tool', () => {
     }
   })
 
+  it('can read git history in a checkout the host made', async (t) => {
+    if (!available) return t.skip('no docker daemon')
+    // The docker box bind-mounts a checkout the host user owns while the
+    // container runs as root, and alpine's git refuses a repo owned by another
+    // uid unless safe.directory says otherwise. The AgentCore path clones
+    // inside the box, so only this backend had the problem.
+    // A real repo, created the way isomorphic-git leaves one. On OrbStack the
+    // bind mount shows up root-owned, so this does not reproduce the CI runner's
+    // uid mismatch; the assertion is that git history is readable at all, and the
+    // system-wide safe.directory in the image is what makes it so on ext4.
+    const fetch = async (dir: string) => {
+      await run('git', ['init', '-q', dir], { cwd: '/' })
+      await run('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'first'], { cwd: dir })
+    }
+    const bash = tool('git-read', fetch)
+    try {
+      const out = String(await bash.execute!({ command: 'cd /workspace/o/r && git log --oneline -1' } as never, {} as never))
+      assert.match(out, /exit: 0\n[a-f0-9]+ first/)
+      assert.doesNotMatch(out, /dubious ownership/)
+    } finally {
+      await stopBash('git-read')
+    }
+  })
+
   it('reports a failing command exit code and stderr', async (t) => {
     if (!available) return t.skip('no docker daemon')
     const bash = tool('fail')

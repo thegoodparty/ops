@@ -124,7 +124,11 @@ export const agentLambdaPolicy = (agentSecretArn: string, sandboxRuntimeArn?: st
               "bedrock-agentcore:InvokeAgentRuntimeCommand",
               "bedrock-agentcore:StopRuntimeSession",
             ],
-            Resource: [sandboxRuntimeArn, `${sandboxRuntimeArn}/runtime-session/*`],
+            // The runtime ARN and its DEFAULT endpoint: the authorization
+            // reference lists `runtime` and `runtime-endpoint` for both actions,
+            // and there is no `runtime-session` resource type. The command call
+            // sends no qualifier, so it authorizes against .../runtime-endpoint/DEFAULT.
+            Resource: [sandboxRuntimeArn, `${sandboxRuntimeArn}/runtime-endpoint/*`],
           },
         ]
       : []),
