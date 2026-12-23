@@ -129,6 +129,27 @@ export const postReviewOnComplete = async (
   const env = deps.env ?? process.env
   const bundle = ctx.input
   const github = createGitHub(await (deps.token ?? (() => mintToken(env)))())
+
+  // The bundle arrives from whoever invoked the Lambda, and the gate and the
+  // approval rest on it. Re-read the PR's current tip and its changed files
+  // from GitHub and refuse on a mismatch: a caller that sent a `changedFiles`
+  // list omitting a `docs/` or owned path, or a stale `headSha`, gets no
+  // verdict rather than an approval the gate never saw.
+  const current = await github.getPull(bundle.repo, bundle.prNumber)
+  if (current.headSha !== bundle.headSha) {
+    throw new Error(
+      `the bundle is for ${bundle.headSha.slice(0, 7)} but the PR's tip is ${current.headSha.slice(0, 7)}; refusing to post a review of a commit that is not the tip`,
+    )
+  }
+  // The changed-file list the gate reads must be GitHub's, not the caller's.
+  const liveChangedFiles = await github.getChangedFilesNoRenames(bundle.repo, bundle.prNumber)
+  const bundleSet = [...new Set(bundle.changedFiles)].sort().join('\n')
+  const liveSet = [...new Set(liveChangedFiles)].sort().join('\n')
+  if (bundleSet !== liveSet) {
+    throw new Error(
+      'the bundle\'s changed_files do not match the PR\'s changed files on GitHub; refusing to post a review the gate would have decided on an incomplete list',
+    )
+  }
   // The bundle carries the bot's own prior findings (path, line, category,
   // body), which is enough to match a re-emitted finding to the one it
   // continues and keep it off the inline list. Identity is derived here so the
@@ -169,7 +190,19 @@ export const postReviewOnComplete = async (
   // A review of a sha that is no longer the tip is superseded: the author has
   // moved on and the next run covers the new tip. Posting it would attach
   // findings to code nobody is looking at, so record the status and stop.
-  const liveBeforePost = await github.getHeadSha(bundle.repo, bundle.prNumber).catch(() => bundle.headSha)
+  //
+  // A failed lookup is not "the tip has not moved": a 5xx, a secondary rate
+  // limit or a network error would otherwise post the review (or an approval)
+  // for a commit the bot did not review. Fail closed, like the gate does, and
+  // leave the sha's status pending so the next run picks it up.
+  let liveBeforePost: string
+  try {
+    liveBeforePost = await github.getHeadSha(bundle.repo, bundle.prNumber)
+  } catch (error) {
+    throw new Error(
+      `could not read the PR's live tip before posting: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
   if (liveBeforePost !== bundle.headSha) {
     await github.postStatus(bundle.repo, bundle.headSha, {
       state: 'success',
@@ -198,9 +231,18 @@ export const postReviewOnComplete = async (
     description: completion.decision.action === 'approve' ? 'Approved' : `Commented: ${completion.inline.length} finding(s)`,
   })
   // The tip moving while the review was in flight makes an approval stale; the
-  // next review covers the new commit.
+  // next review covers the new commit. A failed lookup is not "the tip has not
+  // moved": on an approval, throw so the caller records the failure rather than
+  // leaving an approval on a commit nobody checked.
   if (completion.decision.action === 'approve' && posted.reviewId) {
-    const live = await github.getHeadSha(bundle.repo, bundle.prNumber).catch(() => bundle.headSha)
+    let live: string
+    try {
+      live = await github.getHeadSha(bundle.repo, bundle.prNumber)
+    } catch (error) {
+      throw new Error(
+        `approved ${bundle.headSha.slice(0, 7)} but could not read the live tip to check it did not move: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
     if (live !== bundle.headSha) {
       await github.dismissReview(
         bundle.repo,

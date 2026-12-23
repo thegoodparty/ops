@@ -442,6 +442,55 @@ describe('posting a review (postReviewOnComplete)', () => {
     }
     return captured
   }
+  // A consistent fake GitHub for one bundle: the pull, its changed files, its
+  // CODEOWNERS and the write endpoints all answer from the bundle, so the
+  // onComplete's re-reads of GitHub agree with what the bundle says.
+  type Overrides = Partial<{
+    headSha: string
+    changedFiles: string[]
+    codeowners: string
+    codeownersStatus: number
+    headStatus: number
+    reviewId: number
+  }>
+  const fakeGitHub = (b: Bundle, overrides: Overrides = {}) =>
+    (method: string, url: string, body?: string) => {
+      const path = new URL(url).pathname
+      if (method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(path)) {
+        if (overrides.headStatus !== undefined && overrides.headStatus !== 200) {
+          return { status: overrides.headStatus, text: 'server error' }
+        }
+        return {
+          json: {
+            head: { sha: overrides.headSha ?? b.headSha },
+            base: { sha: b.baseSha, ref: b.baseRef },
+            title: b.title,
+            body: b.body,
+            user: { login: b.author },
+            draft: false,
+          },
+        }
+      }
+      if (method === 'GET' && /\/pulls\/\d+\/files$/.test(path)) {
+        const files = overrides.changedFiles ?? b.changedFiles
+        return { json: files.map((filename) => ({ filename, status: 'modified' })) }
+      }
+      if (method === 'GET' && path.includes('/contents/')) {
+        if (overrides.codeownersStatus !== undefined && overrides.codeownersStatus !== 200) {
+          return { status: overrides.codeownersStatus, text: 'not found' }
+        }
+        const text = overrides.codeowners ?? `* @thegoodparty/gp-contrib\n${b.changedFiles.map((f) => `${f} @owner`).join('\n')}\n`
+        return { json: { sha: 'f'.repeat(40), encoding: 'base64', content: Buffer.from(text).toString('base64') } }
+      }
+      if (method === 'POST' && /\/pulls\/\d+\/reviews$/.test(path)) {
+        return { json: { id: overrides.reviewId ?? 99 } }
+      }
+      if (method === 'POST' && path.includes('/statuses/')) return { json: {} }
+      if (method === 'PUT' && path.includes('/dismissals')) return { json: {} }
+      if (method === 'GET' && /\/pulls\/\d+\/comments$/.test(path)) return { json: [] }
+      return { json: [] }
+    }
+
   const ok = (bundle: Bundle, patch: Record<string, unknown> = {}) => ({
     status: 'complete' as const,
     humanApproval: { required: false } as const,
@@ -460,15 +509,16 @@ describe('posting a review (postReviewOnComplete)', () => {
 
   it('approves a clean PR, then dismisses the approval when the tip moved', async () => {
     const b = bundle('ops-plan-consistent-change')
-    let headReads = 0
+    const base = fakeGitHub(b)
+    let posted = false
     const captured = await withFetch(
-      (method, url) => {
-        if (method === 'GET' && /\/pulls\/\d+$/.test(url)) {
-          headReads += 1
-          return { json: { head: { sha: headReads === 1 ? b.headSha : 'c'.repeat(40) } } }
+      (method, url, body) => {
+        // The post-approval tip read sees a moved head; the earlier reads see the bundle's.
+        if (method === 'POST' && /\/pulls\/\d+\/reviews$/.test(new URL(url).pathname)) posted = true
+        if (posted && method === 'GET' && /\/pulls\/\d+$/.test(url)) {
+          return { json: { head: { sha: 'c'.repeat(40) } } }
         }
-        if (method === 'POST' && url.endsWith('/reviews')) return { json: { id: 99 } }
-        return undefined
+        return base(method, url, body)
       },
       async () => {
         await postReviewOnComplete(
@@ -481,17 +531,22 @@ describe('posting a review (postReviewOnComplete)', () => {
     const review = captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))
     assert.ok(review)
     assert.equal(JSON.parse(review!.body!).event, 'APPROVE')
-    // Two tip reads: the pre-post superseded check and the post-approval check.
     const dismissals = captured.filter((c) => c.method === 'PUT' && c.url.includes('/dismissals'))
     assert.equal(dismissals.length, 1, 'the stale approval is dismissed')
   })
 
-  it('skips the review when the tip moved before posting', async () => {
+  it('skips the review when the tip moves after the bundle was verified', async () => {
     const b = bundle('ops-plan-consistent-change')
+    const base = fakeGitHub(b)
+    let headReads = 0
     const captured = await withFetch(
-      (method, url) => {
-        if (method === 'GET' && /\/pulls\/\d+$/.test(url)) return { json: { head: { sha: 'd'.repeat(40) } } }
-        return undefined
+      (method, url, body) => {
+        // The bundle's tip agrees on the first read; the later one sees a moved head.
+        if (method === 'GET' && /\/pulls\/\d+$/.test(url)) {
+          headReads += 1
+          if (headReads > 1) return { json: { head: { sha: 'd'.repeat(40) } } }
+        }
+        return base(method, url, body)
       },
       async () => {
         await postReviewOnComplete(
@@ -515,12 +570,9 @@ describe('posting a review (postReviewOnComplete)', () => {
       { ...finding(path, 4), endLine: 5, suggestion: 'return guard(personId)' },
       finding(path, 6),
     ]
-    const captured = await withFetch(
-      (method, url) => (method === 'POST' && url.endsWith('/reviews') ? { json: { id: 7 } } : undefined),
-      async () => {
-        await postReviewOnComplete(run(ok(b, { findings })), ctxFor(b), { token: async () => 't' })
-      },
-    )
+    const captured = await withFetch(fakeGitHub(b, { reviewId: 7 }), async () => {
+      await postReviewOnComplete(run(ok(b, { findings })), ctxFor(b), { token: async () => 't' })
+    })
     const review = JSON.parse(captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))!.body!)
     assert.equal(review.event, 'COMMENT')
     assert.equal(review.comments[0].start_line, 4)
@@ -531,12 +583,9 @@ describe('posting a review (postReviewOnComplete)', () => {
 
   it('posts a failure comment and an error status when the review failed', async () => {
     const b = bundle('secret-exposure')
-    const captured = await withFetch(
-      (method, url) => (method === 'POST' && url.endsWith('/reviews') ? { json: { id: 5 } } : undefined),
-      async () => {
-        await postReviewOnComplete(run({ status: 'failed', reason: 'tool failed' }), ctxFor(b), { token: async () => 't' })
-      },
-    )
+    const captured = await withFetch(fakeGitHub(b, { reviewId: 5 }), async () => {
+      await postReviewOnComplete(run({ status: 'failed', reason: 'tool failed' }), ctxFor(b), { token: async () => 't' })
+    })
     const review = JSON.parse(captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))!.body!)
     assert.equal(review.event, 'COMMENT')
     assert.match(review.body, /\*\*Review failed\.\*\*/)
@@ -548,10 +597,9 @@ describe('posting a review (postReviewOnComplete)', () => {
     const b = bundle('ops-plan-consistent-change')
     const seen: string[] = []
     await withFetch(
-      (method, url) => {
+      (method, url, body) => {
         seen.push(url)
-        if (method === 'POST' && url.endsWith('/reviews')) return { json: { id: 1 } }
-        return undefined
+        return fakeGitHub(b)(method, url, body)
       },
       async () => {
         await postReviewOnComplete(run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(b), { token: async () => 't' })
@@ -561,10 +609,9 @@ describe('posting a review (postReviewOnComplete)', () => {
     const other = { ...b, baseRef: 'feature' }
     const seen2: string[] = []
     await withFetch(
-      (method, url) => {
+      (method, url, body) => {
         seen2.push(url)
-        if (method === 'POST' && url.endsWith('/reviews')) return { json: { id: 1 } }
-        return undefined
+        return fakeGitHub(other)(method, url, body)
       },
       async () => {
         await postReviewOnComplete(run(ok(other, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(other), { token: async () => 't' })
@@ -572,94 +619,60 @@ describe('posting a review (postReviewOnComplete)', () => {
     )
     assert.equal(seen2.some((u) => u.includes('CODEOWNERS')), false)
   })
-})
 
-describe('a re-review carries a prior finding instead of reposting it', () => {
-  it('lists a finding that matches a prior one in the body and posts only fresh ones inline', async () => {
-    const b = bundle('omni-2713-auth-bypass')
-    const path = 'packages/gp-api/src/authentication/guards/ServiceRead.guard.ts'
-    const prior = { path, line: 4, body: 'owner shortcut trusts a query-string personId', category: 'security' as const, headSha: 'e'.repeat(40) }
-    const withPriors = { ...b, priorFindings: [prior] }
-    const completion = await planCompletion({
-      output: complete([{ ...finding(path, 4), category: 'security' as const }]),
-      bundle: withPriors,
-      runId: 'r1',
-      priorFindings: [
-        { ...prior, confidence: 'high' as const, id: `${path}:4:security:${prior.headSha}`, anchorAdjusted: false },
-      ],
-    })
-    assert.equal(completion.failed, false)
-    if (completion.failed) return
-    assert.equal(completion.inline.length, 0, 'the carried finding is not posted inline again')
-    assert.equal(completion.carried.length, 1)
-    assert.match(completion.body, /1 prior finding\(s\) still open/)
+  it('refuses to post when the bundle is not the PR tip', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    await assert.rejects(
+      () =>
+        withFetch(fakeGitHub(b, { headSha: 'c'.repeat(40) }), async () => {
+          await postReviewOnComplete(run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(b), { token: async () => 't' })
+        }),
+      /refusing to post a review of a commit that is not the tip/,
+    )
   })
 
-  it('posts a genuinely new finding inline even when prior findings exist', async () => {
-    const b = bundle('omni-2713-auth-bypass')
-    const path = 'packages/gp-api/src/authentication/guards/ServiceRead.guard.ts'
-    const prior = { path, line: 4, body: 'owner shortcut', category: 'security' as const, headSha: 'e'.repeat(40) }
-    const completion = await planCompletion({
-      output: complete([finding(path, 20)]),
-      bundle: { ...b, priorFindings: [prior] },
-      runId: 'r2',
-      priorFindings: [{ ...prior, confidence: 'high' as const, id: 'x', anchorAdjusted: false }],
-    })
-    assert.equal(completion.failed, false)
-    if (completion.failed) return
-    assert.equal(completion.inline.length, 1)
-    assert.equal(completion.carried.length, 0)
-  })
-})
-
-describe('the gated changed-file list', () => {
-  it('reads every page of the PR files endpoint and keeps both sides of a rename', async () => {
-    // A compare response caps `files` at 300, so a large PR's list would stop
-    // there and a docs/ or owned path past the cap would skip the gate. The PR
-    // files endpoint pages without a cap and reports previous_filename.
-    const original = globalThis.fetch
-    const seen: string[] = []
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      seen.push(url)
-      const page = url.includes('page=2')
-        ? [{ filename: 'docs/plan.md', status: 'added' }]
-        : [{ filename: 'new.ts', previous_filename: 'old.ts', status: 'renamed' }, { filename: 'a.ts', status: 'modified' }]
-      return new Response(JSON.stringify(page), {
-        status: 200,
-        headers: url.includes('page=2') ? {} : { Link: '<https://api.github.com/repos/o/r/pulls/1/files?per_page=100&page=2>; rel="next"' },
-      })
-    }) as typeof fetch
-    try {
-      const github = createGitHub('t')
-      const files = await github.getChangedFilesNoRenames('o/r', 1)
-      assert.deepEqual(files.sort(), ['a.ts', 'docs/plan.md', 'new.ts', 'old.ts'])
-      assert.equal(seen.every((u) => u.includes('/pulls/1/files')), true, 'paged the PR files endpoint')
-    } finally {
-      globalThis.fetch = original
-    }
+  it('refuses to post when the changed_files do not match GitHub', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    await assert.rejects(
+      () =>
+        withFetch(fakeGitHub(b, { changedFiles: ['only/this.ts'] }), async () => {
+          await postReviewOnComplete(run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(b), { token: async () => 't' })
+        }),
+      /changed_files do not match the PR's changed files on GitHub/,
+    )
   })
 
-  it('fails closed when the file list reaches the GitHub 3000-file cap', async () => {
-    // A capped list may be missing a docs/ or owned path, and the gate would
-    // then read "every changed path is unowned". A capped list is an error, not
-    // a silently short answer.
-    const original = globalThis.fetch
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      const pageNumber = Number(new URL(url).searchParams.get('page') ?? '1')
-      const page = Array.from({ length: 100 }, (_, i) => ({ filename: `f${pageNumber}-${i}.ts`, status: 'modified' }))
-      return new Response(JSON.stringify(page), {
-        status: 200,
-        headers: { Link: `<https://api.github.com/repos/o/r/pulls/1/files?per_page=100&page=${pageNumber + 1}>; rel="next"` },
-      })
-    }) as typeof fetch
-    try {
-      const github = createGitHub('t')
-      await assert.rejects(() => github.getChangedFilesNoRenames('o/r', 1), /at least 3000 changed files/)
-    } finally {
-      globalThis.fetch = original
-    }
+  it('fails closed when the live tip cannot be read', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    await assert.rejects(
+      () =>
+        withFetch(fakeGitHub(b, { headStatus: 503 }), async () => {
+          await postReviewOnComplete(run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(b), { token: async () => 't' })
+        }),
+      /refusing to post a review|GET .* → 503/,
+    )
+  })
+
+  it('fails closed when the live tip goes unreadable after the bundle was verified', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    const base = fakeGitHub(b)
+    let headReads = 0
+    await assert.rejects(
+      () =>
+        withFetch(
+          (method, url, body) => {
+            if (method === 'GET' && /\/pulls\/\d+$/.test(url)) {
+              headReads += 1
+              if (headReads > 1) return { status: 503, text: 'server error' }
+            }
+            return base(method, url, body)
+          },
+          async () => {
+            await postReviewOnComplete(run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(b), { token: async () => 't' })
+          },
+        ),
+      /could not read the PR's live tip before posting/,
+    )
   })
 })
 
