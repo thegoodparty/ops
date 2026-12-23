@@ -109,7 +109,7 @@ jobs:
             echo "using Bifrost through the inference proxy (GitHub OIDC)"
           elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then
             echo "using Anthropic direct (no GitHub OIDC)"
-            export AGENT_MODEL=anthropic:claude-opus-5-6
+            export AGENT_MODEL=anthropic:claude-opus-5-5
             export AGENT_JUDGE_MODEL=anthropic:claude-sonnet-5-6
             export AGENT_SELECTOR_MODEL=anthropic:claude-sonnet-5-6
           else

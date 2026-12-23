@@ -374,7 +374,7 @@ describe('the agent definition', () => {
     // Bifrost. A bare `bedrock:` id would bypass the gateway (no rate limit,
     // no attribution, no rollover retry), and `workload-default` allows
     // Opus 5.6 and Sonnet 5.6.
-    assert.match(reviewer.model, /^bifrost:bedrock\/global\.anthropic\.claude-opus-5-6$/)
+    assert.match(reviewer.model, /^bifrost:bedrock\/global\.anthropic\.claude-opus-5-5$/)
     assert.match(POSTMORTEM_SELECTOR_MODEL, /^bifrost:bedrock\/global\.anthropic\.claude-sonnet-5-6$/)
   })
 })
