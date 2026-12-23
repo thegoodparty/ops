@@ -122,6 +122,10 @@ export const runAgent = async <Input, Prompt, Output>(
   // handler that throws does not make the verdict wrong; it does make the run
   // failed, because nothing was reported. Returns an optional override: an
   // `error_on_complete` failure replaces whatever `result` was.
+  //
+  // When `result` was already a failure, its cause is kept in the override's
+  // message: nothing else records it (`logRunEnd` and the Lambda return only
+  // the reason), and a failed report must not hide why the run failed first.
   const report = async (
     result: CompletedRun<Output> | FailedRun,
     worldForReport: World,
@@ -131,10 +135,14 @@ export const runAgent = async <Input, Prompt, Output>(
       await agent.onComplete(result, contextFor(runId, parsedInput.data, worldForReport, log))
       return undefined
     } catch (error) {
+      const original =
+        'status' in result && result.status === 'failed'
+          ? `${result.reason}: ${result.message}; `
+          : ''
       return {
         status: 'failed',
         reason: 'error_on_complete',
-        message: `onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
+        message: `${original}onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
         usage: result.usage,
         steps: result.steps,
       }

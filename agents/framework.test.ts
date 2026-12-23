@@ -443,6 +443,28 @@ describe('onComplete', () => {
     assert.deepEqual(seen, { status: 'failed', reason: 'error_prepare' })
   })
 
+  it('keeps the original failure in the message when onComplete throws', async () => {
+    // A run that fails in prepare and then fails to report must still say why it
+    // failed first: nothing else carries that cause.
+    const agent = fakeAgent('prepare-fails-report-fails', {
+      prepare: () => {
+        throw new Error('the checkout fetch failed')
+      },
+      onComplete: () => {
+        throw new Error('github is down')
+      },
+    })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    if (result.status !== 'failed') return
+    assert.equal(result.reason, 'error_on_complete')
+    assert.match(result.message, /error_prepare: prepare failed: the checkout fetch failed/)
+    assert.match(result.message, /onComplete failed: github is down/)
+  })
+
   it('runs with the failed result when the model cannot answer', async () => {
     // A run that failed before answering (a cap, a refusal, a schema failure)
     // still reports: the check would otherwise sit pending and no human would
