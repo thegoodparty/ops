@@ -71,6 +71,20 @@ describe("the sandbox deployment", () => {
     assert.match(text, /maxLifetime: 3600/);
   });
 
+  it("gives the aws-native resource an aws-native provider", () => {
+    // An `aws.Provider` handed to an `aws-native` resource fails the preview
+    // with "Resource type 'aws-native:bedrockagentcore:Runtime' not found":
+    // the engine resolves the resource's type in the plugin its provider names,
+    // and the aws plugin has no bedrockagentcore types. The native provider is
+    // its own plugin and repeats the same assume-role hop.
+    const text = source();
+    assert.match(text, /new awsNative\.Provider\(/);
+    assert.match(text, /assumeRole: \{/);
+    assert.match(text, /\{ provider: nativeProvider/);
+    // Never the aws provider on the runtime resource.
+    assert.doesNotMatch(text, /runtime[\s\S]{0,2000}\{ provider: args\.provider/);
+  });
+
   it("is the same Dockerfile the local sandbox runs", () => {
     // One image, two places. If the deploy built a different Dockerfile the
     // local backend would stop being a test of what production runs.

@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import * as aws from "@pulumi/aws";
 import * as awsNative from "@pulumi/aws-native";
+import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 
 // The box the agents' bash tool runs in, in production.
 //
@@ -22,8 +23,9 @@ export const SANDBOX_RUNTIME_NAME = "agent-sandbox";
  * The sandbox's IAM actions, and nothing more.
  *
  * InvokeAgentRuntimeCommand runs a command in a session; StopRuntimeSession
- * ends it. There is no InvokeAgentRuntime grant: agents run commands, never the
- * container's `/invocations` route, which exists only to satisfy the contract.
+ * ends it. There is no Bedrock AgentCore invoke-runtime grant: agents run
+ * commands, never the container's `/invocations` route, which exists only to
+ * satisfy the contract.
  *
  * Scoped to the runtime ARN by the caller. No wildcard: `bedrock-agentcore:*`
  * would match the workbench's web-search tool and every other runtime in the
@@ -34,13 +36,13 @@ export const SANDBOX_ACTIONS = [
   "bedrock-agentcore:StopRuntimeSession",
 ];
 
-/** A runtime ARN, from the runtime's name and id. */
 export interface CreateSandboxArgs {
   provider: aws.Provider;
-  // The aws-native provider, which is where the AgentCore Runtime resource lives
-  // until @pulumi/aws publishes one. Passed explicitly for the same reason as
-  // every other resource in this tree: deploy.sh disables the default provider.
-  nativeProvider?: awsNative.Provider;
+  // The role the provider assumes, so the aws-native provider assumes the same
+  // one. deploy.sh disables the default aws provider and each stack's provider
+  // does one assume-role hop; the native provider is a separate plugin and
+  // cannot reuse the aws one, so it repeats the hop.
+  providerRoleName: string;
   // The image tag. A new code artifact is a new image, and the runtime version
   // follows it.
   imageTag?: string;
@@ -87,6 +89,21 @@ export const createSandbox = (args: CreateSandboxArgs) => {
     { provider },
   );
 
+  // AgentCore Runtime is an AWS Cloud Control resource: the classic `aws`
+  // provider has no resource for it, so this one is an `aws-native` resource
+  // and needs the aws-native provider. That provider is a different plugin and
+  // an `aws.Provider` cannot be handed to it — the engine looks the resource
+  // type up in whichever plugin the provider names, and an aws provider has no
+  // `bedrockagentcore` types at all.
+  const nativeProvider = new awsNative.Provider(`${SANDBOX_RUNTIME_NAME}-native`, {
+    region: "us-west-2",
+    assumeRole: {
+      roleArn: `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/${args.providerRoleName}`,
+      sessionName: "pulumi-deploy-infrastructure-native",
+    },
+    allowedAccountIds: [INFRASTRUCTURE_ACCOUNT_ID],
+  });
+
   const runtime = new awsNative.bedrockagentcore.Runtime(
     SANDBOX_RUNTIME_NAME,
     {
@@ -115,7 +132,7 @@ export const createSandbox = (args: CreateSandboxArgs) => {
       },
       roleArn: executionRole.arn,
     },
-    { provider: args.nativeProvider ?? provider },
+    { provider: nativeProvider, dependsOn: [repository] },
   );
 
   return { repository, executionRole, runtime };
