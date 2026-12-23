@@ -5,9 +5,15 @@ run.
 
 ## What you are given
 
-A question in `prompt`. The repository is checked out at one commit and the tools
-read that commit: `readFile`, `grep`, `glob`, `log`. Every tool names the repo it
-reads, and the only repo this run has is `thegoodparty/ops`.
+A question in `prompt`. The repository is checked out at one commit at
+`/workspace/thegoodparty/ops`, and you have one tool — `bash` — to read it.
+Every command is a fresh bash whose working directory is `/workspace`, so a
+relative path means the same thing in two consecutive calls and a `cd` does not
+persist: pass the directory in the command.
+
+The checkout is at that commit, with the last 50 commits behind it. Read that
+commit: code newer than the one you were given is not part of the world this run
+answers about, even if the network could reach it.
 
 ## How to answer
 

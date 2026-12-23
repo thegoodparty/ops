@@ -63,7 +63,7 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
   // The mocked tools, built from the case's world. Same shape as the agent's
   // live `tools`, so a mock and a live implementation are the same kind of value
   // and the agent cannot tell them apart.
-  tools: (world: World, input: Prompt) => ToolSet | Promise<ToolSet>
+  tools: (world: World, input: Prompt, runId: string) => ToolSet | Promise<ToolSet>
   // How a run reaches a model. Defaults to the live providers, so a suite only
   // sets this to run offline.
   resolveModel?: ResolveModel

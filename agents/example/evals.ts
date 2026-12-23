@@ -6,9 +6,9 @@ import example, { exampleTools } from './agent'
 // makes at the case's instant, so a case reads the repository as it was then and
 // the agent cannot tell a case from a live run.
 //
-// Every fact a case asks for is in the checked-out repo, so the model has to call
-// a repo tool to answer. Each check looks for one token the repo contains: loose
-// on wording, strict on the fact.
+// No AGENT_SANDBOX_RUNTIME_ARN here, so the bash tool runs a local container with
+// no network: the eval job has no AWS credentials, and a case never needs the
+// internet from inside the box.
 export default defineAgentEvalSuite(
   example,
   {

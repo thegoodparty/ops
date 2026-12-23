@@ -40,6 +40,7 @@ export type World = {
 export type ToolFactory<Prompt> = (
   world: World,
   prompt: Prompt,
+  runId: string,
 ) => ToolSet | Promise<ToolSet>
 
 // What `prepare` and `onComplete` are given besides their own arguments.
