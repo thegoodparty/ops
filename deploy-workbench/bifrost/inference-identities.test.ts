@@ -471,7 +471,7 @@ describe("the committed identity roles", () => {
     }
   });
 
-  it("keeps the GitHub roles on a pull_request subject", () => {
+  it("scopes the ops GitHub role to one workflow file and a pull_request subject", () => {
     const github = Object.entries(committed.roles).filter(
       ([, role]) => role.issuer === "https://token.actions.githubusercontent.com",
     );
@@ -485,6 +485,25 @@ describe("the committed identity roles", () => {
         `${name} does not match a pull_request subject`,
       );
     }
+    const ops = committed.roles["github-ops-agent-evals"];
+    assert.ok(ops, "github-ops-agent-evals is missing");
+    const workflow = ops.conditions.find(
+      (condition) => condition.claim === "job_workflow_ref",
+    );
+    assert.ok(workflow, "github-ops-agent-evals has no job_workflow_ref condition");
+    const pattern = new RegExp(`^(?:${workflow.matches})$`);
+    assert.ok(
+      pattern.test("thegoodparty/ops/.github/workflows/agent-eval.yml@refs/pull/1/merge"),
+      "the condition matches a PR run of the agent eval workflow",
+    );
+    assert.ok(
+      !pattern.test("thegoodparty/ops/.github/workflows/other.yml@refs/pull/1/merge"),
+      "the condition refuses every other workflow in the repo",
+    );
+    assert.ok(
+      fs.existsSync(path.resolve(__dirname, "../../.github/workflows/agent-eval.yml")),
+      "the workflow the role names exists",
+    );
   });
 
   it("names the infra account's real STS issuer, not a stale literal", () => {

@@ -15,8 +15,9 @@ import { APICallError } from '@ai-sdk/provider'
  *   1. On AWS (the agent Lambda), `sts:GetWebIdentityToken` — the token's `sub`
  *      is the function role's ARN, which the `agent-example` role matches.
  *   2. In GitHub Actions, the workflow's OIDC token, audience `gp-bifrost-mint`
- *      — its `sub` is `repo:thegoodparty/ops:pull_request`, which the
- *      `github-ops-pr` role matches.
+ *      — its `sub` is `repo:thegoodparty/ops:pull_request` and its
+ *      `job_workflow_ref` names `.github/workflows/agent-eval.yml`, which the
+ *      `github-ops-agent-evals` role matches.
  *   3. Otherwise no token can be obtained, and the provider fails with a
  *      message saying which identity was expected.
  *

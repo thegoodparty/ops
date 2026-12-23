@@ -10,8 +10,13 @@
 // identity), or `{role}:{identity claim value}` (many identities under one
 // policy).
 //
-// The two GitHub PR roles have no identity: every PR job in a repo resolves to
-// the same role key (`github-omni-pr`, `github-ops-pr`), not one key per run.
+// The GitHub PR roles have no identity: every PR job in a repo resolves to one
+// role key, not one key per run. `github-ops-agent-evals` is scoped to one
+// workflow file by `job_workflow_ref` (the file and its ref, so the condition
+// matches the path and tolerates the ref); `github-omni-pr` is still the whole
+// repo's pull requests. A pair matching two roles is refused by the proxy, so a
+// broad pull_request role and a workflow-scoped one cannot both stand for the
+// same repository: narrowing omni's is the step that adds its scoped role.
 //
 // The engineer role (Google ID token) is not here yet; until then people are
 // keyed by the Function URL door.
@@ -126,10 +131,14 @@
       "policy": "workload-default",
       "ttl": "2h"
     },
-    "github-ops-pr": {
+    "github-ops-agent-evals": {
       "issuer": "https://token.actions.githubusercontent.com",
       "conditions": [
-        { "claim": "sub", "equals": "repo:thegoodparty/ops:pull_request" }
+        { "claim": "sub", "equals": "repo:thegoodparty/ops:pull_request" },
+        {
+          "claim": "job_workflow_ref",
+          "matches": "thegoodparty/ops/\\.github/workflows/agent-eval\\.yml@.*"
+        }
       ],
       "policy": "workload-default",
       "ttl": "2h"

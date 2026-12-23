@@ -5,7 +5,7 @@ name: Agent eval
 # The production path is Bifrost through the inference proxy, and this job takes
 # that path: `id-token: write` lets GitHub mint the OIDC token the proxy
 # verifies, and its `sub` (`repo:thegoodparty/ops:pull_request`) is the
-# `github-ops-pr` role. `AGENT_MODEL`/`AGENT_JUDGE_MODEL` still override the
+# `github-ops-agent-evals` role. `AGENT_MODEL`/`AGENT_JUDGE_MODEL` still override the
 # models: a run with ANTHROPIC_API_KEY and no token path can name
 # `anthropic:...` instead, exactly as it did before the proxy existed.
 #
