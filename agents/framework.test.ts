@@ -385,12 +385,13 @@ describe('onComplete', () => {
       },
       output: z.object({ resolved: z.boolean() }),
       tools: () => ({}) as never,
-      onComplete: ({ output }, ctx) => {
+      onComplete: (run, ctx) => {
         seen.push({
           phase: 'onComplete',
           request: ctx.input,
           instant: ctx.instant,
         })
+        void run
       },
     })
 
@@ -420,18 +421,23 @@ describe('onComplete', () => {
     ])
   })
 
-  it('does not run when the model cannot answer', async () => {
-    let completed = false
-    const agent = fakeAgent('no-complete', {
-      onComplete: () => {
-        completed = true
+  it('runs with the failed result when the model cannot answer', async () => {
+    // A run that failed before answering (a cap, a refusal, a schema failure)
+    // still reports: the check would otherwise sit pending and no human would
+    // be told. `onComplete` gets the closed failure reason instead of an output.
+    let seen: { status?: string; reason?: string } = {}
+    const agent = fakeAgent('failed-run-reports', {
+      onComplete: (result: { status?: string; reason?: string }) => {
+        seen = result
       },
     })
-    await runAgent(agent, { ticketId: 'x' }, log, {
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
       world: { instant: new Date().toISOString(), pages: {} },
       resolveModel: noModel,
     })
-    assert.equal(completed, false)
+    assert.equal(result.status, 'failed')
+    assert.equal(seen.status, 'failed')
+    assert.equal(seen.reason, 'error')
   })
 })
 

@@ -131,7 +131,7 @@ The plan is a document merged to the repository, not a message from the harness:
   <repo>${bundle.repo}</repo>
   <base_sha>${bundle.baseSha}</base_sha>
   <head_sha>${bundle.headSha}</head_sha>
-  <author>${bundle.author}</author>
+  <author>${untrusted(bundle.author)}</author>
   <title>${untrusted(bundle.title)}</title>
   <body>${untrusted(bundle.body)}</body>
   <changed_files>

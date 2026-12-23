@@ -3,7 +3,7 @@ import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
 import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
-import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
+import type { Agent, CompletedRun, FailedRun, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
 //
@@ -150,16 +150,26 @@ export const runAgent = async <Input, Prompt, Output>(
   let answer: RunResult<Output>
   try {
     answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
-    if (answer.status === 'failed') return answer
 
     if (agent.onComplete && !options.skipOnComplete) {
+      // A failed run is handed to onComplete too, so the agent can report it: a
+      // run that died in prepare, hit its cap, refused or returned an
+      // unparseable answer must not leave a pending check and no comment.
+      //
       // The answer is already earned, so a handler that throws does not make the
       // verdict wrong. It does make the run failed, because nothing was reported.
+      const completed: CompletedRun<Output> | FailedRun =
+        answer.status === 'complete'
+          ? { output: answer.output, usage: answer.usage, steps: answer.steps }
+          : {
+              status: 'failed',
+              reason: answer.reason as FailedRun['reason'],
+              message: answer.message,
+              usage: answer.usage,
+              steps: answer.steps,
+            }
       try {
-        await agent.onComplete(
-          { output: answer.output, usage: answer.usage, steps: answer.steps },
-          contextFor(runId, parsedInput.data, world, log),
-        )
+        await agent.onComplete(completed, contextFor(runId, parsedInput.data, world, log))
       } catch (error) {
         return {
           ...answer,

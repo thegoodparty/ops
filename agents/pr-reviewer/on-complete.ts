@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { renderBody, renderFailureBody } from './body'
+import { renderBody, renderFailureBody, renderRefusalBody } from './body'
 import { decideReview } from './decide'
 import { createGitHub } from './github'
 import { matchPriorFindings } from './match'
 import { evaluateGating, isGatedRepo, parseGatingMode } from './gating'
 import type { Bundle, Finding, PostedFinding, ReviewOutput } from './schema'
-import type { CompletedRun, RunContext } from '../types'
+import type { CompletedRun, FailedRun, RunContext } from '../types'
 
 // The deterministic half after the loop: what delegate's `run.ts` does once the
 // model has answered, minus the S3 record and the Lambda's own dispatch. It is
@@ -123,10 +123,32 @@ export const planCompletion = async (args: {
 // reviewer app's key in the environment, so the agent's model-facing loop never
 // holds a GitHub credential.
 export const postReviewOnComplete = async (
-  run: CompletedRun<ReviewOutput>,
+  run: CompletedRun<ReviewOutput> | FailedRun,
   ctx: RunContext<Bundle>,
   deps: { token?: () => Promise<string>; env?: NodeJS.ProcessEnv } = {},
 ): Promise<void> => {
+  // A run that failed before it answered (prepare, a cap, a refusal, an
+  // unparseable answer) never produced a ReviewOutput. Report it on the PR
+  // rather than returning silently: the check would otherwise sit pending.
+  if ('status' in run && run.status === 'failed') {
+    const env0 = deps.env ?? process.env
+    const gh = createGitHub(await (deps.token ?? (() => mintToken(env0)))())
+    const bundle0 = ctx.input
+    const refused = run.reason === 'error_refused'
+    await gh.postReview(bundle0.repo, bundle0.prNumber, {
+      commitId: bundle0.headSha,
+      event: 'COMMENT',
+      body: refused
+        ? renderRefusalBody({ runId: ctx.runId, headSha: bundle0.headSha })
+        : renderFailureBody({ runId: ctx.runId, headSha: bundle0.headSha, retryable: false }),
+      comments: [],
+    })
+    await gh.postStatus(bundle0.repo, bundle0.headSha, {
+      state: 'error',
+      description: refused ? 'Reviewer declined: a human must review' : 'Reviewer failed: no verdict',
+    })
+    return
+  }
   const env = deps.env ?? process.env
   const bundle = ctx.input
   const github = createGitHub(await (deps.token ?? (() => mintToken(env)))())
@@ -175,6 +197,11 @@ export const postReviewOnComplete = async (
       'the bundle\'s body does not match the PR\'s body on GitHub; refusing to post a review whose plan binding may not be the PR\'s',
     )
   }
+  if (bundle.author !== current.author) {
+    throw new Error(
+      `the bundle's author ${JSON.stringify(bundle.author)} is not the PR's author ${JSON.stringify(current.author)}; refusing to post`,
+    )
+  }
   const mergeBase = await github.getMergeBase(bundle.repo, current.baseSha, current.headSha)
   const liveDiff = await github.getCompareDiff(bundle.repo, mergeBase, current.headSha)
   if (liveDiff !== bundle.diff) {
@@ -194,6 +221,8 @@ export const postReviewOnComplete = async (
       )
     }
   }
+  // Past the failed case above, `run` is a completed review.
+  const completed = run as CompletedRun<ReviewOutput>
   // The bundle carries the bot's own prior findings (path, line, category,
   // body), which is enough to match a re-emitted finding to the one it
   // continues and keep it off the inline list. Identity is derived here so the
@@ -208,7 +237,7 @@ export const postReviewOnComplete = async (
     anchorAdjusted: false,
   }))
   const completion = await planCompletion({
-    output: run.output,
+    output: completed.output,
     bundle,
     runId: ctx.runId,
     gatingMode: gatingFor(bundle, env)?.mode,
@@ -307,5 +336,5 @@ const mintToken = (env: NodeJS.ProcessEnv): Promise<string> => {
   return reviewerToken(env)
 }
 
-export const onComplete = (run: CompletedRun<ReviewOutput>, ctx: RunContext<Bundle>) =>
+export const onComplete = (run: CompletedRun<ReviewOutput> | FailedRun, ctx: RunContext<Bundle>) =>
   postReviewOnComplete(run, ctx)

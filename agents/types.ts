@@ -105,13 +105,26 @@ export type AgentDefinition<Input, Prompt, Output> = {
   // agent invoked asynchronously with no reporter has to set one, and that is a
   // decision its own file should show.
   onComplete?: (
-    result: CompletedRun<Output>,
+    result: CompletedRun<Output> | FailedRun,
     ctx: RunContext<Input>,
   ) => Promise<void> | void
 }
 
 export type CompletedRun<Output> = {
   output: Output
+  usage: RunUsage
+  steps: number
+}
+
+// A run that failed before the model answered, handed to `onComplete` so the
+// agent can report it. Without this a run that died in prepare, hit its step
+// cap, refused, or produced an unparseable answer posts nothing: the loop
+// returns a failure and `onComplete` never ran, so a check set to pending stays
+// pending and no human is told. The reason is the closed set from RunResult.
+export type FailedRun = {
+  status: 'failed'
+  reason: Exclude<RunResult<unknown> extends infer R ? (R extends { reason: infer X } ? X : never) : never, 'error_on_complete'>
+  message: string
   usage: RunUsage
   steps: number
 }
