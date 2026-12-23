@@ -34,6 +34,7 @@ describe("the sandbox deployment", () => {
       ),
     );
     assert.equal(sandbox.length, 1, "one sandbox statement");
+    assert.deepEqual(sandbox[0].Action, SANDBOX_ACTIONS, "the deployed action list is the constant, not a copy");
     const resources = sandbox[0].Resource as string[];
     // The endpoint qualifier, not a `runtime-session` type: the authorization
     // reference lists only `runtime` and `runtime-endpoint` for these actions.

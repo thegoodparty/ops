@@ -3,6 +3,7 @@ import * as aws from "@pulumi/aws";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
+import { SANDBOX_ACTIONS } from "./sandbox";
 
 // The internal agents, deployed into the infrastructure account.
 //
@@ -120,10 +121,9 @@ export const agentLambdaPolicy = (agentSecretArn: string, sandboxRuntimeArn?: st
           {
             Sid: "RunSandboxCommands",
             Effect: "Allow",
-            Action: [
-              "bedrock-agentcore:InvokeAgentRuntimeCommand",
-              "bedrock-agentcore:StopRuntimeSession",
-            ],
+            // One list, shared with the deploy test: the constant is what the
+            // test asserts on, so the policy cannot drift from it.
+            Action: [...SANDBOX_ACTIONS],
             // The runtime ARN and its DEFAULT endpoint: the authorization
             // reference lists `runtime` and `runtime-endpoint` for both actions,
             // and there is no `runtime-session` resource type. The command call
