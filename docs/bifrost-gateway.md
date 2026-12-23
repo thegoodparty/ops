@@ -1836,7 +1836,7 @@ What genuinely remains open:
   provisioned IOPS and throughput, retention and Multi-AZ are still open
   decisions, and 20 GiB gp3 with autoscaling off is unchanged.
 - **Model allowlist: answered under "Inference residency" in "Provider
-  configuration".** The Bedrock list is eight `global.` profiles and the
+  configuration".** The Bedrock list is nine `global.` profiles and the
   Fireworks list is one US-only router on the US-only host, and the Bedrock
   half is no longer a residency control. What is left of this question is the
   pricing half, and it is sharper rather than smaller: US-only Serverless is 1.5x

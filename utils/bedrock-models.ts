@@ -104,6 +104,16 @@ export const WORKBENCH_MODELS: BedrockModel[] = [
     note: "replaced claude-opus-5-5 on 2026-12-22; Marketplace product prod-mkkamtvun4hci",
   },
   {
+    // Kept after the 2026-12-22 swap to 5.6: Opus 5.5 requires no data retention
+    // agreement, while 5.6 requires the account's data retention mode to be
+    // aws_review or higher. That is why it is served alongside 5.6 rather than
+    // replaced by it, and it is what the agent evals run on.
+    id: "anthropic.claude-opus-5-5",
+    invokeId: "global.anthropic.claude-opus-5-5",
+    crossRegion: true,
+    note: "kept alongside 5.6 on 2026-12-23; Opus 5.5 is available under the account's default data retention mode, 5.6 requires aws_review",
+  },
+  {
     // Moonshot's successor to Kimi K3, swapped in on 2026-11-10. The model id
     // is `k3.1` with a dot, which is Moonshot's spelling and not a version of
     // ours to normalise. The model card names `global.moonshotai.kimi-k3.1` as
