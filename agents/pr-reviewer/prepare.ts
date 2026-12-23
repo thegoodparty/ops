@@ -28,11 +28,14 @@ const selectorModel = (): string => process.env.AGENT_SELECTOR_MODEL?.trim() || 
 
 export const selectForBundle = async (
   bundle: Bundle,
-  options: { ask?: (prompt: string) => Promise<string> } = {},
+  // Redaction strips PR links, numbers and commit shas from a post-mortem so a
+  // replay cannot be shown its own answer. Live reviews keep them: they are how
+  // a post-mortem points at the failing change, so `prepare` passes false and
+  // the eval suite passes true.
+  options: { ask?: (prompt: string) => Promise<string>; redact?: boolean } = {},
 ): Promise<SelectedPostmortem[]> =>
   selectPostmortems(bundle, {
-    // A replay must not be shown a post-mortem naming its own PR or commit.
-    redact: true,
+    redact: options.redact ?? false,
     ask:
       options.ask ??
       (async (prompt) =>
@@ -56,7 +59,11 @@ export type ReviewPrompt = string
 // nothing to read, which would come back confident and wrong.
 export const prepareReview = async (
   bundle: Bundle,
-  options: { checkouts?: World['checkouts']; postmortems?: SelectedPostmortem[] } = {},
+  options: {
+    checkouts?: World['checkouts']
+    postmortems?: SelectedPostmortem[]
+    redactPostmortems?: boolean
+  } = {},
 ): Promise<Prepared<ReviewPrompt>> => {
   const oversized = bundle.diff.length > INLINE_DIFF_LIMIT && promptDiff(bundle.diff).oversized
   // A caller's checkout wins: an eval supplies the tree the case pins, and a
@@ -68,7 +75,9 @@ export const prepareReview = async (
   if (oversized && checkout) {
     await writeFile(join(checkout.dir, REVIEW_DIFF_PATH), promptDiff(bundle.diff).inline)
   }
-  const postmortems = options.postmortems ?? (await selectForBundle(bundle))
+  const postmortems =
+    options.postmortems ??
+    (await selectForBundle(bundle, { redact: options.redactPostmortems ?? false }))
   const input = buildReviewPrompt(bundle, {
     postmortems,
     ...(oversized ? { diffPath: REVIEW_DIFF_PATH } : {}),

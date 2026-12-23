@@ -7,15 +7,25 @@ import { evaluateGating, isGatedRepo, parseGatingMode } from './gating'
 import type { Bundle, Finding, PostedFinding, ReviewOutput } from './schema'
 import type { CompletedRun, RunContext } from '../types'
 
-// The deterministic half after the loop: everything delegate's `run.ts` does
-// once the model has answered, minus the S3 record and the Lambda's own
-// dispatch. It is what the agent's `onComplete` calls, and it is ordinary code
-// so a case cannot reach it (the eval suite skips `onComplete`).
+// The deterministic half after the loop: what delegate's `run.ts` does once the
+// model has answered, minus the S3 record and the Lambda's own dispatch. It is
+// what the agent's `onComplete` calls, and it is ordinary code so a case cannot
+// reach it (the eval suite skips `onComplete`).
 //
 // What is deliberately out: the per-sha S3 lock, the review record, telemetry,
-// the check status, thread resolution and dismissal of stale approvals. Those
-// belong to the dispatch that invokes the agent, not to the agent's answer; see
-// the migration report for the boundary.
+// the check status, thread resolution (unresolve/resolve) and matching findings
+// against a prior re-review's posted comments. Those read a stored prior record,
+// which this agent has no store for; they belong to the dispatch that invokes
+// it. The result: on a re-review a finding the model still raises is posted as a
+// new inline comment rather than carried on its old thread.
+//
+// The bundle is the caller's. `postReviewOnComplete` trusts `ctx.input` for the
+// head sha, diff, changed files and plan, and reads only CODEOWNERS and the
+// current tip from GitHub. Whoever invokes this agent — the Lambda's caller, or
+// a dispatcher — must therefore build the bundle from GitHub with `buildBundle`
+// and treat it as the trust boundary: a caller that could send a `changedFiles`
+// list omitting a `docs/` path could skip the gate's docs check, and with gating
+// off a clean answer approves with no GitHub check at all.
 
 export const modeFor = (env: NodeJS.ProcessEnv = process.env) =>
   parseGatingMode(env.DELEGATE_GATING_MODE)
@@ -135,6 +145,17 @@ export const postReviewOnComplete = async (
     await github.postStatus(bundle.repo, bundle.headSha, {
       state: 'error',
       description: 'Reviewer failed: no verdict',
+    })
+    return
+  }
+  // A review of a sha that is no longer the tip is superseded: the author has
+  // moved on and the next run covers the new tip. Posting it would attach
+  // findings to code nobody is looking at, so record the status and stop.
+  const liveBeforePost = await github.getHeadSha(bundle.repo, bundle.prNumber).catch(() => bundle.headSha)
+  if (liveBeforePost !== bundle.headSha) {
+    await github.postStatus(bundle.repo, bundle.headSha, {
+      state: 'success',
+      description: `Superseded by ${liveBeforePost.slice(0, 7)}; review not posted`,
     })
     return
   }

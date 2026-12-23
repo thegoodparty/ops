@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { gradeReview } from './grade'
 import { defineAgentEvalSuite } from '../eval'
 import reviewer from './agent'
+import { prepareReview } from './prepare'
 import {
   buildCheckout,
   prefetchMirrors,
@@ -16,6 +17,8 @@ import {
 import { prReviewerTools } from './tools'
 import type { ReviewCase } from './cases'
 import type { ReviewOutput } from './schema'
+import type { Bundle } from './schema'
+import type { World } from '../types'
 
 // The 55 delegate expected-result cases, graded by delegate's own rules
 // (`delegate/review/eval/expect.ts`): approve, block and flag are outcomes the
@@ -86,9 +89,18 @@ const prefetch =
       })
     : Promise.resolve()
 
+// A replay must not be shown a post-mortem naming its own PR or commit, so the
+// eval runs the reviewer with redaction on; a live run keeps the references
+// (`agent.ts` passes no option, and `prepareReview` defaults it off).
+const evalReviewer = {
+  ...reviewer,
+  prepare: (input: Bundle, ctx: { world: { checkouts?: World['checkouts'] } }) =>
+    prepareReview(input, { checkouts: ctx.world.checkouts, redactPostmortems: true }),
+} as typeof reviewer
+
 export default (prReviewerEvalEnabled()
   ? defineAgentEvalSuite(
-      reviewer,
+      evalReviewer,
       {
         tools: prReviewerTools,
         concurrency,
