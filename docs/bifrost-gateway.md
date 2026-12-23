@@ -2178,3 +2178,21 @@ Specific upstream pages this plan leans on, all under
 Bifrost is Apache-2.0. The features this plan deliberately does not use —
 clustering, SSO, access profiles, AWS Secrets Manager `vault_store` — are
 Enterprise-only, and the plan is written to stand on OSS alone.
+
+### Bedrock data retention
+
+The workbench account's gateway traffic is pinned to **project-scope** Bedrock
+data retention mode `none` by
+`deploy-workbench/scripts/bedrock-project-retention.ts`, run after the apply in
+`deploy-workbench.yml`. It creates or updates the named `bifrost-gateway`
+project with `dataRetention.mode=none` and verifies the stored mode by
+readback. The account-level mode is left at `inherit` and is never written;
+project scope takes precedence for requests that name the project. The script
+also refuses duplicate active project names, and report-only mode (no `APPLY=1`)
+fails on missing project or drifted mode rather than writing.
+
+`aws bedrock create-project` / `update-project` are used because the pinned
+AWS provider has no Bedrock Project resource. At Bifrost `v2.9.2`,
+`bedrock_key_config.project_id` only scopes the Mantle surfaces; bedrock-runtime
+Converse/InvokeModel requests do not carry a project identifier there, so
+wiring Bifrost to name the project is a follow-up.

@@ -540,3 +540,17 @@ jobs:
       # The reviewed model list in the script is where that consent lives.
       - name: Enable Bedrock models
         run: APPLY=1 npm run script enable-bedrock-models
+
+      # Project-scope Bedrock data retention (mode=none) for the named project
+      # the gateway belongs to. The account-level mode is deliberately not set:
+      # the project's mode takes precedence for requests that name it, and the
+      # workbench account keeps its `inherit` account setting. Runs after
+      # Enable Bedrock models because a project is managed separately from
+      # model agreements, and fails closed on ambiguity or readback mismatch.
+      # Idempotent: once the stored mode is `none` this is a no-op, so running
+      # it on every deploy keeps the state checked and never drifts.
+      - name: Set the Bedrock project's data retention to none
+        working-directory: deploy-workbench
+        env:
+          WORKBENCH_DEPLOY_ROLE_ARN: arn:aws:iam::024901689212:role/pulumi-deploy
+        run: APPLY=1 npx --no-install tsx scripts/bedrock-project-retention.ts

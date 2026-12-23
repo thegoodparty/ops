@@ -1029,3 +1029,40 @@ credentials. The task definition carries all three, so the ECS agent will not
 start the task until they are written (phase 2 item 11); the admin surface
 stays disabled rather than partially configured, and nothing serves traffic
 before item 12 proves it either way.
+
+## Bedrock data retention (project scope)
+
+The workbench account's Bedrock traffic runs under **project-scope** data
+retention mode `none`, set explicitly on a named project rather than on the
+account. The script is
+`deploy-workbench/scripts/bedrock-project-retention.ts`, run as a post-apply
+step of `.github/workflows/deploy-workbench.yml`.
+
+- **What is set.** `aws bedrock create-project --data-retention mode=none` for
+  the project named `bifrost-gateway` (tagged `Environment=workbench`,
+  `Project=workbench`), or `aws bedrock update-project --data-retention
+  mode=none` when it exists with another mode, followed by a `get-project`
+  readback that fails the deploy unless the stored `dataRetention.mode` is
+  exactly `none`. Duplicate active project names are refused rather than
+  guessed at.
+- **What is deliberately not set.** No account-level data retention mode is
+  changed (`PutAccountDataRetention` is never called); the account stays on
+  `inherit`. A project mode takes precedence over the account mode for requests
+  that name the project.
+- **How Bifrost identifies the project.** At the pinned Bifrost tag
+  (`transports/v2.9.2`), `bedrock_key_config.project_id` and
+  `bedrock_mantle_key_config.project_id` scope inference through the Mantle
+  `OpenAI-Project` / `anthropic-workspace-id` headers only; the bedrock-runtime
+  Converse and InvokeModel paths do not send a project identifier in that tag.
+  The gateway currently serves `global.` inference profiles through
+  bedrock-runtime, so this change establishes and enforces the project's
+  `none` mode now, and wiring the gateway's Bedrock requests to name the
+  project is a follow-up when Bifrost supports it or the gateway moves to the
+  Mantle surface.
+- **Per-model availability.** `allowed_modes` is readable only from the
+  Bedrock Mantle `/v1/models` catalogue, and not every served model appears in
+  the same region's catalogue (see the PR that added the check). Models that
+  do not list `none` in `allowed_modes` (notably Claude Opus 5.6, which
+  requires `aws_review` or higher, and OpenAI GPT-6.2 Sol / GPT-6.1 Terra
+  without OpenAI ZDR) are unavailable under a `none` project mode; the default
+  model set must exclude them or the project must be set to a mode they allow.
