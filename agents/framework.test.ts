@@ -421,14 +421,36 @@ describe('onComplete', () => {
     ])
   })
 
+  it('runs with the failed result when prepare throws', async () => {
+    // A prepare failure (a failed checkout fetch, a missing post-mortems folder)
+    // is reported the same way a loop failure is, and before the caller's
+    // checkouts are removed.
+    const dir = mkdtempSync(join(tmpdir(), 'world-prepare-report-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    let seen: { status?: string; reason?: string } | undefined
+    const agent = fakeAgent('prepare-failure-reports', {
+      prepare: () => {
+        throw new Error('the checkout fetch failed')
+      },
+      onComplete: (result: { status?: string; reason?: string } | { output: unknown }) => {
+        seen = 'status' in result ? { status: result.status, reason: result.reason } : undefined
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: noModel,
+    })
+    assert.deepEqual(seen, { status: 'failed', reason: 'error_prepare' })
+  })
+
   it('runs with the failed result when the model cannot answer', async () => {
     // A run that failed before answering (a cap, a refusal, a schema failure)
     // still reports: the check would otherwise sit pending and no human would
     // be told. `onComplete` gets the closed failure reason instead of an output.
     let seen: { status?: string; reason?: string } = {}
     const agent = fakeAgent('failed-run-reports', {
-      onComplete: (result: { status?: string; reason?: string }) => {
-        seen = result
+      onComplete: (result: { status?: string; reason?: string } | { output: unknown }) => {
+        seen = { status: 'status' in result ? result.status : 'complete', reason: 'reason' in result ? result.reason : undefined }
       },
     })
     const result = await runAgent(agent, { ticketId: 'x' }, log, {

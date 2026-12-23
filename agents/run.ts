@@ -109,15 +109,50 @@ export const runAgent = async <Input, Prompt, Output>(
   // Prepare is where a partial context would become a confident wrong answer, so
   // a throw here fails the run rather than degrading to whatever came back. Any
   // checkout it made before throwing is removed by `withCheckoutCleanup`.
+  const failedRun = (reason: FailedRun['reason'], message: string, usage: RunUsage, steps: number): FailedRun => ({
+    status: 'failed',
+    reason,
+    message,
+    usage,
+    steps,
+  })
+
+  // A failed run is handed to onComplete so the agent can report it, whether it
+  // failed in prepare or in the loop. The answer is already earned, so a
+  // handler that throws does not make the verdict wrong; it does make the run
+  // failed, because nothing was reported. Returns an optional override: an
+  // `error_on_complete` failure replaces whatever `result` was.
+  const report = async (
+    result: CompletedRun<Output> | FailedRun,
+    worldForReport: World,
+  ): Promise<RunResult<Output> | undefined> => {
+    if (!agent.onComplete || options.skipOnComplete) return undefined
+    try {
+      await agent.onComplete(result, contextFor(runId, parsedInput.data, worldForReport, log))
+      return undefined
+    } catch (error) {
+      return {
+        status: 'failed',
+        reason: 'error_on_complete',
+        message: `onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
+        usage: result.usage,
+        steps: result.steps,
+      }
+    }
+  }
+
   let prepared: Prepared<Prompt>
   try {
     prepared = await withCheckoutCleanup(() => agent.prepare(parsedInput.data, ctx))
   } catch (error) {
+    const message = `prepare failed: ${error instanceof Error ? error.message : String(error)}`
+    const override = await report(failedRun('error_prepare', message, emptyUsage(), 0), startingWorld)
     await removeCallerCheckouts()
+    if (override !== undefined) return override
     return {
       status: 'failed',
       reason: 'error_prepare',
-      message: `prepare failed: ${error instanceof Error ? error.message : String(error)}`,
+      message,
       usage: emptyUsage(),
       steps: 0,
     }
@@ -151,36 +186,12 @@ export const runAgent = async <Input, Prompt, Output>(
   try {
     answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
 
-    if (agent.onComplete && !options.skipOnComplete) {
-      // A failed run is handed to onComplete too, so the agent can report it: a
-      // run that died in prepare, hit its cap, refused or returned an
-      // unparseable answer must not leave a pending check and no comment.
-      //
-      // The answer is already earned, so a handler that throws does not make the
-      // verdict wrong. It does make the run failed, because nothing was reported.
-      const completed: CompletedRun<Output> | FailedRun =
-        answer.status === 'complete'
-          ? { output: answer.output, usage: answer.usage, steps: answer.steps }
-          : {
-              status: 'failed',
-              reason: answer.reason as FailedRun['reason'],
-              message: answer.message,
-              usage: answer.usage,
-              steps: answer.steps,
-            }
-      try {
-        await agent.onComplete(completed, contextFor(runId, parsedInput.data, world, log))
-      } catch (error) {
-        return {
-          ...answer,
-          status: 'failed',
-          reason: 'error_on_complete',
-          message: `onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
-        }
-      }
-    }
-
-    return answer
+    const completed: CompletedRun<Output> | FailedRun =
+      answer.status === 'complete'
+        ? { output: answer.output, usage: answer.usage, steps: answer.steps }
+        : failedRun(answer.reason as FailedRun['reason'], answer.message, answer.usage, answer.steps)
+    const override = await report(completed, world)
+    return override ?? answer
   } finally {
     await removeCheckouts(world.checkouts)
   }

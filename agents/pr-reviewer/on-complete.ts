@@ -135,6 +135,15 @@ export const postReviewOnComplete = async (
     const gh = createGitHub(await (deps.token ?? (() => mintToken(env0)))())
     const bundle0 = ctx.input
     const refused = run.reason === 'error_refused'
+    // The same tip check the success path makes: a failure report for a commit
+    // that is no longer the PR's tip would comment and set an error status on
+    // the wrong sha. A lookup that fails throws, so nothing is posted and the
+    // caller records `error_on_complete` rather than writing to a PR nobody
+    // checked.
+    const live0 = await gh.getHeadSha(bundle0.repo, bundle0.prNumber)
+    if (live0 !== bundle0.headSha) {
+      return
+    }
     await gh.postReview(bundle0.repo, bundle0.prNumber, {
       commitId: bundle0.headSha,
       event: 'COMMENT',

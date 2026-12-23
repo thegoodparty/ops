@@ -649,6 +649,32 @@ describe('posting a review (postReviewOnComplete)', () => {
     assert.equal(seen2.some((u) => u.includes('CODEOWNERS')), false)
   })
 
+  it('reports a failed run as an error status on a comment, on the verified tip only', async () => {
+    const b = bundle('secret-exposure')
+    const captured = await withFetch(fakeGitHub(b), async () => {
+      await postReviewOnComplete(
+        { status: 'failed', reason: 'error_refused', message: 'the model declined to answer', usage: { inputTokens: 0, outputTokens: 0 }, steps: 0 },
+        ctxFor(b),
+        { token: async () => 't' },
+      )
+    })
+    const review = captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))
+    assert.ok(review)
+    assert.match(JSON.parse(review!.body!).body, /Review declined/)
+    const status = captured.find((c) => c.method === 'POST' && c.url.includes('/statuses/'))
+    assert.equal(JSON.parse(status!.body!).state, 'error')
+
+    // A failed run whose bundle is not the tip posts nothing.
+    const notTip = await withFetch(fakeGitHub(b, { headSha: 'a'.repeat(40) }), async () => {
+      await postReviewOnComplete(
+        { status: 'failed', reason: 'error_max_steps', message: 'reached the step cap', usage: { inputTokens: 0, outputTokens: 0 }, steps: 80 },
+        ctxFor(b),
+        { token: async () => 't' },
+      )
+    })
+    assert.equal(notTip.filter((c) => c.method === 'POST').length, 0)
+  })
+
   it('refuses to post when the bundle is not the PR tip', async () => {
     const b = bundle('ops-plan-consistent-change')
     await assert.rejects(
