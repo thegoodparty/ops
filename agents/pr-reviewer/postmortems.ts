@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Bundle } from "./schema";
 
@@ -19,9 +19,14 @@ export type SelectedPostmortem = {
   lessons: string[];
 };
 
-// Next to this module both in a checkout and in the worker image, where the
-// Dockerfile copies the folder beside the compiled file.
-export const POSTMORTEMS_DIR = join(__dirname, "postmortems");
+// Next to this module both in a checkout and in the Lambda bundle, where
+// `scripts/copy-agent-prompts.mjs` copies each agent's `postmortems/` folder to
+// `dist/agent-lambda/<id>/postmortems/`. A missing folder is a throw, not an
+// empty list: a review without its post-mortems is a different review, and the
+// `selectPostmortems` catch-all would otherwise turn it into a silent one.
+export const POSTMORTEMS_DIR = existsSync(join(__dirname, "postmortems"))
+  ? join(__dirname, "postmortems")
+  : join(__dirname, "pr-reviewer", "postmortems");
 
 export const loadPostmortems = (options: { dir?: string } = {}): Postmortem[] => {
   const dir = options.dir ?? POSTMORTEMS_DIR;
@@ -168,6 +173,11 @@ Answer with only a JSON object: {"ids": [...]} with the ids to keep, or {"ids": 
       lessons: picked.filter((id) => id.startsWith(`${file}#`)),
     }));
   } catch (err) {
+    // A missing folder is a deployment defect (the bundle lost its post-mortems),
+    // not a model failure, and it must not be swallowed into a review that looks
+    // normal: `loadPostmortems` throws ENOENT, and the other errors here are the
+    // selector failing to answer, which is the one case that should degrade.
+    if ((err as { code?: string }).code === "ENOENT") throw err;
     console.error(`post-mortem selection failed, reviewing without post-mortems: ${err instanceof Error ? err.message : String(err)}`);
     return [];
   }

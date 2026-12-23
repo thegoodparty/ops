@@ -25,10 +25,14 @@ on:
 permissions:
   contents: read
 
-# One run per PR. A second label event cancels the first rather than paying for
+# One run per (PR, label). The label name is in the group because the workflow
+# fires on every `labeled` event and only the job's `if` picks the eval label: a
+# group keyed on the PR alone would let any unrelated label cancel a running
+# eval and then skip its own job, losing the pass. Re-adding `pr-reviewer-eval`
+# is still the same group, so it cancels the earlier eval rather than paying for
 # two passes over the same commit.
 concurrency:
-  group: pr-reviewer-eval-${{ github.event.pull_request.number }}
+  group: pr-reviewer-eval-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 jobs:

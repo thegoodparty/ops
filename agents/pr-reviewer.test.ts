@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +17,7 @@ import {
   selectPrReviewerCases,
 } from './pr-reviewer/cases'
 import { buildCheckout, reviewCases } from './pr-reviewer/cases'
+import { loadPostmortems, selectPostmortems } from './pr-reviewer/postmortems'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
 import { BundleSchema, ReviewOutputSchema } from './pr-reviewer/schema'
 import reviewer from './pr-reviewer/agent'
@@ -414,6 +415,32 @@ describe('case checkouts', () => {
     } finally {
       rmSync(fixture, { recursive: true, force: true })
     }
+  })
+})
+
+describe('what the deployed bundle can read', () => {
+  it('finds the post-mortem folder next to the module, not only in a checkout', () => {
+    // `build:agents` bundles to dist/agent-lambda/handler.js and copies each
+    // agent's prompt.md and postmortems/ to dist/agent-lambda/<id>/. The folder
+    // has to resolve in both layouts, or the Lambda silently reviews without
+    // post-mortems because selectPostmortems catches the ENOENT.
+    const bundled = join(__dirname, '..', 'dist', 'agent-lambda', 'pr-reviewer', 'postmortems')
+    assert.equal(existsSync(join(__dirname, 'pr-reviewer', 'postmortems')), true)
+    if (existsSync(join(__dirname, '..', 'dist', 'agent-lambda'))) {
+      assert.equal(existsSync(bundled), true, 'build:agents must copy the postmortems folder')
+    }
+  })
+
+  it('reads two post-mortems from the folder, and a missing folder throws instead of returning none', async () => {
+    assert.equal(loadPostmortems().length, 2)
+    assert.throws(() => loadPostmortems({ dir: join(__dirname, 'no-such-postmortems') }), /ENOENT/)
+    await assert.rejects(
+      selectPostmortems(
+        { repo: 'o/r', prNumber: 1, baseRef: 'main', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), author: 'a', title: 't', body: 'b', diff: '', changedFiles: [], priorFindings: [] },
+        { ask: async () => '{"ids": []}', dir: join(__dirname, 'no-such-postmortems') },
+      ),
+      /ENOENT/,
+    )
   })
 })
 

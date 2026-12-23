@@ -80,8 +80,18 @@ export const runAgent = async <Input, Prompt, Output>(
       : {}),
   }
 
+  // The caller's own checkouts are removed the same way the run's are, so every
+  // failure path after this point — invalid input, a throwing prepare, the loop,
+  // onComplete — leaves nothing behind. `withCheckoutCleanup` only covers the
+  // checkouts `prepare` itself creates; a caller (an eval case) hands in a
+  // directory it made, and that one is the run's to remove once handed over.
+  const removeCallerCheckouts = async () => {
+    await removeCheckouts(startingWorld.checkouts)
+  }
+
   const parsedInput = agent.input.safeParse(request)
   if (!parsedInput.success) {
+    await removeCallerCheckouts()
     return {
       status: 'failed',
       reason: 'error_invalid_input',
@@ -103,6 +113,7 @@ export const runAgent = async <Input, Prompt, Output>(
   try {
     prepared = await withCheckoutCleanup(() => agent.prepare(parsedInput.data, ctx))
   } catch (error) {
+    await removeCallerCheckouts()
     return {
       status: 'failed',
       reason: 'error_prepare',

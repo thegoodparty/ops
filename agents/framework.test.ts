@@ -254,6 +254,44 @@ describe('a Bedrock run', () => {
   })
 })
 
+describe('a caller-supplied checkout that the run never uses', () => {
+  const noModel = () => {
+    throw new Error('the model should not be reached')
+  }
+
+  it('is removed when the request fails validation', async () => {
+    // An eval supplies a checkout per attempt and every comment says runAgent
+    // removes it. The two early returns (invalid input, a throwing prepare) used
+    // to skip that, leaving ~300MB per attempt on the runner's disk.
+    const dir = mkdtempSync(join(tmpdir(), 'world-invalid-input-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    const agent = fakeAgent('invalid-input-checkout')
+    const result = await runAgent(agent, { ticketId: 42 as never }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(existsSync(dir), false, 'the caller-supplied checkout is removed')
+  })
+
+  it('is removed when prepare throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'world-prepare-throws-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    const agent = fakeAgent('prepare-throws-checkout', {
+      prepare: () => {
+        throw new Error('the selector call failed')
+      },
+    })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(result.status === 'failed' && result.reason, 'error_prepare')
+    assert.equal(existsSync(dir), false, 'the caller-supplied checkout is removed')
+  })
+})
+
 describe('onComplete', () => {
   it('sees the run\'s checkouts before they are removed', async () => {
     // `onComplete` acts on the same world as the loop and may read the checkout
