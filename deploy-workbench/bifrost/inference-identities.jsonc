@@ -79,7 +79,28 @@
           "allowed_models": [
             "global.anthropic.claude-sonnet-5-6",
             "global.anthropic.claude-opus-5-6",
-            "global.anthropic.claude-haiku-5-5"
+            "global.moonshotai.kimi-k3.1",
+            "global.openai.gpt-6.2-sol",
+            "global.openai.gpt-6.1-terra",
+            "global.anthropic.claude-haiku-5-5",
+            "global.xai.grok-4.7",
+            "global.amazon.ergo-1.0"
+          ],
+          "key_ids": ["*"]
+        },
+        {
+          "provider": "fireworks",
+          "allowed_models": [
+            "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
+            "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot"
+          ],
+          "key_ids": ["*"]
+        },
+        {
+          "provider": "azure",
+          "allowed_models": [
+            "Microsoft-Decision-1.1",
+            "gpt-6-luna-decisions"
           ],
           "key_ids": ["*"]
         }
