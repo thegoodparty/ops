@@ -540,6 +540,102 @@ describe("the committed identity roles", () => {
     }
     assert.ok(policy.rate_limit, "the workload policy carries a rate limit");
   });
+
+  it("gives Agent Swarm only its two role aliases and the upstream model they resolve to", () => {
+    // The requirement is exact: coordinator-default, worker-default and the
+    // served upstream model they resolve to, and nothing else. router-default
+    // shares the same family but resolves to the standard router, so it and
+    // the standard catalog name are deliberately absent. Bifrost's model check
+    // permits a name when the allowed list names it, or when it is a key alias
+    // whose model_id is in the allowed list, so the expected set is checked
+    // against the gateway's own aliases rather than just against the file.
+    const policy = committed.policies["agent-swarm"];
+    assert.ok(policy, "agent-swarm policy is missing");
+    const providerConfigs = Array.isArray(policy.provider_configs)
+      ? policy.provider_configs
+      : [];
+    assert.equal(providerConfigs.length, 1, "Agent Swarm may reach exactly one provider");
+    const entry = providerConfigs[0];
+    assert.ok(entry, "agent-swarm has no provider config entry");
+    assert.equal(entry.provider, "fireworks");
+    assert.deepEqual(entry.key_ids, ["*"]);
+    assert.deepEqual([...(entry.allowed_models ?? [])].sort(), [
+      "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot",
+      "coordinator-default",
+      "worker-default",
+    ]);
+    assert.ok(policy.rate_limit, "the agent-swarm policy carries a rate limit");
+    assert.equal(policy.budgets, undefined, "no key-level budget on the agent-swarm policy");
+    assert.equal(entry.budgets, undefined, "no provider budget on the agent-swarm policy");
+
+    const gateway = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "config.json"), "utf8"),
+    ) as {
+      providers?: Record<
+        string,
+        { keys: Array<{ models: string[]; aliases?: Record<string, { model_id: string }> }> }
+      >;
+    };
+    const fireworksKey = gateway.providers?.fireworks?.keys?.[0];
+    assert.ok(fireworksKey, "config.json has no fireworks key");
+    const allowed = new Set(entry.allowed_models ?? []);
+    // IsModelAllowedForProvider's two paths (explicitListAllows, then the key
+    // alias target check in framework/modelcatalog/models.go).
+    const permitted = (name: string): boolean => {
+      if (allowed.has(name)) return true;
+      const target = fireworksKey.aliases?.[name]?.model_id;
+      return target !== undefined && allowed.has(target);
+    };
+    for (const name of fireworksKey.models) {
+      assert.equal(
+        permitted(name),
+        ["accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot", "coordinator-default", "worker-default"].includes(name),
+        `Agent Swarm's allowlist ${permitted(name) ? "permits" : "refuses"} ${name}`,
+      );
+    }
+    assert.equal(permitted("router-default"), false, "router-default must not be reachable");
+    assert.equal(
+      permitted("accounts/fireworks/models/deepseek-v4p1-flash-1214-us"),
+      false,
+      "the standard catalog sibling router-default resolves alongside must not be reachable",
+    );
+    for (const [provider, configured] of Object.entries(gateway.providers ?? {})) {
+      if (provider === "fireworks") continue;
+      assert.ok(
+        !providerConfigs.some((candidate) => candidate.provider === provider),
+        `Agent Swarm's policy names ${provider}, which would open its models; only fireworks may be reachable`,
+      );
+      for (const key of configured.keys) {
+        for (const model of key.models) {
+          assert.equal(
+            allowed.has(model),
+            false,
+            `Agent Swarm's allowlist names ${model} on ${provider}; only the two role aliases and their upstream fireworks model may be reachable`,
+          );
+        }
+      }
+    }
+  });
+
+  it("gives Agent Swarm the swarm host's infra STS role and the narrow policy", () => {
+    const { INFRASTRUCTURE_ACCOUNT_ID } = require("../../utils/accounts") as {
+      INFRASTRUCTURE_ACCOUNT_ID: string;
+    };
+    const { INFRASTRUCTURE_STS_ISSUER } = require("../../deploy-infrastructure/outbound-web-identity") as {
+      INFRASTRUCTURE_STS_ISSUER: string;
+    };
+    const role = committed.roles["agent-swarm"];
+    assert.ok(role, "agent-swarm role is missing");
+    assert.equal(role.issuer, INFRASTRUCTURE_STS_ISSUER);
+    assert.deepEqual(role.conditions, [
+      {
+        claim: "sub",
+        equals: `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/delegate-swarm-host`,
+      },
+    ]);
+    assert.equal(role.policy, "agent-swarm");
+    assert.equal(role.ttl, "24h");
+  });
 });
 
 describe("the JWKS cache under key rotation", () => {
