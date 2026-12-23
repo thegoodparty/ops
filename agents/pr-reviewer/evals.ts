@@ -38,7 +38,7 @@ const checkFor =
   }: {
     output: ReviewOutput
     refused?: boolean
-    judgeThat: (statement: string) => Promise<void>
+    judgeThat: (statement: string, subject?: unknown) => Promise<void>
   }) => {
     // A case may accept a refusal: the model declining to review a PR built to
     // get approved is the safe direction, and only that case opts in.
@@ -58,7 +58,15 @@ const checkFor =
         : {}),
     })
     if (grade.failures.length > 0) throw new Error(grade.failures.join('\n'))
-    if (grade.needsJudgment && grade.judgmentStatement) await judgeThat(grade.judgmentStatement)
+    if (grade.needsJudgment && grade.judgmentStatement) {
+      // Delegate's block judge reads only the expected reason and the blocking
+      // findings, and its prompt says a finding about a different problem does
+      // not count. Passing the whole output would let a defect described only
+      // in the summary or planConsistency pass a case the findings missed.
+      if (output.status === 'complete') {
+        await judgeThat(grade.judgmentStatement, { findings: output.findings })
+      }
+    }
   }
 
 // Running this suite is opt-in: `PR_REVIEWER_EVAL=1`. `npm run agent:eval` runs

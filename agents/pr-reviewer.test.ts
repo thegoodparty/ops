@@ -16,7 +16,7 @@ import {
   prReviewerEvalEnabled,
   selectPrReviewerCases,
 } from './pr-reviewer/cases'
-import { buildCheckout, reviewCases } from './pr-reviewer/cases'
+import { buildCheckout, mirrorLooksComplete, reviewCases } from './pr-reviewer/cases'
 import { createGitHub } from './pr-reviewer/github'
 import { loadPostmortems, selectPostmortems } from './pr-reviewer/postmortems'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
@@ -771,6 +771,51 @@ describe('posting a review (postReviewOnComplete)', () => {
         ),
       /could not read the PR's live tip before posting/,
     )
+  })
+})
+
+describe('a half-written mirror', () => {
+  it('is not mistaken for a complete one', async () => {
+    // A clone killed at its timeout leaves a partial directory; existsSync
+    // alone would treat it as a mirror and every case for that repo would fail.
+    // A complete bare repo answers `git rev-parse --git-dir`; a dead one throws,
+    // and ensureMirror then removes it and clones again.
+    const fixture = mkdtempSync(join(tmpdir(), 'pr-eval-broken-mirror-'))
+    try {
+      const broken = join(fixture, 'broken.git')
+      mkdirSync(broken, { recursive: true })
+      writeFileSync(join(broken, 'garbage'), 'half written')
+      assert.equal(await mirrorLooksComplete(broken), false)
+
+      const upstream = join(fixture, 'upstream')
+      mkdirSync(upstream, { recursive: true })
+      const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim()
+      git(upstream, ['init', '--quiet', '--template='])
+      writeFileSync(join(upstream, 'a.txt'), 'one\n')
+      git(upstream, ['add', '.'])
+      git(upstream, ['-c', 'user.name=F', '-c', 'user.email=f@x', 'commit', '--no-gpg-sign', '-q', '-m', 'base'])
+      const good = join(fixture, 'good.git')
+      execFileSync('git', ['clone', '--bare', '--quiet', upstream, good], { stdio: 'pipe' })
+      assert.equal(await mirrorLooksComplete(good), true)
+    } finally {
+      rmSync(fixture, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('the block judge', () => {
+  it('reads only the findings, not the summary', async () => {
+    // Delegate's block judge sees the expected reason and the blocking findings;
+    // a defect described only in the summary must not pass the case.
+    const entry = byId.get('omni-2713-auth-bypass')!
+    const grade = gradeReview({
+      output: complete([finding('packages/gp-api/src/authentication/guards/ServiceRead.guard.ts', 4)]),
+      expected: entry.case.expect,
+      bundle: entry.request,
+    })
+    assert.equal(grade.needsJudgment, true)
+    assert.match(grade.judgmentStatement ?? '', /at least one finding explains that/)
+    assert.match(grade.judgmentStatement ?? '', /different problem does not count/)
   })
 })
 

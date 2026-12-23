@@ -51,7 +51,11 @@ type CheckContext<Output> = {
   // answered wrongly. A case may accept that (the pr-reviewer's `acceptRefusal`),
   // because refusing is the safe direction for a PR built to get approved.
   refused?: boolean
-  judgeThat: (statement: string) => Promise<void>
+  // Judged against the whole output by default. Pass `subject` when a case has
+  // to judge one part of the answer on its own: the pr-reviewer's block judge
+  // reads only the findings, so a defect described in the summary cannot pass
+  // a case the findings did not catch.
+  judgeThat: (statement: string, subject?: unknown) => Promise<void>
 }
 
 type EvalCase<Input, Output> = {
@@ -225,10 +229,10 @@ const runAttempt = async <Input, Prompt, Output>(
   try {
     await c.check({
       output: result.output,
-      judgeThat: (statement) => {
+      judgeThat: (statement, subject) => {
         const pending = judgeStatement({
           statement,
-          output: result.output,
+          output: subject === undefined ? result.output : subject,
           agentInstructions: agent.instructions,
           resolve,
         }).then(

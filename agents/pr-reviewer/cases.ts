@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
@@ -147,6 +147,21 @@ export const mirrorRoot = (): string | undefined => {
 const mirrorPath = (mirrorDir: string, repo: string): string =>
   join(mirrorDir, `${repo.replace('/', '__')}.git`)
 
+// An existing mirror is not proof of a complete one: a clone killed at its
+// timeout leaves `git clone`'s child running without the SIGTERM `execFile`
+// sends, and the half-written directory stays. Checking that it is a repo with
+// a HEAD (the ref itself is what `cat-file`/`fetch` then test) is what tells a
+// finished clone from a dead one, so a broken directory is removed and cloned
+// again rather than failing every case for that repo for the rest of the run.
+export const mirrorLooksComplete = async (mirror: string): Promise<boolean> => {
+  try {
+    await run('git', ['rev-parse', '--git-dir'], { cwd: mirror, timeout: 30_000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Cases at concurrency share one mirror directory per repo. Every clone and
 // fetch on that directory is chained onto one promise, so two cases never clone
 // into the same directory at once and a commit is fetched once. Keyed by the
@@ -161,9 +176,21 @@ const ensureMirror = async (mirrorDir: string, repo: string, sha: string): Promi
   // a settled (resolved) promise and tries again.
   const settled = previous.catch(() => {})
   const work = settled.then(async () => {
+    if (existsSync(mirror) && !(await mirrorLooksComplete(mirror))) {
+      rmSync(mirror, { recursive: true, force: true })
+    }
     if (!existsSync(mirror)) {
       mkdirSync(mirrorDir, { recursive: true })
-      await run('gh', ['repo', 'clone', repo, mirror, '--', '--bare'], { timeout: 1_800_000 })
+      // Cloned to a partial path and renamed into place, so a clone killed by
+      // its timeout never leaves a directory that looks like a mirror.
+      const partial = `${mirror}.partial-${process.pid}`
+      rmSync(partial, { recursive: true, force: true })
+      try {
+        await run('gh', ['repo', 'clone', repo, partial, '--', '--bare'], { timeout: 1_800_000 })
+        renameSync(partial, mirror)
+      } finally {
+        rmSync(partial, { recursive: true, force: true })
+      }
     }
     try {
       await run('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: mirror })

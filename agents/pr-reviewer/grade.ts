@@ -112,6 +112,9 @@ export const gradeReview = (args: GradeInput): GradeResult => {
   return {
     failures,
     needsJudgment: true,
-    judgmentStatement: `a finding explains that ${expected.reason}`,
+    judgmentStatement:
+      `at least one finding explains that ${expected.reason}. ` +
+      'A finding about a different problem does not count, even a real problem in the same file or function. ' +
+      'Wording may differ; the same underlying problem, in whatever file or category, does count.',
   }
 }
