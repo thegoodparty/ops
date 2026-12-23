@@ -260,8 +260,10 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * than in the default eight, so Grok 4.7 also stays. Amazon Ergo 1.0 replaced
  * GLM 5.3 on 2026-12-01 in the same slot, the mid-tier open weight, at
  * $1.00 / $3.00 against GLM 5.3's $1.68 / $5.28, with Kimi K3.1 still holding
- * the frontier open-weight slot. The class stays at eight either way, which is
- * the size the weekly review aims for.
+ * the frontier open-weight slot. The class set stays at eight either way, which
+ * is the size the weekly review aims for. On 2026-12-23 Opus 5.5 returned
+ * beside Opus 5.6, so the Bedrock set is nine: 5.5 needs no data retention
+ * agreement and 5.6 requires the account's mode to be `aws_review`.
  *
  * `azure` carries two *specialised* models rather than chat classes: on
  * 2026-12-15 the GPT-6.2-Sol deployment was deprovisioned and the
@@ -277,7 +279,7 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * Neither is one of the served chat
  * classes. They are listed here because `azure` is the gateway's third
  * configured provider and the class set is now what pins every provider in
- * `config.json`; the "agreed eight" below is the chat fleet and these are the
+ * `config.json`; the agreed set below is the chat fleet and these are the
  * non-chat entries.
  */
 const SERVED_MODEL_CLASSES: Record<string, string[]> = {
@@ -285,6 +287,7 @@ const SERVED_MODEL_CLASSES: Record<string, string[]> = {
   bedrock: [
     "global.anthropic.claude-sonnet-5-6",
     "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-opus-5-5",
     "global.moonshotai.kimi-k3.1",
     "global.openai.gpt-6.2-sol",
     "global.openai.gpt-6.1-terra",
@@ -790,7 +793,7 @@ describe("bifrost config.json", () => {
       assert.deepEqual(
         [...configured].sort(),
         [...expected].sort(),
-        `${name}'s classes drifted from the agreed eight; a class added is a residency and cost decision and one removed is a class the fleet loses`,
+        `${name}'s classes drifted from the agreed set; a class added is a residency and cost decision and one removed is a class the fleet loses`,
       );
     }
     // And no provider outside those decided on: every provider in the file is

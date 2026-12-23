@@ -170,6 +170,10 @@ export const FOUNDRY_GAPS: FoundryGap[] = [
     why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
   },
   {
+    covers: "anthropic.claude-opus-5-5",
+    why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
+  },
+  {
     covers: "anthropic.claude-haiku-5-5",
     why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
   },
