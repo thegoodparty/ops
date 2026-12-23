@@ -541,14 +541,17 @@ jobs:
       - name: Enable Bedrock models
         run: APPLY=1 npm run script enable-bedrock-models
 
-      # Project-scope Bedrock data retention (mode=none) for the named project
-      # the gateway belongs to. The account-level mode is deliberately not set:
-      # the project's mode takes precedence for requests that name it, and the
-      # workbench account keeps its `inherit` account setting. Runs after
-      # Enable Bedrock models because a project is managed separately from
-      # model agreements, and fails closed on ambiguity or readback mismatch.
-      # Idempotent: once the stored mode is `none` this is a no-op, so running
-      # it on every deploy keeps the state checked and never drifts.
+      # Project-scope Bedrock data retention (mode=none) for the named
+      # `bifrost-gateway` project. Gateway traffic does not name this project
+      # yet (Bifrost v2.9.2 sends no project id on bedrock-runtime), so live
+      # inference still resolves to the account's `inherit` mode; wiring the
+      # gateway to the project is a follow-up. The account-level mode is
+      # deliberately not set: the project's mode takes precedence only for
+      # requests that name it. Runs after Enable Bedrock models because a
+      # project is managed separately from model agreements, and fails closed
+      # on ambiguity or readback mismatch. Idempotent: once the stored mode is
+      # `none` this is a no-op, so running it on every deploy re-checks the
+      # state and corrects any drift at deploy time.
       - name: Set the Bedrock project's data retention to none
         working-directory: deploy-workbench
         env:
