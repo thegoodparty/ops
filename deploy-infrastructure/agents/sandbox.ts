@@ -46,8 +46,10 @@ export interface CreateSandboxArgs {
   // cannot reuse the aws one, so it repeats the hop.
   providerRoleName: string;
   // The image tag. A new code artifact is a new image, and the runtime version
-  // follows it.
-  imageTag?: string;
+  // follows it. The deploy passes the commit sha: with a fixed `latest` the
+  // runtime's containerUri never changes, so a Dockerfile edit would push a new
+  // image the runtime never picks up.
+  imageTag: string;
 }
 
 export const createSandbox = (args: CreateSandboxArgs) => {
@@ -62,6 +64,9 @@ export const createSandbox = (args: CreateSandboxArgs) => {
     `${SANDBOX_RUNTIME_NAME}-role`,
     {
       name: `${SANDBOX_RUNTIME_NAME}-execution`,
+      // The SourceAccount/SourceArn conditions are what keep another account
+      // from driving this role through the shared service principal: without
+      // them any caller of AgentCore could ask it to assume this role.
       assumeRolePolicy: JSON.stringify({
         Version: "2012-10-17",
         Statement: [
@@ -69,6 +74,12 @@ export const createSandbox = (args: CreateSandboxArgs) => {
             Action: "sts:AssumeRole",
             Effect: "Allow",
             Principal: { Service: "bedrock-agentcore.amazonaws.com" },
+            Condition: {
+              StringEquals: { "aws:SourceAccount": INFRASTRUCTURE_ACCOUNT_ID },
+              ArnLike: {
+                "aws:SourceArn": `arn:aws:bedrock-agentcore:us-west-2:${INFRASTRUCTURE_ACCOUNT_ID}:runtime/*`,
+              },
+            },
           },
         ],
       }),

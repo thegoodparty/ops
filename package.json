@@ -22,7 +22,7 @@
     "review:arms": "tsx delegate/review/eval/arms.ts",
     "review:rejudge": "tsx delegate/review/eval/rejudge.ts",
     "pretest": "npm run agent:codegen --silent",
-    "build:agents": "npm run agent:codegen --silent && esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agent-lambda/handler.js --external:@aws-sdk/* && node scripts/copy-agent-prompts.mjs"
+    "build:agents": "npm run agent:codegen --silent && esbuild agents/lambda.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/agent-lambda/handler.js --external:@aws-sdk/client-bedrock --external:@aws-sdk/client-cloudwatch --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-ecs --external:@aws-sdk/client-identitystore --external:@aws-sdk/client-lambda --external:@aws-sdk/client-s3 --external:@aws-sdk/client-scheduler --external:@aws-sdk/client-secrets-manager --external:@aws-sdk/client-sns --external:@aws-sdk/client-sqs --external:@aws-sdk/client-ssm --external:@aws-sdk/client-sts --external:@aws-sdk/credential-providers --external:@aws-sdk/lib-dynamodb && node scripts/copy-agent-prompts.mjs"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "4.0.221",

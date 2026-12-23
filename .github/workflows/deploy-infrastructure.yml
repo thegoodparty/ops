@@ -126,9 +126,12 @@ jobs:
           # ARM64: the runtime is deployed for it, and the Dockerfile's apk steps
           # have to run under emulation on an x86 runner.
           docker buildx build --platform linux/arm64 \
-            -t "$registry/$SANDBOX_REPOSITORY:latest" \
+            -t "$registry/$SANDBOX_REPOSITORY:${GITHUB_SHA}" \
             --push agents/tools -f agents/tools/bash.Dockerfile
 
       - name: Deploy
         working-directory: deploy-infrastructure
+        env:
+          # The image the previous step pushed, by the commit that built it.
+          IMAGE_TAG: ${{ github.sha }}
         run: ./deploy.sh

@@ -102,7 +102,21 @@ const dockerBox = async (
     }
     // --network=none: an eval is hermetic, so a command that reaches for the
     // internet fails where it happened instead of answering differently later.
-    await run('docker', ['run', '-d', '--name', name, '--network=none', ...mounts, image(), 'sleep', 'infinity'])
+    await run('docker', [
+      'run',
+      '-d',
+      '--name',
+      name,
+      // A label so a test can ask whether a box exists at all: the name carries
+      // a random suffix and nothing else ties a container back to its run.
+      '--label',
+      `agent-run=${runId}`,
+      '--network=none',
+      ...mounts,
+      image(),
+      'sleep',
+      'infinity',
+    ])
   } catch (error) {
     await stop()
     throw error
@@ -199,9 +213,11 @@ const agentCoreBox = async (
   try {
     for (const [repo, sha] of Object.entries(repos)) {
       const dir = `${WORKSPACE}/${repo}`
-      // Public repositories only: the deployed Lambda has no GitHub token, and
-      // putting one in a box that runs model-directed commands is a decision
-      // this tool has not made.
+      // Public repositories only. The Docker path's fetch uses GH_TOKEN when it
+      // is set (a rate limit), and an agent's own secret can carry one; none is
+      // passed into the box, because a token inside a box that runs
+      // model-directed commands is a credential an injection could spend. Every
+      // repo these agents read is public, so an unauthenticated clone works.
       //
       // The commit boundary is not enforced here. The box has public egress (the
       // clone needs GitHub), so a command can `git fetch <url>` or `curl` the raw

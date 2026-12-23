@@ -16,7 +16,7 @@ import { bashTool, MAX_OUTPUT_BYTES, stopBash } from './bash'
 // kills the command inside the box, and the run's teardown removes everything.
 
 const run = promisify(execFile)
-const IMAGE = 'agent-sandbox:test'
+const IMAGE = 'agent-sandbox:local'
 const SHA = 'a'.repeat(40)
 
 const ready = async (): Promise<boolean> => {
@@ -131,10 +131,20 @@ describe('the bash tool', () => {
 
   it('starts no box for an agent that never calls bash', async (t) => {
     if (!available) return t.skip('no docker daemon')
-    // No repos to fetch, so nothing observable but the absence of a container.
-    const bash = bashTool({ repos: {}, runId: 'never-called' })
-    void bash
-    const { stdout } = await run('docker', ['ps', '--format', '{{.Names}}'])
-    assert.equal(stdout.includes('never-called'), false)
+    // The box starts on the first command, so building the tool costs a run
+    // nothing: a labelled container would exist only if the start were eager.
+    const runId = `never-called-${Date.now()}`
+    let fetched = 0
+    bashTool({
+      repos: { 'o/r': SHA },
+      runId,
+      fetch: async (dir, repo, sha) => {
+        fetched += 1
+        await localFetch(dir, repo, sha)
+      },
+    })
+    const { stdout } = await run('docker', ['ps', '-a', '--filter', `label=agent-run=${runId}`, '--format', '{{.Names}}'])
+    assert.deepEqual(stdout.trim(), '', 'no container was made for an unused tool')
+    assert.equal(fetched, 0, 'the checkout was not fetched')
   })
 })

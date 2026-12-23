@@ -57,6 +57,15 @@ describe("the sandbox deployment", () => {
     assert.match(text, /architecture: awsNative\.bedrockagentcore\.RuntimeCpuArchitecture\.Arm64/);
   });
 
+  it("scopes the runtime's trust policy to our account and our runtimes", () => {
+    // Without the conditions any caller of the shared AgentCore service
+    // principal could have it assume this role.
+    const text = source();
+    assert.match(text, /aws:SourceAccount/);
+    assert.match(text, /aws:SourceArn/);
+    assert.match(text, /bedrock-agentcore:us-west-2:/);
+  });
+
   it("gives the runtime no AWS permissions beyond logging and its own image", () => {
     // Untrusted shell commands run in the box. A role with more than CloudWatch
     // and ECR pull of its own repository is a credential a prompt injection can
@@ -85,6 +94,12 @@ describe("the sandbox deployment", () => {
     // ARM64 on an x86 runner needs emulation for the Dockerfile's apk steps.
     assert.match(workflow, /setup-qemu-action/);
     assert.match(workflow, /--platform linux\/arm64/);
+    // The tag is the commit, not `latest`: a fixed tag leaves the runtime's
+    // containerUri unchanged when the Dockerfile changes, so the new image never
+    // reaches a session.
+    assert.match(workflow, /\$\{GITHUB_SHA\}|\$GITHUB_SHA/);
+    const deploySh = readFileSync(join(repoRoot, "deploy-infrastructure", "deploy.sh"), "utf8");
+    assert.match(deploySh, /pulumi config set sandboxImageTag/);
     // The runtime is the only thing the stack creates for the box: no ECR repo,
     // which would be an empty repository a runtime cannot use.
     const text = source();
