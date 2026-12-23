@@ -23,13 +23,14 @@ import type { CompletedRun, RunContext } from '../types'
 // comment/thread id in the bundle, the carried finding has no link back to its
 // comment, so its thread is neither resolved nor reopened.
 //
-// The bundle is the caller's. `postReviewOnComplete` trusts `ctx.input` for the
-// head sha, diff, changed files and plan, and reads only CODEOWNERS and the
-// current tip from GitHub. Whoever invokes this agent — the Lambda's caller, or
-// a dispatcher — must therefore build the bundle from GitHub with `buildBundle`
-// and treat it as the trust boundary: a caller that could send a `changedFiles`
-// list omitting a `docs/` path could skip the gate's docs check, and with gating
-// off a clean answer approves with no GitHub check at all.
+// The bundle is the caller's, but `postReviewOnComplete` does not trust it on
+// the live path: before posting it re-reads the PR's tip and its changed files
+// from GitHub and throws on a mismatch, so a caller-supplied `changedFiles`
+// list omitting a `docs/` path, or a stale `headSha`, yields no verdict rather
+// than an approval the gate never saw. The model still reviewed the caller's
+// `diff` and `plan` text, so the dispatcher should build the bundle from GitHub
+// with `buildBundle`; the approval-time checks narrow that trust, they do not
+// replace it.
 
 export const modeFor = (env: NodeJS.ProcessEnv = process.env) =>
   parseGatingMode(env.DELEGATE_GATING_MODE)
