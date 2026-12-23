@@ -1,6 +1,13 @@
 name: Agent eval
 
-# Runs the agent eval suites in `agents/` against the pull request's code.
+# Runs the agent eval suites in `agents/` that a pull request changes.
+#
+# The suites to run are chosen from the PR's changed files by
+# `agents/select-evals.ts`: a change under `agents/<id>/` runs that agent's
+# suite, and a change to a shared framework file (run, eval, providers, tools,
+# the dependency manifest) runs every suite, because every suite grades through
+# it. A PR that touches only `agents/example/` pays for three tiny cases; one
+# that touches `agents/pr-reviewer/` pays for its 165 Opus reviews.
 #
 # The production path is Bifrost through the inference proxy, and this job takes
 # that path: `id-token: write` lets GitHub mint the OIDC token the proxy
@@ -40,7 +47,9 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The pr-reviewer suite is 165 Opus reviews, ~22 minutes at 15 in flight.
+    # The example suite is under a minute; this ceiling covers both.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
 
@@ -51,14 +60,50 @@ jobs:
 
       - run: npm ci
 
+      # Pick the suites from the PR's changed files. The mapping lives in
+      # `agents/select-evals.ts`, so `npm run agent:eval` locally and this job
+      # run the same agents for the same change. A PR with more than 3000
+      # changed files truncates this list; it selects those under `agents/<id>/`
+      # and the shared-file rule still fires for the framework files it sees.
+      - name: Select eval suites
+        id: suites
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api "repos/${{ github.repository }}/pulls/${PR}/files" --paginate --jq '.[].filename')
+          suites=$(printf '%s\n' "$files" | npx tsx agents/select-evals.ts)
+          if [ -z "$suites" ]; then
+            echo "::notice::no agent eval suite is affected by this PR."
+          fi
+          echo "selected=${suites}" >> "$GITHUB_OUTPUT"
+
+      # The pr-reviewer corpus is 55 bundles across thegoodparty/omni,
+      # gp-data-platform and gp-pi, and a review checks out the PR's repository
+      # through `gh repo clone`. `github.token` is scoped to this repo and
+      # cannot clone those, so the same org GitHub App token delegate-eval.yml
+      # uses mints an installation token with contents:read on them. Only when
+      # the pr-reviewer suite is selected; the example suite clones only ops.
+      - name: Create GitHub App token for repo cloning
+        id: app-token
+        if: contains(steps.suites.outputs.selected, 'pr-reviewer')
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DELEGATE_EVAL_APP_ID }}
+          private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
+          owner: thegoodparty
+
       # The agents' own model strings are Bifrost, and this job's GitHub OIDC
       # token is the identity the proxy verifies, so the agents run their real
       # model strings. A run with only ANTHROPIC_API_KEY (a local checkout that
       # has the secret but no OIDC) points both models at Anthropic direct.
       - name: Run agent evals
+        if: steps.suites.outputs.selected != ''
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          AGENT_EVAL_SUITES: ${{ steps.suites.outputs.selected }}
+          AGENT_EVAL_MIRROR_DIR: ${{ runner.temp }}/mirrors
         run: |
           if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "using Bifrost through the inference proxy (GitHub OIDC)"
@@ -71,4 +116,5 @@ jobs:
             echo "::notice::neither a GitHub OIDC token nor ANTHROPIC_API_KEY is available, so the agent evals are skipped."
             exit 0
           fi
+          gh auth setup-git
           npm run agent:eval

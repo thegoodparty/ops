@@ -69,11 +69,12 @@ const checkFor =
     }
   }
 
-// Running this suite is opt-in: `PR_REVIEWER_EVAL=1`. `npm run agent:eval` runs
-// every `agents/**/evals.ts`, and the agent-eval workflow's 15-minute job
-// assumes the example agent's three tiny cases, not 55 PR reviews at two
-// minutes each. The suite is opt-in rather than removed, so a dedicated job
-// (or a local machine) runs the whole corpus.
+// This suite registers only when named: `PR_REVIEWER_EVAL=1` is set by
+// `agents/run-evals.ts` when the selection includes `pr-reviewer`, which is
+// what a PR that changes this agent gets from the agent-eval workflow. A bare
+// `npm run agent:eval` (and an accidental `node --test 'agents/**/evals.ts'`)
+// still registers nothing here, because the corpus is 165 paid Opus reviews and
+// the example agent's three cases are not a reason to pay for them.
 //
 // It runs up to 15 reviews at once: the workload policy allows 1000 requests a
 // minute, a review is ~36 requests over ~2 minutes, so 15 in flight is ~270

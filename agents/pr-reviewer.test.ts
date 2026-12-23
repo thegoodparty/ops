@@ -340,9 +340,8 @@ describe('the agent definition', () => {
   })
 
   it('is skipped by default and runs only with PR_REVIEWER_EVAL=1', () => {
-    // `npm run agent:eval` globs every agents/**/evals.ts inside a 15-minute CI
-    // job. This suite is 55 cases x 3 attempts of a ~2-minute review each, so it
-    // is opt-in and the CI job stays green and short without it.
+    // The suite is 55 cases x 3 attempts of a ~2-minute Opus review each. Naming
+    // the suite in `agents/run-evals.ts` sets this; an unselected run does not.
     assert.equal(prReviewerEvalEnabled({}), false)
     assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '0' }), false)
     assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '1' }), true)
