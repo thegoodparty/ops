@@ -1,6 +1,7 @@
 import type { ToolSet } from 'ai'
 import type { z } from 'zod'
 import type { Logger } from './log'
+import type { Sandbox } from './sandbox/types'
 
 // One agent is one value. Everything the framework does for an agent — the CLI,
 // the Lambda handler, the eval runner — is derived from it, so a new agent is a
@@ -27,6 +28,10 @@ export type World = {
   // what is on disk, so this is set by the agent's `prepare`, once, rather than
   // resolved per read.
   checkouts?: Record<string, { repo: string; dir: string; sha: string }>
+  // The box the bash tool runs in, created by `prepare` and torn down when the
+  // run ends. Absent on a run with no shell, which is every eval that binds tools
+  // to a prebuilt world.
+  sandbox?: Sandbox
 }
 
 // `Prompt`, not `Input`: a tool reads what the model reads. A checkout is bound to

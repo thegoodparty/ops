@@ -1,0 +1,122 @@
+import * as pulumi from "@pulumi/pulumi";
+import * as aws from "@pulumi/aws";
+import * as awsNative from "@pulumi/aws-native";
+
+// The box the agents' bash tool runs in, in production.
+//
+// One container image, one AgentCore Runtime, shared by every agent. The image
+// is `agents/sandbox/Dockerfile`: alpine with bash, git and ripgrep and an HTTP
+// responder for the AgentCore contract. Nothing in it is agent-specific — the
+// checkout is cloned into the session at run time — so a new agent that needs a
+// shell needs no change here.
+//
+// This is the only new infrastructure the bash tool adds: an ECR repository, an
+// image built from the Dockerfile, the runtime that serves it, and an execution
+// role. The agent Lambdas reach it with two IAM actions, granted in
+// `agentLambdaPolicy`.
+
+/** The runtime name. Also the ECR repository name. */
+export const SANDBOX_RUNTIME_NAME = "agent-sandbox";
+
+/**
+ * The sandbox's IAM actions, and nothing more.
+ *
+ * InvokeAgentRuntimeCommand runs a command in a session; StopRuntimeSession
+ * ends it. There is no InvokeAgentRuntime grant: agents run commands, never the
+ * container's `/invocations` route, which exists only to satisfy the contract.
+ *
+ * Scoped to the runtime ARN by the caller. No wildcard: `bedrock-agentcore:*`
+ * would match the workbench's web-search tool and every other runtime in the
+ * account.
+ */
+export const SANDBOX_ACTIONS = [
+  "bedrock-agentcore:InvokeAgentRuntimeCommand",
+  "bedrock-agentcore:StopRuntimeSession",
+];
+
+/** A runtime ARN, from the runtime's name and id. */
+export interface CreateSandboxArgs {
+  provider: aws.Provider;
+  // The aws-native provider, which is where the AgentCore Runtime resource lives
+  // until @pulumi/aws publishes one. Passed explicitly for the same reason as
+  // every other resource in this tree: deploy.sh disables the default provider.
+  nativeProvider?: awsNative.Provider;
+  // The image tag. A new code artifact is a new image, and the runtime version
+  // follows it.
+  imageTag?: string;
+}
+
+export const createSandbox = (args: CreateSandboxArgs) => {
+  const { provider } = args;
+  const tag = args.imageTag ?? "latest";
+
+  const repository = new aws.ecr.Repository(
+    `${SANDBOX_RUNTIME_NAME}-ecr`,
+    {
+      name: SANDBOX_RUNTIME_NAME,
+      // The runtime pulls by digest, so the tag can move without breaking a
+      // running session; keep the last images so a rollback is a tag change.
+      imageTagMutability: "MUTABLE",
+      imageScanningConfiguration: { scanOnPush: true },
+      forceDelete: true,
+    },
+    { provider },
+  );
+
+  // The execution role the container runs as. It needs CloudWatch logs and
+  // nothing else: the sandbox has no AWS credentials it should be able to use,
+  // which is the point of running untrusted shell commands in a box.
+  const executionRole = new aws.iam.Role(
+    `${SANDBOX_RUNTIME_NAME}-role`,
+    {
+      name: `${SANDBOX_RUNTIME_NAME}-execution`,
+      assumeRolePolicy: JSON.stringify({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Action: "sts:AssumeRole",
+            Effect: "Allow",
+            Principal: { Service: "bedrock-agentcore.amazonaws.com" },
+          },
+        ],
+      }),
+      managedPolicyArns: [
+        "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+      ],
+    },
+    { provider },
+  );
+
+  const runtime = new awsNative.bedrockagentcore.Runtime(
+    SANDBOX_RUNTIME_NAME,
+    {
+      agentRuntimeName: SANDBOX_RUNTIME_NAME,
+      description:
+        "The shell an internal agent's bash tool runs in. One session per run, commands through InvokeAgentRuntimeCommand.",
+      agentRuntimeArtifact: {
+        containerConfiguration: {
+          containerUri: pulumi.interpolate`${repository.repositoryUrl}:${tag}`,
+        },
+      },
+      // The stock runtime is ARM64. The sandbox image is built for it.
+      cpuConfigurations: [{ architecture: awsNative.bedrockagentcore.RuntimeCpuArchitecture.Arm64 }],
+      networkConfiguration: {
+        // Public egress: the box clones the repository over GitHub and needs
+        // nothing from our VPC. The alternative is a NAT and a security group
+        // pinned to GitHub, which is a cost this tool has not earned yet.
+        networkMode: awsNative.bedrockagentcore.RuntimeNetworkMode.Public,
+      },
+      lifecycleConfiguration: {
+        // A session is one run. Long enough for the longest agent run (Lambda's
+        // 15-minute ceiling is the real cap), short enough that a leaked session
+        // is not a bill.
+        idleRuntimeSessionTimeout: 900,
+        maxLifetime: 3600,
+      },
+      roleArn: executionRole.arn,
+    },
+    { provider: args.nativeProvider ?? provider },
+  );
+
+  return { repository, executionRole, runtime };
+};

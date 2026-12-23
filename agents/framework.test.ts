@@ -291,6 +291,39 @@ describe('onComplete', () => {
     assert.equal(seenAfter, false, 'the run removes the checkout afterwards')
   })
 
+  it('stops the run\'s sandbox when the run ends, even when it fails', async () => {
+    // The sandbox is a compute resource with a clock on it: a run that left one
+    // running would bill until the idle timeout, and an eval would leak a
+    // container per case. The teardown is in the same `finally` the checkouts
+    // were removed from.
+    const stopped: string[] = []
+    const sandbox = {
+      exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+      stop: async () => {
+        stopped.push('stopped')
+      },
+    }
+    const agent = fakeAgent('sandbox-teardown', {
+      prepare: () => ({ input: { body: 'prepared' }, world: { sandbox } }),
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: () =>
+        ({
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'test',
+          doGenerate: async () => {
+            throw new Error('the model failed')
+          },
+          doStream: async () => {
+            throw new Error('the model failed')
+          },
+        }) as never,
+    })
+    assert.deepEqual(stopped, ['stopped'], 'a failed run still tears its box down')
+  })
+
   it('is skipped when the agent has none', async () => {
     // Optional because a shadow run reports to a human and a caller polling a run
     // route reads the result, so the run must complete without one rather than

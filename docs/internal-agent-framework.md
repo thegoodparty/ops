@@ -122,9 +122,28 @@ An eval case pins **one instant**. Every tool answers as of that instant:
 | Source | What it reads |
 | --- | --- |
 | `github` | pull requests, commits and releases; refs resolve forever, and the instant fixes the view |
-| `repo` | code at a commit, through git. No call takes a ref, so the agent cannot read past the case |
+| `repo` | code at a commit, through a shell in a sandbox. No call takes a ref, so the agent cannot read past the case |
 | `databricks` | the warehouse, with `TIMESTAMP AS OF '<instant>'` bound into every table reference |
 | `grafana` | Loki inside retention, the S3 archive past it, chosen by the instant |
+
+### The repo source is a sandbox
+
+Every repo tool is one `bash` tool over a small box: alpine with bash, git and
+ripgrep, and nothing else. A command is a fresh bash with the working directory at
+`/workspace`, the repository mounted at `/workspace/<owner>/<name>`, and the last
+50 commits of history behind the checked-out commit. State across calls is the
+filesystem, which is what a repository is.
+
+The box is the same image in two places — `agents/sandbox/Dockerfile` — and
+`AGENT_SANDBOX_RUNTIME_ARN` picks the backend:
+
+- **docker** (unset): a local container with `--network=none`, the checkout
+  bind-mounted in. Eval runs and a laptop. No AWS credentials, no internet, and a
+  command that reaches for the network fails where it happened.
+- **AgentCore Runtime** (set): one microVM session per run, commands through
+  `InvokeAgentRuntimeCommand`, the checkout cloned in. Production. Public egress,
+  because the clone needs GitHub; the runtime's network mode is the one place to
+  tighten that.
 
 A ticket is not a source. It is intake's input: a case freezes it under
 `documents`, and live intake fetches it from ClickUp. Everything a ticket can say

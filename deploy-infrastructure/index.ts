@@ -8,6 +8,7 @@ import { createDelegateBedrock } from "./delegate-bedrock";
 import { createSheriff } from "./sheriff-lambda";
 import { createGroupSync } from "./group-sync-lambda";
 import { createAgents } from "./agents";
+import { createSandbox } from "./agents/sandbox";
 import { createInfraZone } from "./dns";
 import { createOutboundWebIdentity } from "./outbound-web-identity";
 
@@ -227,9 +228,17 @@ const groupSync = createGroupSync({ provider });
 // deploy time, so an agent is added by adding its directory. They run from a zip
 // of the bundle `npm run build:agents` writes, which CI builds before the apply.
 // The names, grants and per-agent secrets are in `agents/index.ts`.
-const agents = createAgents({ provider });
+// The box the agents' bash tool runs in: one AgentCore Runtime on an image
+// that is alpine, git and ripgrep. Shared by every agent, so a new agent that
+// needs a shell needs no infrastructure. The runtime ARN is what each agent's
+// role is granted and what `prepare` reads to choose the AgentCore backend.
+const sandbox = createSandbox({ provider });
+
+const agents = createAgents({ provider, sandboxRuntimeArn: sandbox.runtime.agentRuntimeArn });
 
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
+export const sandboxRuntimeArn = sandbox.runtime.agentRuntimeArn;
+export const sandboxRepositoryUrl = sandbox.repository.repositoryUrl;
 
 export const groupSyncFunctionName = groupSync.fn.name;
 export const groupSyncParameterName = groupSync.parameter.name;

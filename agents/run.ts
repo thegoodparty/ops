@@ -2,7 +2,7 @@ import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
-import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
+import { removeCheckouts, withCheckoutCleanup } from './checkout'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -120,6 +120,11 @@ export const runAgent = async <Input, Prompt, Output>(
       ...prepared.world?.checkouts,
       ...options.world?.checkouts,
     },
+    // Spread rather than assigned: an absent sandbox must not become a key
+    // holding `undefined`, which every deep-equal on the world would then see.
+    ...(options.world?.sandbox ?? prepared.world?.sandbox ?? requestedWorld.sandbox
+      ? { sandbox: options.world?.sandbox ?? prepared.world?.sandbox ?? requestedWorld.sandbox }
+      : {}),
   }
 
   // The checkouts this run fetched are its own and go when it ends, whether it
@@ -151,6 +156,7 @@ export const runAgent = async <Input, Prompt, Output>(
     return answer
   } finally {
     await removeCheckouts(world.checkouts)
+    await world.sandbox?.stop()
   }
 }
 

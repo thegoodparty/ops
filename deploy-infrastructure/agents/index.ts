@@ -80,7 +80,7 @@ export const agentBedrockResources = (): string[] => [
  * tool would need. There is no browser tool, and a grant no caller can exercise
  * is permission for nothing.
  */
-export const agentLambdaPolicy = (agentSecretArn: string) => ({
+export const agentLambdaPolicy = (agentSecretArn: string, sandboxRuntimeArn?: string) => ({
   Version: "2012-10-17",
   Statement: [
     {
@@ -110,6 +110,24 @@ export const agentLambdaPolicy = (agentSecretArn: string) => ({
       // account: `arn:aws:sts::<account>:self`.
       Resource: [`arn:aws:sts::${INFRASTRUCTURE_ACCOUNT_ID}:self`],
     },
+    // The bash tool's box: run a command in a session and end the session.
+    // There is deliberately no `bedrock-agentcore:InvokeAgentRuntime`: commands
+    // arrive through the command API, and the container's `/invocations` route
+    // exists only to satisfy AgentCore's contract. Scoped to the one runtime
+    // ARN, because a wildcard would match every runtime in the account.
+    ...(sandboxRuntimeArn
+      ? [
+          {
+            Sid: "RunSandboxCommands",
+            Effect: "Allow",
+            Action: [
+              "bedrock-agentcore:InvokeAgentRuntimeCommand",
+              "bedrock-agentcore:StopRuntimeSession",
+            ],
+            Resource: [sandboxRuntimeArn, `${sandboxRuntimeArn}/runtime-session/*`],
+          },
+        ]
+      : []),
   ],
 });
 
@@ -119,6 +137,12 @@ export interface CreateAgentsArgs {
   code?: pulumi.asset.Archive;
   // The repo root, for the bundle when `code` is not supplied. A test passes its own.
   root?: string;
+  // The ARN of the AgentCore Runtime the bash tool runs in. When set, each
+  // agent's role may run commands in it and end its sessions, and
+  // AGENT_SANDBOX_RUNTIME_ARN reaches the function so `prepare` picks the
+  // AgentCore backend over docker. Unset is the docker backend, which is what a
+  // developer and the eval job use.
+  sandboxRuntimeArn?: pulumi.Input<string>;
 }
 
 // The agents' Lambda bundle, built from `dist/agent-lambda/handler.js` the way
@@ -193,9 +217,9 @@ export const createAgents = (args: CreateAgentsArgs) => {
         name: agentFunctionName(agentId),
         role: role.name,
         policy: pulumi
-          .all([agentSecret.arn])
-          .apply(([agentSecretArn]) =>
-            JSON.stringify(agentLambdaPolicy(agentSecretArn)),
+          .all([agentSecret.arn, args.sandboxRuntimeArn])
+          .apply(([agentSecretArn, sandboxRuntimeArn]) =>
+            JSON.stringify(agentLambdaPolicy(agentSecretArn, sandboxRuntimeArn)),
           ),
       },
       { provider },
@@ -226,6 +250,11 @@ export const createAgents = (args: CreateAgentsArgs) => {
             HOME: "/tmp",
             // The agent's own secret, read into the environment before the run.
             AGENT_SECRET_ARN: agentSecret.arn,
+            // Set when the sandbox runtime exists. `prepare` reads it to pick the
+            // backend; unset means docker, which is only correct off Lambda.
+            ...(args.sandboxRuntimeArn
+              ? { AGENT_SANDBOX_RUNTIME_ARN: args.sandboxRuntimeArn }
+              : {}),
           },
         },
       },
