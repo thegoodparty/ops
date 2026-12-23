@@ -57,7 +57,7 @@
     "ai": "^6.0.333",
     "axios": "^1.22.0",
     "dayjs": "^1.11.19",
-    "es-toolkit": "^1.44.0",
+    "es-toolkit": "^1.53.1",
     "hyparquet": "1.32.0",
     "hyparquet-writer": "0.18.0",
     "isomorphic-git": "^1.45.14",
