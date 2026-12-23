@@ -91,27 +91,16 @@ export const WORKBENCH_MODELS: BedrockModel[] = [
     note: "replaced claude-sonnet-5-5 on 2026-12-22; Marketplace product prod-tte5djynnjkug",
   },
   {
-    // Anthropic's successor to Opus 5.5, launched 2026-12-21 at the same
-    // $4.00 / $20.00 per 1M tokens. The model card names
-    // `global.anthropic.claude-opus-5-6` as the Global inference ID, offers
-    // `us.` geo only otherwise, and lists Global availability in us-west-2.
-    // The card gives 1M context, 128K output and Marketplace product
-    // prod-mkkamtvun4hci. It is the COMPLEX target in the complexity-pilot
-    // router, so that target moves with it.
-    id: "anthropic.claude-opus-5-6",
-    invokeId: "global.anthropic.claude-opus-5-6",
-    crossRegion: true,
-    note: "replaced claude-opus-5-5 on 2026-12-22; Marketplace product prod-mkkamtvun4hci",
-  },
-  {
-    // Kept after the 2026-12-22 swap to 5.6: Opus 5.5 requires no data retention
-    // agreement, while 5.6 requires the account's data retention mode to be
-    // aws_review or higher. That is why it is served alongside 5.6 rather than
-    // replaced by it, and it is what the agent evals run on.
+    // Opus 5.6 was removed on 2026-12-23: it requires the account's Bedrock
+    // data retention mode to be `aws_review` or higher, and the workbench
+    // account is at `inherit` -> `default`, so every call fails with
+    // "data retention mode 'default' is not available for this model". Opus
+    // 5.5 needs no such agreement, so it is the Opus class served here and the
+    // COMPLEX target in the complexity-pilot router.
     id: "anthropic.claude-opus-5-5",
     invokeId: "global.anthropic.claude-opus-5-5",
     crossRegion: true,
-    note: "kept alongside 5.6 on 2026-12-23; Opus 5.5 is available under the account's default data retention mode, 5.6 requires aws_review",
+    note: "Opus class since 2026-12-23; Opus 5.5 is available under the account's default data retention mode, while 5.6 requires aws_review",
   },
   {
     // Moonshot's successor to Kimi K3, swapped in on 2026-11-10. The model id

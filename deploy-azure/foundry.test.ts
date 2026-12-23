@@ -176,14 +176,13 @@ describe("the three Foundry lists partition the served classes", () => {
 
   // All three Anthropic classes, and GLM. This is the list the fallback
   // runbook reads at 3am, so it names why rather than only what.
-  it("records the five gaps with a reason each", () => {
+  it("records the four gaps with a reason each", () => {
     assert.deepEqual(
       FOUNDRY_GAPS.map(({ covers }) => covers).sort(),
       [
         "amazon.ergo-1.0",
         "anthropic.claude-haiku-5-5",
         "anthropic.claude-opus-5-5",
-        "anthropic.claude-opus-5-6",
         "anthropic.claude-sonnet-5-6",
       ],
     );

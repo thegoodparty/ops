@@ -261,9 +261,10 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * GLM 5.3 on 2026-12-01 in the same slot, the mid-tier open weight, at
  * $1.00 / $3.00 against GLM 5.3's $1.68 / $5.28, with Kimi K3.1 still holding
  * the frontier open-weight slot. The class set stays at eight either way, which
- * is the size the weekly review aims for. On 2026-12-23 Opus 5.5 returned
- * beside Opus 5.6, so the Bedrock set is nine: 5.5 needs no data retention
- * agreement and 5.6 requires the account's mode to be `aws_review`.
+ * is the size the weekly review aims for. Opus 5.6 was removed on 2026-12-23:
+ * it requires the account's data retention mode to be `aws_review`, and the
+ * workbench account is at `inherit` -> `default`, so Opus 5.5 (which needs no
+ * such agreement) is the Opus class served.
  *
  * `azure` carries two *specialised* models rather than chat classes: on
  * 2026-12-15 the GPT-6.2-Sol deployment was deprovisioned and the
@@ -286,7 +287,6 @@ const SERVED_MODEL_CLASSES: Record<string, string[]> = {
   azure: ["decision-1-1", "gpt-6-luna"],
   bedrock: [
     "global.anthropic.claude-sonnet-5-6",
-    "global.anthropic.claude-opus-5-6",
     "global.anthropic.claude-opus-5-5",
     "global.moonshotai.kimi-k3.1",
     "global.openai.gpt-6.2-sol",
@@ -1535,7 +1535,7 @@ describe("bifrost config.json", () => {
     const expected: Record<string, { provider: string; model: string }> = {
       SIMPLE: { provider: "fireworks", model: "worker-default" },
       MEDIUM: { provider: "bedrock", model: "global.openai.gpt-6.2-sol" },
-      COMPLEX: { provider: "bedrock", model: "global.anthropic.claude-opus-5-6" },
+      COMPLEX: { provider: "bedrock", model: "global.anthropic.claude-opus-5-5" },
     };
     for (const [tier, want] of Object.entries(expected)) {
       const target = byTier.get(tier as RouterTarget["tier"])!;
