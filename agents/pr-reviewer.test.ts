@@ -639,6 +639,28 @@ describe('the gated changed-file list', () => {
       globalThis.fetch = original
     }
   })
+
+  it('fails closed when the file list reaches the GitHub 3000-file cap', async () => {
+    // A capped list may be missing a docs/ or owned path, and the gate would
+    // then read "every changed path is unowned". A capped list is an error, not
+    // a silently short answer.
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const pageNumber = Number(new URL(url).searchParams.get('page') ?? '1')
+      const page = Array.from({ length: 100 }, (_, i) => ({ filename: `f${pageNumber}-${i}.ts`, status: 'modified' }))
+      return new Response(JSON.stringify(page), {
+        status: 200,
+        headers: { Link: `<https://api.github.com/repos/o/r/pulls/1/files?per_page=100&page=${pageNumber + 1}>; rel="next"` },
+      })
+    }) as typeof fetch
+    try {
+      const github = createGitHub('t')
+      await assert.rejects(() => github.getChangedFilesNoRenames('o/r', 1), /at least 3000 changed files/)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
 })
 
 describe('what the deployed bundle can read', () => {

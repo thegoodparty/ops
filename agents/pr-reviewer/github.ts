@@ -341,10 +341,19 @@ export const createGitHub = (token: string, fetchImpl: FetchFn = fetch) => {
   // from compare: a compare response caps `files` at 300 and its Link header
   // pages commits, not files, so a large PR's list would silently stop at 300
   // and a `docs/` or owned path past the cap would never reach `evaluateGating`.
-  // The PR files endpoint has no such cap and reports `previous_filename` and
-  // `status`, which is what a rename needs.
+  // The PR files endpoint reports `previous_filename` and `status`, which is
+  // what a rename needs.
+  //
+  // It has a cap too: GitHub returns at most 3000 files from this endpoint and
+  // stops paging there, so a list that reaches the cap may be missing paths.
+  // The gate fails closed on a list it cannot trust, so a capped list is a
+  // throw rather than a silent truncation: a PR with more than 3000 changed
+  // files goes to a human with an error, not to a gate that never saw a
+  // `docs/` or owned path.
+  const MAX_PR_FILES = 3000;
   const getChangedFilesNoRenames = async (repo: string, prNumber: number): Promise<string[]> => {
     const paths: string[] = [];
+    let fileCount = 0;
     let next: string | undefined = `${BASE_URL}/repos/${repo}/pulls/${prNumber}/files?per_page=100`;
     while (next) {
       const res = await fetchImpl(next, {
@@ -361,8 +370,14 @@ export const createGitHub = (token: string, fetchImpl: FetchFn = fetch) => {
         status?: string;
       }>;
       for (const file of page) {
+        fileCount += 1;
         if (file.status === "renamed" && file.previous_filename) paths.push(file.previous_filename);
         paths.push(file.filename);
+      }
+      if (fileCount >= MAX_PR_FILES) {
+        throw new Error(
+          `the PR has at least ${MAX_PR_FILES} changed files, the most GitHub's files endpoint returns, so the gated path list may be incomplete and cannot be trusted; a human must review it`,
+        );
       }
       next = parseLinkNext(res.headers.get("Link"));
     }
