@@ -20,6 +20,10 @@ export const SANDBOX_IMAGE = process.env.AGENT_SANDBOX_IMAGE ?? 'agent-sandbox:l
 
 const WORKSPACE = '/workspace'
 
+// `<owner>/<name>`, re-checked at the point it becomes a mount path: it comes
+// from an agent's `prepare`, and the value is concatenated into a container path.
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/
+
 // The container name is derived from the run so a leaked container is traceable
 // to the run that made it, and so two runs on one machine cannot collide.
 const containerName = (runId: string): string =>
@@ -45,13 +49,32 @@ export const dockerSandbox = async (options: DockerSandboxOptions): Promise<Sand
   // clones into.
   const mounts: string[] = []
   const dirs: string[] = []
-  for (const [repo, sha] of Object.entries(options.repos)) {
-    const checkout = await checkoutAt(repo, sha, process.env, options.fetch)
-    dirs.push(checkout.dir)
-    mounts.push('-v', `${checkout.dir}:${WORKSPACE}/${repo}`)
-  }
 
-  await run('docker', ['run', '-d', '--name', name, '--network=none', ...mounts, image, 'sleep', 'infinity'])
+  const stop = async () => {
+    await run('docker', ['rm', '-f', name]).catch(() => {})
+    // The fetched checkouts are this sandbox's, so the sandbox removes them.
+    // They are not in `world.checkouts`, which the run's own `finally` cleans
+    // up: putting the same directories there would hand two owners one delete.
+    await removeCheckouts(Object.fromEntries(dirs.map((dir, i) => [String(i), { dir }])))
+  }
+  try {
+    for (const [repo, sha] of Object.entries(options.repos)) {
+      if (!REPO_PATTERN.test(repo)) {
+        throw new Error(`not a repo name: ${repo}. Expected <owner>/<name>.`)
+      }
+      const checkout = await checkoutAt(repo, sha, process.env, options.fetch)
+      dirs.push(checkout.dir)
+      mounts.push('-v', `${checkout.dir}:${WORKSPACE}/${repo}`)
+    }
+
+    await run('docker', ['run', '-d', '--name', name, '--network=none', ...mounts, image, 'sleep', 'infinity'])
+  } catch (error) {
+    // Nothing has a reference to this box if the mount or the run failed, so the
+    // sandbox it was making is cleaned up here rather than left for a `finally`
+    // that will not run.
+    await stop()
+    throw error
+  }
 
   return {
     exec: async (command, execOptions) => {
@@ -91,12 +114,6 @@ export const dockerSandbox = async (options: DockerSandboxOptions): Promise<Sand
         }
       }
     },
-    stop: async () => {
-      await run('docker', ['rm', '-f', name]).catch(() => {})
-      // The fetched checkouts are this sandbox's, so the sandbox removes them.
-      // They are not in `world.checkouts`, which the run's own `finally` cleans
-      // up: putting the same directories there would hand two owners one delete.
-      await removeCheckouts(Object.fromEntries(dirs.map((dir, i) => [String(i), { dir }])))
-    },
+    stop,
   }
 }

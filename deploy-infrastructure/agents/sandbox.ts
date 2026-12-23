@@ -65,9 +65,10 @@ export const createSandbox = (args: CreateSandboxArgs) => {
     { provider },
   );
 
-  // The execution role the container runs as. It needs CloudWatch logs and
-  // nothing else: the sandbox has no AWS credentials it should be able to use,
-  // which is the point of running untrusted shell commands in a box.
+  // The execution role: what AgentCore assumes to run the container. CloudWatch
+  // logs to report, and ECR pull for the image itself. Nothing else — the box
+  // runs untrusted shell commands, so a credential it holds is a credential a
+  // prompt injection can spend.
   const executionRole = new aws.iam.Role(
     `${SANDBOX_RUNTIME_NAME}-role`,
     {
@@ -85,6 +86,36 @@ export const createSandbox = (args: CreateSandboxArgs) => {
       managedPolicyArns: [
         "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
       ],
+    },
+    { provider },
+  );
+
+  // ECR pull. `GetAuthorizationToken` is account-scoped and ignores a resource
+  // ARN; the two layer reads are scoped to this repository.
+  new aws.iam.RolePolicy(
+    `${SANDBOX_RUNTIME_NAME}-ecr-pull`,
+    {
+      name: `${SANDBOX_RUNTIME_NAME}-ecr-pull`,
+      role: executionRole.name,
+      policy: pulumi
+        .all([repository.arn])
+        .apply(([repositoryArn]) =>
+          JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Effect: "Allow",
+                Action: ["ecr:GetAuthorizationToken"],
+                Resource: "*",
+              },
+              {
+                Effect: "Allow",
+                Action: ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
+                Resource: [repositoryArn],
+              },
+            ],
+          }),
+        ),
     },
     { provider },
   );

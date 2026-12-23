@@ -93,6 +93,14 @@ jobs:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-infrastructure-deploy
           aws-region: us-west-2
 
+      # The bash tool's box, pushed before the stack points the AgentCore Runtime
+      # at it: a runtime whose repository tag has no image fails its first
+      # session. Built for ARM64 because the runtime is. After the credentials,
+      # because the push needs them, and before the deploy, because the deploy
+      # does not build it.
+      - name: Build and push the sandbox image
+        run: npm run sandbox:build -- --push
+
       - name: Deploy
         working-directory: deploy-infrastructure
         run: ./deploy.sh

@@ -57,12 +57,29 @@ describe("the sandbox deployment", () => {
     assert.match(text, /architecture: awsNative\.bedrockagentcore\.RuntimeCpuArchitecture\.Arm64/);
   });
 
-  it("gives the runtime no AWS permissions beyond logging", () => {
+  it("gives the runtime no AWS permissions beyond logging and its own image", () => {
     // Untrusted shell commands run in the box. A role with more than CloudWatch
-    // is a credential a prompt injection can spend.
+    // and ECR pull of its own repository is a credential a prompt injection can
+    // spend.
     const text = source();
     assert.match(text, /AWSLambdaBasicExecutionRole/);
+    assert.match(text, /ecr:BatchGetImage/);
+    assert.match(text, /ecr:GetDownloadUrlForLayer/);
     assert.doesNotMatch(text, /secretsmanager|s3:|dynamodb:|bedrock:Invoke/);
+  });
+
+  it("pushes the sandbox image before the stack points the runtime at it", () => {
+    // A runtime whose repository tag has no image fails its first session, and
+    // nothing in the Pulumi program builds the image.
+    const workflow = readFileSync(
+      join(repoRoot, ".github", "workflows", "deploy-infrastructure.yml"),
+      "utf8",
+    );
+    const push = workflow.indexOf("sandbox:build");
+    const deploy = workflow.indexOf("./deploy.sh");
+    assert.notEqual(push, -1, "the deploy workflow must push the sandbox image");
+    assert.equal(push < deploy, true, "the push must happen before ./deploy.sh");
+    assert.match(workflow, /--push/);
   });
 
   it("caps a session's life so a leaked box is not a bill", () => {

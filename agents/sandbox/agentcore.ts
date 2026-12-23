@@ -21,6 +21,17 @@ const newSessionId = (): string => randomUUID()
 
 const WORKSPACE = '/workspace'
 
+// The values interpolated into the clone command are quoted, not trusted. They
+// come from an agent's `prepare`, which is ordinary code, and a repo name with a
+// `;` in it would otherwise run whatever followed it in the box.
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`
+
+// `<owner>/<name>` and a 40-char sha, which is what `repoName` and `commitSha`
+// already enforce. Re-checked here because this is the layer that pastes them
+// into a shell, and the check has to be at the paste.
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/
+const SHA_PATTERN = /^[0-9a-f]{40}$/
+
 export type AgentCoreSandboxOptions = {
   // The runtime ARN provisioned once for every agent's bash tool.
   runtimeArn: string
@@ -81,36 +92,61 @@ export const agentCoreSandbox = async (options: AgentCoreSandboxOptions): Promis
     return { exitCode, stdout, stderr }
   }
 
-  for (const [repo, sha] of Object.entries(options.repos)) {
-    const clone = await exec(
-      [
-        `mkdir -p ${WORKSPACE}/${repo}`,
-        `cd ${WORKSPACE}/${repo}`,
-        `git init -q`,
-        `git remote add origin https://github.com/${repo}.git`,
-        `git fetch -q --depth 50 origin ${sha}`,
-        `git checkout -q FETCH_HEAD`,
-      ].join(' && '),
-      { timeoutMs: 180_000 },
-    )
-    if (clone.exitCode !== 0) {
-      throw new Error(
-        `could not check out ${repo} at ${sha} in the sandbox: ${clone.stderr || clone.stdout}`,
+  // The box is only stopped by the run's `finally`, which never runs if the
+  // clone below throws — `prepare` failing leaves no world to clean. So this
+  // function stops what it made before rethrowing.
+  const stop = async () => {
+    await client
+      .send(
+        new StopRuntimeSessionCommand({
+          agentRuntimeArn: options.runtimeArn,
+          runtimeSessionId: sessionId,
+        }),
       )
-    }
+      .catch(() => {})
   }
 
-  return {
-    exec,
-    stop: async () => {
-      await client
-        .send(
-          new StopRuntimeSessionCommand({
-            agentRuntimeArn: options.runtimeArn,
-            runtimeSessionId: sessionId,
-          }),
+  try {
+    for (const [repo, sha] of Object.entries(options.repos)) {
+      if (!REPO_PATTERN.test(repo)) {
+        throw new Error(`not a repo name: ${repo}. Expected <owner>/<name>.`)
+      }
+      if (!SHA_PATTERN.test(sha)) {
+        throw new Error(`not a commit sha: ${sha}. Expected 40 lowercase hex characters.`)
+      }
+      const dir = `${WORKSPACE}/${repo}`
+      // Public repositories only: there is no GitHub token in the deployed
+      // Lambda, so an authenticated clone would need a credential put into the
+      // box, which is a decision this tool has not made. The failure is named so
+      // a private repo reads as "not supported here" rather than "not found".
+      //
+      // The remote is removed after the checkout. The boundary every repo tool
+      // kept is "nothing newer than the commit this run was given", and a live
+      // remote plus public egress would let `git fetch` cross it.
+      const clone = await exec(
+        [
+          `mkdir -p ${shellQuote(dir)}`,
+          `cd ${shellQuote(dir)}`,
+          `git init -q`,
+          `git remote add origin ${shellQuote(`https://github.com/${repo}.git`)}`,
+          `git fetch -q --depth 50 origin ${shellQuote(sha)}`,
+          `git checkout -q FETCH_HEAD`,
+          `git remote remove origin`,
+        ].join(' && '),
+        { timeoutMs: 180_000 },
+      )
+      if (clone.exitCode !== 0) {
+        throw new Error(
+          `could not check out ${repo} at ${sha} in the sandbox (public repositories only): ${
+            clone.stderr || clone.stdout
+          }`,
         )
-        .catch(() => {})
-    },
+      }
+    }
+  } catch (error) {
+    await stop()
+    throw error
   }
+
+  return { exec, stop }
 }
