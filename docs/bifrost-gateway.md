@@ -2181,18 +2181,22 @@ Enterprise-only, and the plan is written to stand on OSS alone.
 
 ### Bedrock data retention
 
-The workbench account's gateway traffic is pinned to **project-scope** Bedrock
-data retention mode `none` by
+The workbench account has a named **`bifrost-gateway`** Bedrock project pinned
+to **project-scope** data retention mode `none` by
 `deploy-workbench/scripts/bedrock-project-retention.ts`, run after the apply in
-`deploy-workbench.yml`. It creates or updates the named `bifrost-gateway`
-project with `dataRetention.mode=none` and verifies the stored mode by
-readback. The account-level mode is left at `inherit` and is never written;
-project scope takes precedence for requests that name the project. The script
-also refuses duplicate active project names, and report-only mode (no `APPLY=1`)
-fails on missing project or drifted mode rather than writing.
+`deploy-workbench.yml`. The script creates or updates that project with
+`dataRetention.mode=none` and verifies the stored mode by readback. The
+account-level mode is left at `inherit` and is never written; project scope
+takes precedence over the account mode only when a request names the project.
+**Gateway traffic does not use the project yet:** at Bifrost `v2.9.2`,
+`bedrock_key_config.project_id` only scopes the Mantle surfaces, and the
+gateway serves `global.` profiles through bedrock-runtime Converse/InvokeModel,
+which carry no project identifier there. Until Bifrost is wired to send the
+project (or the gateway moves to a surface that supports it), live inference
+runs at the account's `inherit` mode. The script also refuses duplicate active
+project names, and report-only mode (no `APPLY=1`) fails on missing project or
+drifted mode rather than writing.
 
 `aws bedrock create-project` / `update-project` are used because the pinned
-AWS provider has no Bedrock Project resource. At Bifrost `v2.9.2`,
-`bedrock_key_config.project_id` only scopes the Mantle surfaces; bedrock-runtime
-Converse/InvokeModel requests do not carry a project identifier there, so
-wiring Bifrost to name the project is a follow-up.
+AWS provider has no Bedrock Project resource. Wiring Bifrost to name the
+project is a follow-up.

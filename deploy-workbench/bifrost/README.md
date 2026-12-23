@@ -1032,9 +1032,11 @@ before item 12 proves it either way.
 
 ## Bedrock data retention (project scope)
 
-The workbench account's Bedrock traffic runs under **project-scope** data
-retention mode `none`, set explicitly on a named project rather than on the
-account. The script is
+The workbench account has a named **`bifrost-gateway`** Bedrock project pinned
+to **project-scope** data retention mode `none`, set explicitly on the project
+rather than on the account. **Gateway traffic does not use that project yet**
+(see the last bullet): this establishes and enforces the project's mode, and
+wiring the gateway to name the project is a follow-up. The script is
 `deploy-workbench/scripts/bedrock-project-retention.ts`, run as a post-apply
 step of `.github/workflows/deploy-workbench.yml`.
 
@@ -1061,8 +1063,10 @@ step of `.github/workflows/deploy-workbench.yml`.
   Mantle surface.
 - **Per-model availability.** `allowed_modes` is readable only from the
   Bedrock Mantle `/v1/models` catalogue, and not every served model appears in
-  the same region's catalogue (see the PR that added the check). Models that
-  do not list `none` in `allowed_modes` (notably Claude Opus 5.6, which
-  requires `aws_review` or higher, and OpenAI GPT-6.2 Sol / GPT-6.1 Terra
-  without OpenAI ZDR) are unavailable under a `none` project mode; the default
-  model set must exclude them or the project must be set to a mode they allow.
+  the same region's catalogue (see the PR that added the check). Once gateway
+  requests name the project, models that do not list `none` in `allowed_modes`
+  (notably Claude Opus 5.6, which requires `aws_review` or higher, and OpenAI
+  GPT-6.2 Sol / GPT-6.1 Terra without OpenAI ZDR) would be unavailable under
+  the project's `none` mode; the model set must exclude them or the project
+  must be set to a mode they allow. This PR changes no model list, and because
+  requests do not name the project yet, nothing is reported unavailable today.
