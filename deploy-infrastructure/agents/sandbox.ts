@@ -6,7 +6,7 @@ import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 // The box the agents' bash tool runs in, in production.
 //
 // One container image, one AgentCore Runtime, shared by every agent. The image
-// is `agents/sandbox/Dockerfile`: alpine with bash, git and ripgrep and an HTTP
+// is `agents/tools/bash.Dockerfile`: alpine with bash, git and ripgrep and an HTTP
 // responder for the AgentCore contract. Nothing in it is agent-specific — the
 // checkout is cloned into the session at run time — so a new agent that needs a
 // shell needs no change here.

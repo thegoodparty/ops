@@ -84,6 +84,20 @@ jobs:
         with:
           pulumi-version: "^3"
 
+      # The bash tool's box, built BEFORE the credentials: the build pulls an
+      # unpinned base image and unpinned apk packages, and runs third-party
+      # actions by moving major tag, so none of it belongs in a step holding the
+      # admin role. ARM64 on an x86 runner needs binfmt.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the bash image
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/arm64 \
+            -t "agent_sandbox:${GITHUB_SHA}" --load \
+            agents/tools -f agents/tools/bash.Dockerfile
+
       # The first hop. This role lives in the management account; index.ts
       # makes the second hop into 394495727159 by assuming pulumi-deploy
       # through an explicit provider.
@@ -93,16 +107,13 @@ jobs:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-infrastructure-deploy
           aws-region: us-west-2
 
-      # The bash tool's box. AgentCore refuses a runtime whose container URI has
-      # no image behind it, so the repository and the image exist before the
-      # stack that names them runs. The repository is in the infrastructure
-      # account; the credentials above are in the management account, so the
-      # login assumes the same role the stack's provider does.
-      # ARM64 on an x86 runner: the Dockerfile's apk steps need binfmt.
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Build and push the bash image
+      # The push, and only the push, runs with credentials. AgentCore refuses a
+      # runtime whose container URI has no image behind it, so the repository and
+      # the image exist before the stack that names them runs. The repository is
+      # in the infrastructure account; the credentials above are in the
+      # management account, so this assumes the same role the stack's provider
+      # does.
+      - name: Push the bash image
         env:
           SANDBOX_ACCOUNT: "394495727159"
           SANDBOX_REPOSITORY: agent_sandbox
@@ -123,11 +134,8 @@ jobs:
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "$registry"
 
-          # ARM64: the runtime is deployed for it, and the Dockerfile's apk steps
-          # have to run under emulation on an x86 runner.
-          docker buildx build --platform linux/arm64 \
-            -t "$registry/$SANDBOX_REPOSITORY:${GITHUB_SHA}" \
-            --push agents/tools -f agents/tools/bash.Dockerfile
+          docker tag "agent_sandbox:${GITHUB_SHA}" "$registry/$SANDBOX_REPOSITORY:${GITHUB_SHA}"
+          docker push "$registry/$SANDBOX_REPOSITORY:${GITHUB_SHA}"
 
       - name: Deploy
         working-directory: deploy-infrastructure

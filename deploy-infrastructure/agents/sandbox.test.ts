@@ -86,7 +86,7 @@ describe("the sandbox deployment", () => {
       "utf8",
     );
     const create = workflow.indexOf("create-repository");
-    const push = workflow.indexOf("--push");
+    const push = workflow.indexOf("docker push");
     const deploy = workflow.indexOf("./deploy.sh");
     assert.notEqual(create, -1, "the workflow must make the repository if it is missing");
     assert.notEqual(push, -1, "the workflow must push the image");
@@ -94,6 +94,10 @@ describe("the sandbox deployment", () => {
     // ARM64 on an x86 runner needs emulation for the Dockerfile's apk steps.
     assert.match(workflow, /setup-qemu-action/);
     assert.match(workflow, /--platform linux\/arm64/);
+    // The build happens before the credentials: it pulls an unpinned base image
+    // and runs third-party actions, and nothing that does not need the admin
+    // role should run with it.
+    assert.equal(workflow.indexOf("Build the bash image") < workflow.indexOf("Configure AWS Credentials"), true);
     // The tag is the commit, not `latest`: a fixed tag leaves the runtime's
     // containerUri unchanged when the Dockerfile changes, so the new image never
     // reaches a session.
