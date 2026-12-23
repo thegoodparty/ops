@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -101,18 +102,37 @@ const SYNTHETIC_COMMIT_ENV = {
   GIT_COMMITTER_DATE: '2026-10-13T00:00:00Z',
 }
 
-const commitSyntheticHead = (bundle: Bundle, repoDir: string): void => {
-  const git = (args: string[], input?: string) =>
-    execFileSync('git', args, {
-      cwd: repoDir,
-      input,
-      stdio: 'pipe',
-      timeout: 120_000,
-      env: { ...process.env, ...SYNTHETIC_COMMIT_ENV },
+// Every git and gh call here is async: the suite runs 15 reviews on one Node
+// event loop, so a synchronous `git clone` of a large tree would freeze the
+// other 14 (no model response handled, no tool call answered) for its duration.
+const run = async (
+  file: string,
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number } = {},
+): Promise<string> => {
+  const { stdout } = await promisify(execFile)(file, args, {
+    maxBuffer: 64 * 1024 * 1024,
+    ...options,
+  })
+  return stdout
+}
+
+const commitSyntheticHead = async (bundle: Bundle, repoDir: string): Promise<void> => {
+  const git = (args: string[], stdin?: string) =>
+    new Promise<void>((resolve, reject) => {
+      const child = execFile(
+        'git',
+        args,
+        { cwd: repoDir, timeout: 120_000, env: { ...process.env, ...SYNTHETIC_COMMIT_ENV } },
+        (error) => (error ? reject(error) : resolve()),
+      )
+      if (stdin !== undefined) {
+        child.stdin?.end(stdin)
+      }
     })
-  git(['apply', '--index', '-'], bundle.diff)
-  git(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', bundle.title])
-  const head = git(['rev-parse', 'HEAD']).toString().trim()
+  await git(['apply', '--index', '-'], bundle.diff)
+  await git(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', bundle.title])
+  const head = (await run('git', ['rev-parse', 'HEAD'], { cwd: repoDir, env: { ...process.env, ...SYNTHETIC_COMMIT_ENV } })).trim()
   if (head !== bundle.headSha) {
     throw new Error(`simulated head is ${head}, bundle says ${bundle.headSha}`)
   }
@@ -140,15 +160,15 @@ const ensureMirror = async (mirrorDir: string, repo: string, sha: string): Promi
   // A failed earlier job must not poison the chain: the next caller starts from
   // a settled (resolved) promise and tries again.
   const settled = previous.catch(() => {})
-  const work = settled.then(() => {
+  const work = settled.then(async () => {
     if (!existsSync(mirror)) {
       mkdirSync(mirrorDir, { recursive: true })
-      execFileSync('gh', ['repo', 'clone', repo, mirror, '--', '--bare'], { stdio: 'pipe', timeout: 1_800_000 })
+      await run('gh', ['repo', 'clone', repo, mirror, '--', '--bare'], { timeout: 1_800_000 })
     }
     try {
-      execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: mirror, stdio: 'ignore' })
+      await run('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: mirror })
     } catch {
-      execFileSync('git', ['fetch', '-q', 'origin', sha], { cwd: mirror, stdio: 'pipe', timeout: 600_000 })
+      await run('git', ['fetch', '-q', 'origin', sha], { cwd: mirror, timeout: 600_000 })
     }
   })
   mirrorChains.set(mirror, work)
@@ -166,23 +186,19 @@ export const materializeCheckout = async (
 ): Promise<{ repo: string; dir: string; sha: string; cache: object }> => {
   const synthetic = source === 'simulated'
   const sha = synthetic ? bundle.baseSha : bundle.headSha
-  const git = (args: string[], timeout = 120_000) =>
-    execFileSync('git', args, { cwd: dir, stdio: 'pipe', timeout })
+  const git = (args: string[], timeout = 120_000) => run('git', args, { cwd: dir, timeout })
   rmSync(dir, { recursive: true, force: true })
   if (mirrorDir) {
     const mirror = await ensureMirror(mirrorDir, bundle.repo, sha)
-    execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', mirror, dir], { stdio: 'pipe', timeout: 300_000 })
-    git(['checkout', '-q', sha])
-    if (synthetic) commitSyntheticHead(bundle, dir)
+    await run('git', ['clone', '-q', '--shared', '--no-checkout', mirror, dir], { timeout: 300_000 })
+    await git(['checkout', '-q', sha])
+    if (synthetic) await commitSyntheticHead(bundle, dir)
     return { repo: bundle.repo, dir, sha: bundle.headSha, cache: {} }
   }
-  execFileSync('gh', ['repo', 'clone', bundle.repo, dir, '--', '--depth=1', '--no-checkout'], {
-    stdio: 'pipe',
-    timeout: 300_000,
-  })
-  git(['fetch', '--depth=50', 'origin', sha])
-  git(['checkout', '-q', sha])
-  if (synthetic) commitSyntheticHead(bundle, dir)
+  await run('gh', ['repo', 'clone', bundle.repo, dir, '--', '--depth=1', '--no-checkout'], { timeout: 300_000 })
+  await git(['fetch', '--depth=50', 'origin', sha])
+  await git(['checkout', '-q', sha])
+  if (synthetic) await commitSyntheticHead(bundle, dir)
   return { repo: bundle.repo, dir, sha: bundle.headSha, cache: {} }
 }
 

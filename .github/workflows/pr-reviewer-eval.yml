@@ -60,21 +60,32 @@ jobs:
 
       - run: npm ci
 
-      # A review checks out the PR's repository at its head commit through
-      # `gh repo clone`, and the corpus is 55 bundles across three public repos.
-      # The runner's token is enough for those clones; the mirror prefetch in
-      # the suite fetches every commit once before the first case starts, so a
-      # token that expires mid-run costs nothing.
+      # The corpus is 55 bundles across thegoodparty/omni, gp-data-platform and
+      # gp-pi, and a review checks out the PR's repository through `gh repo
+      # clone`. `github.token` is scoped to this repo and cannot clone those, so
+      # the same org GitHub App token delegate-eval.yml uses mints an
+      # installation token with contents:read on them.
+      - name: Create GitHub App token for repo cloning
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DELEGATE_EVAL_APP_ID }}
+          private-key: ${{ secrets.DELEGATE_EVAL_APP_PRIVATE_KEY }}
+          owner: thegoodparty
+
       - name: Run the pr-reviewer suite
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_REVIEWER_EVAL: "1"
           # One mirror per repo, fetched once before the first case starts, so a
           # token that expires mid-run costs nothing: every clone after the hour
           # would otherwise fail and score as a failed case.
           AGENT_EVAL_MIRROR_DIR: ${{ runner.temp }}/mirrors
         # Only this suite: the example suite has its own workflow and this job
-        # is sized and budgeted for the reviewer's 165 runs.
+        # is sized and budgeted for the reviewer's 165 runs. `gh auth setup-git`
+        # so the raw `git fetch` in ensureMirror carries the token too, as
+        # delegate-eval.yml does.
         run: |
+          gh auth setup-git
           npm run agent:codegen --silent
           npx tsx --test agents/pr-reviewer/evals.ts
