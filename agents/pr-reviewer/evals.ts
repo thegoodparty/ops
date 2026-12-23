@@ -10,7 +10,6 @@ import {
   prefetchMirrors,
   prReviewerEvalAttempts,
   prReviewerEvalConcurrency,
-  prReviewerEvalEnabled,
   reviewCases,
   selectPrReviewerCases,
 } from './cases'
@@ -69,12 +68,9 @@ const checkFor =
     }
   }
 
-// This suite registers only when named: `PR_REVIEWER_EVAL=1` is set by
-// `agents/run-evals.ts` when the selection includes `pr-reviewer`, which is
-// what a PR that changes this agent gets from the agent-eval workflow. A bare
-// `npm run agent:eval` (and an accidental `node --test 'agents/**/evals.ts'`)
-// still registers nothing here, because the corpus is 165 paid Opus reviews and
-// the example agent's three cases are not a reason to pay for them.
+// The suite is registered whenever its file is imported: `agents/run-evals.ts`
+// imports only the suites a change affects, so a PR that touches this agent runs
+// this corpus and one that does not never imports this file.
 //
 // It runs up to 15 reviews at once: the workload policy allows 1000 requests a
 // minute, a review is ~36 requests over ~2 minutes, so 15 in flight is ~270
@@ -99,7 +95,7 @@ const concurrency = prReviewerEvalConcurrency()
 // so a case waits for whatever part of the prefetch it needs instead of the
 // import blocking the whole runner.
 const prefetch =
-  prReviewerEvalEnabled() && selected.length > 0
+  selected.length > 0
     ? prefetchMirrors(selected).then((failed) => {
         if (failed.length > 0) {
           console.error(
@@ -118,8 +114,7 @@ const evalReviewer = {
     prepareReview(input, { checkouts: ctx.world.checkouts, redactPostmortems: true }),
 } as typeof reviewer
 
-export default (prReviewerEvalEnabled()
-  ? defineAgentEvalSuite(
+export default defineAgentEvalSuite(
       evalReviewer,
       {
         tools: prReviewerTools,
@@ -134,16 +129,18 @@ export default (prReviewerEvalEnabled()
           id: entry.id,
           request: entry.request,
           world: async () => {
-            attempt += 1
+            // Captured before the await: read again after it and three parallel
+            // attempts all see the last value, share one checkout directory, and
+            // the second and third fail with "destination path already exists".
+            const n = (attempt += 1)
             await prefetch
             return {
               instant: '1970-01-01T00:00:00.000Z',
               pages: {},
-              checkouts: await buildCheckout(entry, join(scratch, `${index}-${attempt}`)),
+              checkouts: await buildCheckout(entry, join(scratch, `${index}-${n}`)),
             }
           },
           check: checkFor(entry),
         }
       }),
     )
-  : undefined)

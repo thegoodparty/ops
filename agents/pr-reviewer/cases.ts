@@ -265,10 +265,6 @@ export const prefetchMirrors = async (
 
 // --- running the suite -------------------------------------------------------
 
-export const PR_REVIEWER_EVAL_OPT_IN = 'PR_REVIEWER_EVAL=1'
-export const prReviewerEvalEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
-  env.PR_REVIEWER_EVAL === '1'
-
 // A subset is runnable so a short CI job or a local session does not have to pay
 // for all 165 runs: `PR_REVIEWER_EVAL_CASES=a,b` narrows the ids,
 // `PR_REVIEWER_EVAL_ATTEMPTS` overrides the three attempts per case (a case that

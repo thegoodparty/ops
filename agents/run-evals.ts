@@ -7,12 +7,8 @@ import { evalSuites } from './select-evals'
 // `AGENT_EVAL_SUITES` (or as arguments), so a PR pays for the agents it changed
 // and no others.
 //
-// Naming a suite is what opts it in: the pr-reviewer's suite (165 Opus reviews,
-// ~$170) is gated by `PR_REVIEWER_EVAL=1`, and this runner sets that only when
-// pr-reviewer is in the requested list. A bare `npm run agent:eval` with no
-// selection runs every suite, and the pr-reviewer's own gate still keeps it
-// from paying for that corpus by accident: its suite registers nothing unless
-// named.
+// There is no per-suite env gate: naming a suite is the only opt-in. A bare
+// `npm run agent:eval` with no selection runs every suite.
 //
 // The selection is a list of agent ids, which are the directories holding
 // `evals.ts`. An unknown id fails here rather than silently running nothing.
@@ -38,12 +34,5 @@ if (suites.length === 0) {
 }
 
 const files = suites.map((id) => join(__dirname, id, 'evals.ts'))
-// A suite can require an opt-in of its own, and naming it is the opt-in. The
-// pr-reviewer's gate (`PR_REVIEWER_EVAL=1`) is what keeps an unselected run
-// from paying for its corpus; only an explicit request opens it.
-const env: NodeJS.ProcessEnv = {
-  ...process.env,
-  ...(requested.includes('pr-reviewer') ? { PR_REVIEWER_EVAL: '1' } : {}),
-}
-const result = spawnSync('npx', ['tsx', '--test', ...files], { stdio: 'inherit', env })
+const result = spawnSync('npx', ['tsx', '--test', ...files], { stdio: 'inherit' })
 process.exit(result.status ?? 1)

@@ -10,17 +10,15 @@ import { replayGating } from './pr-reviewer/decide'
 import { prepareReview, POSTMORTEM_SELECTOR_MODEL } from './pr-reviewer/prepare'
 import {
   PR_REVIEWER_EVAL_CONCURRENCY,
-  PR_REVIEWER_EVAL_OPT_IN,
   prReviewerEvalAttempts,
   prReviewerEvalConcurrency,
-  prReviewerEvalEnabled,
   selectPrReviewerCases,
 } from './pr-reviewer/cases'
 import { buildCheckout, mirrorLooksComplete, reviewCases } from './pr-reviewer/cases'
 import { createGitHub } from './pr-reviewer/github'
 import { loadPostmortems, selectPostmortems } from './pr-reviewer/postmortems'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
-import { BundleSchema, ReviewOutputSchema } from './pr-reviewer/schema'
+import { BundleSchema, ReviewModelOutputSchema, ReviewOutputSchema } from './pr-reviewer/schema'
 import reviewer from './pr-reviewer/agent'
 import { evaluateGating } from './pr-reviewer/gating'
 import {
@@ -321,7 +319,7 @@ describe('the agent definition', () => {
   it('is named pr-reviewer, takes a bundle and returns a review', () => {
     assert.equal(reviewer.id, 'pr-reviewer')
     assert.equal(reviewer.input, BundleSchema)
-    assert.equal(reviewer.output, ReviewOutputSchema)
+    assert.equal(reviewer.output, ReviewModelOutputSchema)
     assert.equal(reviewer.maxSteps, 80)
     assert.equal(typeof reviewer.onComplete, 'function')
   })
@@ -339,13 +337,14 @@ describe('the agent definition', () => {
     assert.match(reviewer.instructions, /no `Task` tool/)
   })
 
-  it('is skipped by default and runs only with PR_REVIEWER_EVAL=1', () => {
-    // The suite is 55 cases x 3 attempts of a ~2-minute Opus review each. Naming
-    // the suite in `agents/run-evals.ts` sets this; an unselected run does not.
-    assert.equal(prReviewerEvalEnabled({}), false)
-    assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '0' }), false)
-    assert.equal(prReviewerEvalEnabled({ PR_REVIEWER_EVAL: '1' }), true)
-    assert.equal(PR_REVIEWER_EVAL_OPT_IN, 'PR_REVIEWER_EVAL=1')
+  it('validates answers with the flat model schema without loosening the union', () => {
+    // The flat object is what Bedrock accepts at the schema root; the refinement
+    // runs ReviewOutputSchema, so a complete answer missing its fields and a
+    // failed one missing `reason` still fail.
+    assert.equal(ReviewModelOutputSchema.safeParse(complete()).success, true)
+    assert.equal(ReviewModelOutputSchema.safeParse({ status: 'failed', reason: 'x' }).success, true)
+    assert.equal(ReviewModelOutputSchema.safeParse({ status: 'complete' }).success, false)
+    assert.equal(ReviewModelOutputSchema.safeParse({ status: 'failed' }).success, false)
   })
 
   it('lets a run pick a subset of cases and a lower attempt count', () => {

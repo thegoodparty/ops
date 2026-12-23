@@ -126,6 +126,42 @@ export const ReviewOutputSchema = z.discriminatedUnion("status", [
 ]);
 export type ReviewOutput = z.infer<typeof ReviewOutputSchema>;
 
+// What the model is asked to return, as a flat object: every field optional and
+// the discriminated union enforced by a refinement that re-parses against
+// ReviewOutputSchema above.
+//
+// Why not the union itself: Bifrost forwards this schema to Bedrock as the
+// structured-output schema, and Bedrock's Converse API rejects a tool schema
+// whose root is not `type: "object"`. Draft-7 turns a top-level `oneOf` into no
+// root `type` at all, so the gateway answers 400 "toolConfig.tools.0.toolSpec
+// .inputSchema.json.type must be one of: object" and every review fails on its
+// first step. Delegate hit the same wall and flattened for the same reason
+// (commit 0818a27d, "the API rejects a top-level oneOf"); the AI SDK's
+// `Output.object` takes the schema itself on Anthropic direct, where the union
+// was fine, but the gateway path does not.
+//
+// The rules are not loosened: `superRefine` runs ReviewOutputSchema, so a
+// `complete` answer with no `summary` or findings, or a `failed` one with no
+// `reason`, still fails validation. The JSON schema just cannot express "these
+// fields are required when status is X", so the refinement says it instead.
+export const ReviewModelOutputSchema = z
+  .object({
+    status: z.enum(['complete', 'failed']),
+    reason: z.string().min(1).optional(),
+    humanApproval: HumanApprovalSchema.optional(),
+    findings: z.array(FindingSchema).optional(),
+    summary: z.string().min(1).optional(),
+    planConsistency: PlanConsistencySchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    const parsed = ReviewOutputSchema.safeParse(value)
+    if (parsed.success) return
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path })
+    }
+  }) as unknown as z.ZodType<ReviewOutput>;
+
+
 export const ReviewWithPlanOutputSchema = z.discriminatedUnion("status", [
   CompleteReviewOutputSchema.extend({ planConsistency: PlanConsistencySchema }),
   FailedReviewOutputSchema,
