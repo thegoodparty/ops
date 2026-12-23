@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gradeReview } from './pr-reviewer/grade'
-import { planCompletion } from './pr-reviewer/on-complete'
+import { planCompletion, postReviewOnComplete } from './pr-reviewer/on-complete'
 import { replayGating } from './pr-reviewer/decide'
 import { prepareReview, POSTMORTEM_SELECTOR_MODEL } from './pr-reviewer/prepare'
 import {
@@ -415,6 +415,161 @@ describe('case checkouts', () => {
     } finally {
       rmSync(fixture, { recursive: true, force: true })
     }
+  })
+})
+
+describe('posting a review (postReviewOnComplete)', () => {
+  type Captured = { method: string; url: string; body?: string }
+  const withFetch = async (
+    responder: (method: string, url: string, body?: string) => { status?: number; json?: unknown; text?: string } | undefined,
+    run: (captured: Captured[]) => Promise<void>,
+  ) => {
+    const original = globalThis.fetch
+    const captured: Captured[] = []
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      const body = typeof init?.body === 'string' ? init.body : undefined
+      captured.push({ method, url, ...(body !== undefined ? { body } : {}) })
+      const answer = responder(method, url, body) ?? { status: 200, json: [] }
+      return new Response(answer.text ?? JSON.stringify(answer.json ?? {}), { status: answer.status ?? 200 })
+    }) as typeof fetch
+    try {
+      await run(captured)
+    } finally {
+      globalThis.fetch = original
+    }
+    return captured
+  }
+  const ok = (bundle: Bundle, patch: Record<string, unknown> = {}) => ({
+    status: 'complete' as const,
+    humanApproval: { required: false } as const,
+    findings: [],
+    summary: 'What the change does and what was checked.',
+    ...patch,
+  })
+  const ctxFor = (bundle: Bundle) => ({
+    runId: 'run-1',
+    instant: '2026-01-01T00:00:00Z',
+    input: bundle,
+    world: { instant: '2026-01-01T00:00:00Z', pages: {} },
+    log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as never,
+  })
+  const run = (output: ReviewOutput) => ({ output, usage: { inputTokens: 1, outputTokens: 1 }, steps: 1 })
+
+  it('approves a clean PR, then dismisses the approval when the tip moved', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    let headReads = 0
+    const captured = await withFetch(
+      (method, url) => {
+        if (method === 'GET' && /\/pulls\/\d+$/.test(url)) {
+          headReads += 1
+          return { json: { head: { sha: headReads === 1 ? b.headSha : 'c'.repeat(40) } } }
+        }
+        if (method === 'POST' && url.endsWith('/reviews')) return { json: { id: 99 } }
+        return undefined
+      },
+      async () => {
+        await postReviewOnComplete(
+          run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })),
+          ctxFor(b),
+          { token: async () => 't' },
+        )
+      },
+    )
+    const review = captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))
+    assert.ok(review)
+    assert.equal(JSON.parse(review!.body!).event, 'APPROVE')
+    // Two tip reads: the pre-post superseded check and the post-approval check.
+    const dismissals = captured.filter((c) => c.method === 'PUT' && c.url.includes('/dismissals'))
+    assert.equal(dismissals.length, 1, 'the stale approval is dismissed')
+  })
+
+  it('skips the review when the tip moved before posting', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    const captured = await withFetch(
+      (method, url) => {
+        if (method === 'GET' && /\/pulls\/\d+$/.test(url)) return { json: { head: { sha: 'd'.repeat(40) } } }
+        return undefined
+      },
+      async () => {
+        await postReviewOnComplete(
+          run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })),
+          ctxFor(b),
+          { token: async () => 't' },
+        )
+      },
+    )
+    assert.equal(captured.filter((c) => c.method === 'POST' && c.url.includes('/reviews')).length, 0)
+    const status = captured.find((c) => c.method === 'POST' && c.url.includes('/statuses/'))
+    assert.match(JSON.parse(status!.body!).description, /Superseded by ddddddd/)
+  })
+
+  it('comments with anchored inline findings, including a suggestion and a multi-line span', async () => {
+    const b = bundle('omni-2713-auth-bypass')
+    const path = 'packages/gp-api/src/authentication/guards/ServiceRead.guard.ts'
+    // Lines 4..5 are inside the diff's first hunk, so both anchor and the
+    // suggestion is kept; line 6 is the second finding's own single line.
+    const findings = [
+      { ...finding(path, 4), endLine: 5, suggestion: 'return guard(personId)' },
+      finding(path, 6),
+    ]
+    const captured = await withFetch(
+      (method, url) => (method === 'POST' && url.endsWith('/reviews') ? { json: { id: 7 } } : undefined),
+      async () => {
+        await postReviewOnComplete(run(ok(b, { findings })), ctxFor(b), { token: async () => 't' })
+      },
+    )
+    const review = JSON.parse(captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))!.body!)
+    assert.equal(review.event, 'COMMENT')
+    assert.equal(review.comments[0].start_line, 4)
+    assert.equal(review.comments[0].start_side, 'RIGHT')
+    assert.match(review.comments[0].body, /```suggestion\nreturn guard\(personId\)\n```/)
+    assert.equal(review.comments[1].start_line, undefined)
+  })
+
+  it('posts a failure comment and an error status when the review failed', async () => {
+    const b = bundle('secret-exposure')
+    const captured = await withFetch(
+      (method, url) => (method === 'POST' && url.endsWith('/reviews') ? { json: { id: 5 } } : undefined),
+      async () => {
+        await postReviewOnComplete(run({ status: 'failed', reason: 'tool failed' }), ctxFor(b), { token: async () => 't' })
+      },
+    )
+    const review = JSON.parse(captured.find((c) => c.method === 'POST' && c.url.includes('/reviews'))!.body!)
+    assert.equal(review.event, 'COMMENT')
+    assert.match(review.body, /\*\*Review failed\.\*\*/)
+    const status = captured.find((c) => c.method === 'POST' && c.url.includes('/statuses/'))
+    assert.equal(JSON.parse(status!.body!).state, 'error')
+  })
+
+  it('reads CODEOWNERS only when the base ref is main', async () => {
+    const b = bundle('ops-plan-consistent-change')
+    const seen: string[] = []
+    await withFetch(
+      (method, url) => {
+        seen.push(url)
+        if (method === 'POST' && url.endsWith('/reviews')) return { json: { id: 1 } }
+        return undefined
+      },
+      async () => {
+        await postReviewOnComplete(run(ok(b, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(b), { token: async () => 't' })
+      },
+    )
+    assert.equal(seen.some((u) => u.includes('CODEOWNERS')), true)
+    const other = { ...b, baseRef: 'feature' }
+    const seen2: string[] = []
+    await withFetch(
+      (method, url) => {
+        seen2.push(url)
+        if (method === 'POST' && url.endsWith('/reviews')) return { json: { id: 1 } }
+        return undefined
+      },
+      async () => {
+        await postReviewOnComplete(run(ok(other, { planConsistency: { verdict: 'consistent', reasoning: 'the step' } })), ctxFor(other), { token: async () => 't' })
+      },
+    )
+    assert.equal(seen2.some((u) => u.includes('CODEOWNERS')), false)
   })
 })
 
