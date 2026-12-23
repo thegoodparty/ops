@@ -126,7 +126,7 @@ export const withTimeout = <T>(promise: Promise<T>, ms: number, message: string)
     )
   })
 
-const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv): Promise<void> => {
+export const fetchInto = async (dir: string, repo: string, sha: string, env: NodeJS.ProcessEnv): Promise<void> => {
   const url = `https://github.com/${repo}.git`
   await git.init({ fs, dir, defaultBranch: 'main' })
   await git.addRemote({ fs, dir, remote: 'origin', url })

@@ -51,11 +51,11 @@ jobs:
 
       - run: npm ci
 
-      # The bash tool's box, built from the same Dockerfile AgentCore runs in
-      # production. An eval has no AWS credentials, so the agent's prepare finds
-      # no runtime ARN and the sandbox is a local container with no network.
-      - name: Build the sandbox image
-        run: npm run sandbox:build
+      # The bash tool's box, from the same Dockerfile AgentCore runs in
+      # production. An eval has no AWS credentials, so there is no runtime ARN
+      # and the tool runs a local container with no network.
+      - name: Build the bash image
+        run: docker build -t agent-sandbox:local -f agents/tools/bash.Dockerfile agents/tools
 
       # The agents' own model strings are Bifrost, and this job's GitHub OIDC
       # token is the identity the proxy verifies, so the agents run their real

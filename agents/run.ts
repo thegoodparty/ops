@@ -2,7 +2,8 @@ import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
-import { removeCheckouts, withCheckoutCleanup } from './checkout'
+import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
+import { stopBash } from './tools/bash'
 import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
@@ -31,7 +32,7 @@ export type RunOptions<Prompt = unknown> = {
   skipOnComplete?: boolean
   // Replaces the agent's live tools. Only an eval sets this: a case supplies the
   // same shape bound to a fixed world, which is what makes it hermetic.
-  tools?: (world: World, prompt: Prompt) => ToolSet | Promise<ToolSet>
+  tools?: (world: World, prompt: Prompt, runId: string) => ToolSet | Promise<ToolSet>
 }
 
 export type RunStep = {
@@ -120,11 +121,6 @@ export const runAgent = async <Input, Prompt, Output>(
       ...prepared.world?.checkouts,
       ...options.world?.checkouts,
     },
-    // Spread rather than assigned: an absent sandbox must not become a key
-    // holding `undefined`, which every deep-equal on the world would then see.
-    ...(options.world?.sandbox ?? prepared.world?.sandbox ?? requestedWorld.sandbox
-      ? { sandbox: options.world?.sandbox ?? prepared.world?.sandbox ?? requestedWorld.sandbox }
-      : {}),
   }
 
   // The checkouts this run fetched are its own and go when it ends, whether it
@@ -132,7 +128,7 @@ export const runAgent = async <Input, Prompt, Output>(
   // gets the same world and may read the checkout while reporting.
   let answer: RunResult<Output>
   try {
-    answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
+    answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options, runId)
     if (answer.status === 'failed') return answer
 
     if (agent.onComplete && !options.skipOnComplete) {
@@ -156,7 +152,7 @@ export const runAgent = async <Input, Prompt, Output>(
     return answer
   } finally {
     await removeCheckouts(world.checkouts)
-    await world.sandbox?.stop()
+    await stopBash(runId)
   }
 }
 
@@ -165,6 +161,7 @@ const runLoop = async <Prompt, Output>(
   input: Prompt,
   world: World,
   options: RunOptions<Prompt>,
+  runId: string,
 ): Promise<RunResult<Output>> => {
   const maxSteps = agent.maxSteps ?? DEFAULT_MAX_STEPS
   let usage = emptyUsage()
@@ -180,7 +177,7 @@ const runLoop = async <Prompt, Output>(
       prompt: JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
       // need, and the framework names none.
-      tools: await (options.tools ?? agent.tools)(world, input),
+      tools: await (options.tools ?? agent.tools)(world, input, runId),
       // One extra step beyond the cap: the answering call is a model call too,
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SANDBOX_ACTIONS } from "./sandbox";
+import { SANDBOX_ACTIONS, SANDBOX_RUNTIME_NAME } from "./sandbox";
 import { agentLambdaPolicy } from "./index";
 
 // The shape of the sandbox's deployment, not its output. What a deploy gets
@@ -26,7 +26,7 @@ describe("the sandbox deployment", () => {
   it("scopes the grant to one runtime ARN, with no wildcard", () => {
     const policy = agentLambdaPolicy(
       "arn:aws:secretsmanager:us-west-2:394495727159:secret:agent-example",
-      "arn:aws:bedrock-agentcore:us-west-2:394495727159:runtime/agent-sandbox-abc123",
+      "arn:aws:bedrock-agentcore:us-west-2:394495727159:runtime/agent_sandbox-abc123",
     );
     const sandbox = policy.Statement.filter((s) =>
       (Array.isArray(s.Action) ? s.Action : [s.Action]).some((a: string) =>
@@ -36,7 +36,7 @@ describe("the sandbox deployment", () => {
     assert.equal(sandbox.length, 1, "one sandbox statement");
     const resources = sandbox[0].Resource as string[];
     assert.equal(resources.every((r) => !r.endsWith("*") || r.includes("/runtime-session/*")), true);
-    assert.match(resources[0], /^arn:aws:bedrock-agentcore:[^:]+:\d+:runtime\/agent-sandbox-abc123$/);
+    assert.match(resources[0], /^arn:aws:bedrock-agentcore:[^:]+:\d+:runtime\/agent_sandbox-abc123$/);
   });
 
   it("leaves the sandbox statement out when no runtime is deployed", () => {
@@ -68,18 +68,28 @@ describe("the sandbox deployment", () => {
     assert.doesNotMatch(text, /secretsmanager|s3:|dynamodb:|bedrock:Invoke/);
   });
 
-  it("pushes the sandbox image before the stack points the runtime at it", () => {
-    // A runtime whose repository tag has no image fails its first session, and
-    // nothing in the Pulumi program builds the image.
+  it("creates and fills the image repository before the runtime names it", () => {
+    // AgentCore refuses a runtime whose container URI has no image behind it, so
+    // the repository cannot be a Pulumi resource created in the same apply that
+    // creates the runtime. The workflow makes it, pushes, then deploys.
     const workflow = readFileSync(
       join(repoRoot, ".github", "workflows", "deploy-infrastructure.yml"),
       "utf8",
     );
-    const push = workflow.indexOf("sandbox:build");
+    const create = workflow.indexOf("create-repository");
+    const push = workflow.indexOf("--push");
     const deploy = workflow.indexOf("./deploy.sh");
-    assert.notEqual(push, -1, "the deploy workflow must push the sandbox image");
-    assert.equal(push < deploy, true, "the push must happen before ./deploy.sh");
-    assert.match(workflow, /--push/);
+    assert.notEqual(create, -1, "the workflow must make the repository if it is missing");
+    assert.notEqual(push, -1, "the workflow must push the image");
+    assert.equal(create < push && push < deploy, true, "create, then push, then deploy");
+    // ARM64 on an x86 runner needs emulation for the Dockerfile's apk steps.
+    assert.match(workflow, /setup-qemu-action/);
+    assert.match(workflow, /--platform linux\/arm64/);
+    // The runtime is the only thing the stack creates for the box: no ECR repo,
+    // which would be an empty repository a runtime cannot use.
+    const text = source();
+    assert.doesNotMatch(text, /ecr\.Repository/);
+    assert.match(text, new RegExp(`repository/(\\$\\{SANDBOX_RUNTIME_NAME\\}|${SANDBOX_RUNTIME_NAME})`));
   });
 
   it("caps a session's life so a leaked box is not a bill", () => {
@@ -105,7 +115,7 @@ describe("the sandbox deployment", () => {
   it("is the same Dockerfile the local sandbox runs", () => {
     // One image, two places. If the deploy built a different Dockerfile the
     // local backend would stop being a test of what production runs.
-    const dockerfile = readFileSync(join(repoRoot, "agents", "sandbox", "Dockerfile"), "utf8");
+    const dockerfile = readFileSync(join(repoRoot, "agents", "tools", "bash.Dockerfile"), "utf8");
     assert.match(dockerfile, /socat/);
     assert.match(dockerfile, /EXPOSE 8080/);
     assert.match(dockerfile, /apk add --no-cache bash git ripgrep/);

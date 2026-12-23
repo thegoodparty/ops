@@ -238,7 +238,6 @@ const agents = createAgents({ provider, sandboxRuntimeArn: sandbox.runtime.agent
 
 export const agentFunctionNames = agents.lambdas.map((entry) => entry.fn.name);
 export const sandboxRuntimeArn = sandbox.runtime.agentRuntimeArn;
-export const sandboxRepositoryUrl = sandbox.repository.repositoryUrl;
 
 export const groupSyncFunctionName = groupSync.fn.name;
 export const groupSyncParameterName = groupSync.parameter.name;

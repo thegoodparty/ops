@@ -11,13 +11,15 @@ import { INFRASTRUCTURE_ACCOUNT_ID } from "../../utils/accounts";
 // checkout is cloned into the session at run time — so a new agent that needs a
 // shell needs no change here.
 //
-// This is the only new infrastructure the bash tool adds: an ECR repository, an
-// image built from the Dockerfile, the runtime that serves it, and an execution
-// role. The agent Lambdas reach it with two IAM actions, granted in
-// `agentLambdaPolicy`.
+// This is the only new infrastructure the bash tool adds: the runtime that serves
+// the image and the role it runs as. The ECR repository is made by the deploy
+// workflow before this stack runs — AgentCore refuses a runtime whose container
+// URI has no image behind it, so the image has to exist first, and a repository a
+// stack created in the same apply could never satisfy that. The agent Lambdas
+// reach the runtime with two IAM actions, granted in `agentLambdaPolicy`.
 
 /** The runtime name. Also the ECR repository name. */
-export const SANDBOX_RUNTIME_NAME = "agent-sandbox";
+export const SANDBOX_RUNTIME_NAME = "agent_sandbox";
 
 /**
  * The sandbox's IAM actions, and nothing more.
@@ -52,19 +54,6 @@ export const createSandbox = (args: CreateSandboxArgs) => {
   const { provider } = args;
   const tag = args.imageTag ?? "latest";
 
-  const repository = new aws.ecr.Repository(
-    `${SANDBOX_RUNTIME_NAME}-ecr`,
-    {
-      name: SANDBOX_RUNTIME_NAME,
-      // The runtime pulls by digest, so the tag can move without breaking a
-      // running session; keep the last images so a rollback is a tag change.
-      imageTagMutability: "MUTABLE",
-      imageScanningConfiguration: { scanOnPush: true },
-      forceDelete: true,
-    },
-    { provider },
-  );
-
   // The execution role: what AgentCore assumes to run the container. CloudWatch
   // logs to report, and ECR pull for the image itself. Nothing else — the box
   // runs untrusted shell commands, so a credential it holds is a credential a
@@ -92,14 +81,15 @@ export const createSandbox = (args: CreateSandboxArgs) => {
 
   // ECR pull. `GetAuthorizationToken` is account-scoped and ignores a resource
   // ARN; the two layer reads are scoped to this repository.
+  const repositoryArn = pulumi.interpolate`arn:aws:ecr:us-west-2:${INFRASTRUCTURE_ACCOUNT_ID}:repository/${SANDBOX_RUNTIME_NAME}`;
   new aws.iam.RolePolicy(
     `${SANDBOX_RUNTIME_NAME}-ecr-pull`,
     {
       name: `${SANDBOX_RUNTIME_NAME}-ecr-pull`,
       role: executionRole.name,
       policy: pulumi
-        .all([repository.arn])
-        .apply(([repositoryArn]) =>
+        .all([repositoryArn])
+        .apply(([arn]) =>
           JSON.stringify({
             Version: "2012-10-17",
             Statement: [
@@ -111,7 +101,7 @@ export const createSandbox = (args: CreateSandboxArgs) => {
               {
                 Effect: "Allow",
                 Action: ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
-                Resource: [repositoryArn],
+                Resource: [arn],
               },
             ],
           }),
@@ -143,7 +133,7 @@ export const createSandbox = (args: CreateSandboxArgs) => {
         "The shell an internal agent's bash tool runs in. One session per run, commands through InvokeAgentRuntimeCommand.",
       agentRuntimeArtifact: {
         containerConfiguration: {
-          containerUri: pulumi.interpolate`${repository.repositoryUrl}:${tag}`,
+          containerUri: pulumi.interpolate`${INFRASTRUCTURE_ACCOUNT_ID}.dkr.ecr.us-west-2.amazonaws.com/${SANDBOX_RUNTIME_NAME}:${tag}`,
         },
       },
       // The stock runtime is ARM64. The sandbox image is built for it.
@@ -163,8 +153,8 @@ export const createSandbox = (args: CreateSandboxArgs) => {
       },
       roleArn: executionRole.arn,
     },
-    { provider: nativeProvider, dependsOn: [repository] },
+    { provider: nativeProvider },
   );
 
-  return { repository, executionRole, runtime };
+  return { executionRole, runtime };
 };

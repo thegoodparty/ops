@@ -9,7 +9,7 @@ import {
   removeCheckouts,
   withCheckoutCleanup,
   withTimeout,
-} from './checkout'
+} from './repo'
 
 const sha = (n: number) => n.toString(16).padStart(40, '0')
 

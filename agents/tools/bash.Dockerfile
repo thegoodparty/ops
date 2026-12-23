@@ -11,7 +11,7 @@
 FROM alpine:3.20
 
 RUN apk add --no-cache bash git ripgrep socat
-COPY respond.sh /usr/local/bin/respond
+COPY bash-respond.sh /usr/local/bin/respond
 RUN chmod +x /usr/local/bin/respond && mkdir -p /workspace
 
 WORKDIR /workspace

@@ -2,14 +2,13 @@ import assert from 'node:assert/strict'
 import { defineAgentEvalSuite } from '../eval'
 import example, { exampleTools } from './agent'
 
-// The suite binds the same tools the live agent gets, over the sandbox `prepare`
+// The suite binds the same tools the live agent gets, over the checkout `prepare`
 // makes at the case's instant, so a case reads the repository as it was then and
 // the agent cannot tell a case from a live run.
 //
-// The backend is docker, not AgentCore: the eval job has no AWS credentials, so
-// `prepare` finds no runtime ARN and the box is a local container with no
-// network. The checkout is fetched and mounted before the run, so a case never
-// needs the internet from inside the box.
+// No AGENT_SANDBOX_RUNTIME_ARN here, so the bash tool runs a local container with
+// no network: the eval job has no AWS credentials, and a case never needs the
+// internet from inside the box.
 export default defineAgentEvalSuite(
   example,
   {

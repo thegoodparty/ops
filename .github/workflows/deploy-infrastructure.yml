@@ -93,13 +93,41 @@ jobs:
           role-to-assume: arn:aws:iam::333022194791:role/github-actions-infrastructure-deploy
           aws-region: us-west-2
 
-      # The bash tool's box, pushed before the stack points the AgentCore Runtime
-      # at it: a runtime whose repository tag has no image fails its first
-      # session. Built for ARM64 because the runtime is. After the credentials,
-      # because the push needs them, and before the deploy, because the deploy
-      # does not build it.
-      - name: Build and push the sandbox image
-        run: npm run sandbox:build -- --push
+      # The bash tool's box. AgentCore refuses a runtime whose container URI has
+      # no image behind it, so the repository and the image exist before the
+      # stack that names them runs. The repository is in the infrastructure
+      # account; the credentials above are in the management account, so the
+      # login assumes the same role the stack's provider does.
+      # ARM64 on an x86 runner: the Dockerfile's apk steps need binfmt.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push the bash image
+        env:
+          SANDBOX_ACCOUNT: "394495727159"
+          SANDBOX_REPOSITORY: agent_sandbox
+        run: |
+          set -euo pipefail
+          creds=$(aws sts assume-role \
+            --role-arn "arn:aws:iam::${SANDBOX_ACCOUNT}:role/pulumi-deploy" \
+            --role-session-name bash-image-push \
+            --query Credentials --output json)
+          export AWS_ACCESS_KEY_ID=$(echo "$creds" | jq -r .AccessKeyId)
+          export AWS_SECRET_ACCESS_KEY=$(echo "$creds" | jq -r .SecretAccessKey)
+          export AWS_SESSION_TOKEN=$(echo "$creds" | jq -r .SessionToken)
+
+          aws ecr describe-repositories --repository-names "$SANDBOX_REPOSITORY" >/dev/null 2>&1 ||
+            aws ecr create-repository --repository-name "$SANDBOX_REPOSITORY" >/dev/null
+
+          registry="${SANDBOX_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$registry"
+
+          # ARM64: the runtime is deployed for it, and the Dockerfile's apk steps
+          # have to run under emulation on an x86 runner.
+          docker buildx build --platform linux/arm64 \
+            -t "$registry/$SANDBOX_REPOSITORY:latest" \
+            --push agents/tools -f agents/tools/bash.Dockerfile
 
       - name: Deploy
         working-directory: deploy-infrastructure

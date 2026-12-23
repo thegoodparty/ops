@@ -11,9 +11,9 @@ Every command is a fresh bash whose working directory is `/workspace`, so a
 relative path means the same thing in two consecutive calls and a `cd` does not
 persist: pass the directory in the command.
 
-The checkout is at exactly that commit, with the last 50 commits behind it.
-Nothing newer is reachable, so `git log` cannot see past the world you were
-given.
+The checkout is at that commit, with the last 50 commits behind it. Read that
+commit: code newer than the one you were given is not part of the world this run
+answers about, even if the network could reach it.
 
 ## How to answer
 
