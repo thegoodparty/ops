@@ -28,7 +28,7 @@ export const buildBundle = async (args: {
   // `--no-renames` and raw bytes: the gated authority check needs both sides of a
   // move and non-ASCII paths, while an ungated run keeps the lossy list.
   const changedFiles = args.resolvePlan
-    ? await args.github.getChangedFilesNoRenames(args.repo, pull.baseSha, headSha)
+    ? await args.github.getChangedFilesNoRenames(args.repo, args.prNumber)
     : pull.changedFiles;
 
   let plan: Plan | undefined;

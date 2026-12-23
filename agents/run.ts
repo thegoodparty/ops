@@ -1,4 +1,4 @@
-import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
+import { generateText, NoObjectGeneratedError, NoOutputGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
@@ -186,6 +186,10 @@ const runLoop = async <Prompt, Output>(
   let usage = emptyUsage()
   let steps = 0
   let hitStepCap = false
+  // The last step's finish reason, from onStepFinish: a refusal arrives as the
+  // SDK's NoOutputGeneratedError with no finishReason on the error, so the only
+  // way to tell it from any other empty answer is the step that produced it.
+  let lastFinishReason: string | undefined
 
   try {
     const result = await generateText({
@@ -222,6 +226,7 @@ const runLoop = async <Prompt, Output>(
           outputTokens: step.usage.outputTokens ?? 0,
         }
         usage = addUsage(usage, stepUsage)
+        lastFinishReason = step.finishReason
         steps += 1
         // The cap is reached only when the answering step has also finished. Before
         // that, `stopWhen` stopped us while a run still wanted to work.
@@ -253,6 +258,23 @@ const runLoop = async <Prompt, Output>(
     // An answer the schema rejected surfaces as this, not as `result.output`: the
     // SDK validates and throws, so without this branch a schema failure would be
     // reported as a budget problem.
+    // The model declined to answer (a content-filter stop arrives as an object
+    // call that produced no object). Distinct from a schema failure so a caller
+    // can treat a refusal as a deliberate outcome. Only an empty answer whose
+    // step finished on content-filter qualifies: the same error after a `stop`
+    // is a schema problem.
+    if (
+      (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) &&
+      lastFinishReason === 'content-filter'
+    ) {
+      return {
+        status: 'failed',
+        reason: 'error_refused',
+        message: 'the model declined to answer',
+        usage,
+        steps,
+      }
+    }
     if (NoObjectGeneratedError.isInstance(error)) {
       return {
         status: 'failed',

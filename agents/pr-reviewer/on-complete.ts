@@ -13,11 +13,15 @@ import type { CompletedRun, RunContext } from '../types'
 // reach it (the eval suite skips `onComplete`).
 //
 // What is deliberately out: the per-sha S3 lock, the review record, telemetry,
-// the check status, thread resolution (unresolve/resolve) and matching findings
-// against a prior re-review's posted comments. Those read a stored prior record,
-// which this agent has no store for; they belong to the dispatch that invokes
-// it. The result: on a re-review a finding the model still raises is posted as a
-// new inline comment rather than carried on its old thread.
+// the check status, thread resolution (unresolve/resolve) and dismissing a
+// stale prior thread. Those read or write a stored prior record, which this
+// agent has no store for; they belong to the dispatch that invokes it.
+//
+// Prior findings are still matched, from the bundle: `bundle.priorFindings` is
+// the bot's own list from the previous run, and a finding the model re-emits is
+// carried (listed in the body, not posted as a second inline comment). With no
+// comment/thread id in the bundle, the carried finding has no link back to its
+// comment, so its thread is neither resolved nor reopened.
 //
 // The bundle is the caller's. `postReviewOnComplete` trusts `ctx.input` for the
 // head sha, diff, changed files and plan, and reads only CODEOWNERS and the
@@ -125,6 +129,19 @@ export const postReviewOnComplete = async (
   const env = deps.env ?? process.env
   const bundle = ctx.input
   const github = createGitHub(await (deps.token ?? (() => mintToken(env)))())
+  // The bundle carries the bot's own prior findings (path, line, category,
+  // body), which is enough to match a re-emitted finding to the one it
+  // continues and keep it off the inline list. Identity is derived here so the
+  // match has something to key on: `<path>:<line>:<category>:<headSha>` is
+  // stable across a re-review of the same comment. The comment and thread ids a
+  // storer would add are absent, so the body lists a carried finding but no
+  // thread is resolved or reopened.
+  const priorFindings: PostedFinding[] = bundle.priorFindings.map((prior) => ({
+    ...prior,
+    confidence: 'high',
+    id: `${prior.path}:${prior.line}:${prior.category}:${prior.headSha}`,
+    anchorAdjusted: false,
+  }))
   const completion = await planCompletion({
     output: run.output,
     bundle,
@@ -134,6 +151,7 @@ export const postReviewOnComplete = async (
       bundle.baseRef === 'main'
         ? (await github.getFileAtRef(bundle.repo, '.github/CODEOWNERS', bundle.baseRef).catch(() => undefined))?.text
         : undefined,
+    priorFindings,
   })
   if (completion.failed) {
     await github.postReview(bundle.repo, bundle.prNumber, {

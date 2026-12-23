@@ -17,6 +17,7 @@ import {
   selectPrReviewerCases,
 } from './pr-reviewer/cases'
 import { buildCheckout, reviewCases } from './pr-reviewer/cases'
+import { createGitHub } from './pr-reviewer/github'
 import { loadPostmortems, selectPostmortems } from './pr-reviewer/postmortems'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
 import { BundleSchema, ReviewOutputSchema } from './pr-reviewer/schema'
@@ -570,6 +571,73 @@ describe('posting a review (postReviewOnComplete)', () => {
       },
     )
     assert.equal(seen2.some((u) => u.includes('CODEOWNERS')), false)
+  })
+})
+
+describe('a re-review carries a prior finding instead of reposting it', () => {
+  it('lists a finding that matches a prior one in the body and posts only fresh ones inline', async () => {
+    const b = bundle('omni-2713-auth-bypass')
+    const path = 'packages/gp-api/src/authentication/guards/ServiceRead.guard.ts'
+    const prior = { path, line: 4, body: 'owner shortcut trusts a query-string personId', category: 'security' as const, headSha: 'e'.repeat(40) }
+    const withPriors = { ...b, priorFindings: [prior] }
+    const completion = await planCompletion({
+      output: complete([{ ...finding(path, 4), category: 'security' as const }]),
+      bundle: withPriors,
+      runId: 'r1',
+      priorFindings: [
+        { ...prior, confidence: 'high' as const, id: `${path}:4:security:${prior.headSha}`, anchorAdjusted: false },
+      ],
+    })
+    assert.equal(completion.failed, false)
+    if (completion.failed) return
+    assert.equal(completion.inline.length, 0, 'the carried finding is not posted inline again')
+    assert.equal(completion.carried.length, 1)
+    assert.match(completion.body, /1 prior finding\(s\) still open/)
+  })
+
+  it('posts a genuinely new finding inline even when prior findings exist', async () => {
+    const b = bundle('omni-2713-auth-bypass')
+    const path = 'packages/gp-api/src/authentication/guards/ServiceRead.guard.ts'
+    const prior = { path, line: 4, body: 'owner shortcut', category: 'security' as const, headSha: 'e'.repeat(40) }
+    const completion = await planCompletion({
+      output: complete([finding(path, 20)]),
+      bundle: { ...b, priorFindings: [prior] },
+      runId: 'r2',
+      priorFindings: [{ ...prior, confidence: 'high' as const, id: 'x', anchorAdjusted: false }],
+    })
+    assert.equal(completion.failed, false)
+    if (completion.failed) return
+    assert.equal(completion.inline.length, 1)
+    assert.equal(completion.carried.length, 0)
+  })
+})
+
+describe('the gated changed-file list', () => {
+  it('reads every page of the PR files endpoint and keeps both sides of a rename', async () => {
+    // A compare response caps `files` at 300, so a large PR's list would stop
+    // there and a docs/ or owned path past the cap would skip the gate. The PR
+    // files endpoint pages without a cap and reports previous_filename.
+    const original = globalThis.fetch
+    const seen: string[] = []
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      seen.push(url)
+      const page = url.includes('page=2')
+        ? [{ filename: 'docs/plan.md', status: 'added' }]
+        : [{ filename: 'new.ts', previous_filename: 'old.ts', status: 'renamed' }, { filename: 'a.ts', status: 'modified' }]
+      return new Response(JSON.stringify(page), {
+        status: 200,
+        headers: url.includes('page=2') ? {} : { Link: '<https://api.github.com/repos/o/r/pulls/1/files?per_page=100&page=2>; rel="next"' },
+      })
+    }) as typeof fetch
+    try {
+      const github = createGitHub('t')
+      const files = await github.getChangedFilesNoRenames('o/r', 1)
+      assert.deepEqual(files.sort(), ['a.ts', 'docs/plan.md', 'new.ts', 'old.ts'])
+      assert.equal(seen.every((u) => u.includes('/pulls/1/files')), true, 'paged the PR files endpoint')
+    } finally {
+      globalThis.fetch = original
+    }
   })
 })
 

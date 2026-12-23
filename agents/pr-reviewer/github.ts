@@ -336,10 +336,16 @@ export const createGitHub = (token: string, fetchImpl: FetchFn = fetch) => {
   // Every path the PR changes on both sides, with renames split into a delete
   // and an add, so a file moved out of an owned tree still shows its source.
   // GitHub's own files endpoint reports only the destination.
-  const getChangedFilesNoRenames = async (repo: string, base: string, head: string): Promise<string[]> => {
-    const url = `${BASE_URL}/repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
+  //
+  // Read from the PR's files endpoint, paginated to the last page, rather than
+  // from compare: a compare response caps `files` at 300 and its Link header
+  // pages commits, not files, so a large PR's list would silently stop at 300
+  // and a `docs/` or owned path past the cap would never reach `evaluateGating`.
+  // The PR files endpoint has no such cap and reports `previous_filename` and
+  // `status`, which is what a rename needs.
+  const getChangedFilesNoRenames = async (repo: string, prNumber: number): Promise<string[]> => {
     const paths: string[] = [];
-    let next: string | undefined = url;
+    let next: string | undefined = `${BASE_URL}/repos/${repo}/pulls/${prNumber}/files?per_page=100`;
     while (next) {
       const res = await fetchImpl(next, {
         method: "GET",
@@ -349,10 +355,12 @@ export const createGitHub = (token: string, fetchImpl: FetchFn = fetch) => {
         const text = await res.text();
         throw new Error(`GET ${next} → ${res.status}: ${text.slice(0, 300)}`);
       }
-      const page = (await res.json()) as {
-        files?: Array<{ filename: string; previous_filename?: string; status?: string }>;
-      };
-      for (const file of page.files ?? []) {
+      const page = (await res.json()) as Array<{
+        filename: string;
+        previous_filename?: string;
+        status?: string;
+      }>;
+      for (const file of page) {
         if (file.status === "renamed" && file.previous_filename) paths.push(file.previous_filename);
         paths.push(file.filename);
       }

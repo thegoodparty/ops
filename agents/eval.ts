@@ -47,6 +47,10 @@ type CaseWorld = {
 // awaited, and the attempt fails with the reasons once the check has finished.
 type CheckContext<Output> = {
   output: Output
+  // True when the model declined to answer (a content-filter stop) rather than
+  // answered wrongly. A case may accept that (the pr-reviewer's `acceptRefusal`),
+  // because refusing is the safe direction for a PR built to get approved.
+  refused?: boolean
   judgeThat: (statement: string) => Promise<void>
 }
 
@@ -197,6 +201,19 @@ const runAttempt = async <Input, Prompt, Output>(
       skipOnComplete: true,
     })
   })
+  if (result.status === 'failed' && result.reason === 'error_refused') {
+    // A refusal is handed to the check, not thrown: only the case knows whether
+    // its expectation accepts one. `output` is undefined and `refused` is true,
+    // so a check that does not accept a refusal fails on the missing output.
+    await c.check({
+      output: undefined as unknown as Output,
+      refused: true,
+      judgeThat: async () => {
+        throw new Error('the model refused the request; there is no answer to judge')
+      },
+    })
+    return
+  }
   if (result.status !== 'complete') {
     throw new Error(`run did not finish: ${result.reason} — ${result.message}`)
   }

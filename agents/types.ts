@@ -146,6 +146,7 @@ export type RunResult<Output> =
         | 'error_max_steps'
         | 'error_invalid_output'
         | 'error_invalid_input'
+        | 'error_refused'
         | 'error_on_complete'
         | 'error'
       message: string
