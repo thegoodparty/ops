@@ -143,13 +143,56 @@ export const postReviewOnComplete = async (
     )
   }
   // The changed-file list the gate reads must be GitHub's, not the caller's.
-  const liveChangedFiles = await github.getChangedFilesNoRenames(bundle.repo, bundle.prNumber)
+  // Compare like for like: a gated run gets `getChangedFilesNoRenames` (renames
+  // split, fails closed at the 3000-cap); an ungated run's bundle carries the
+  // PR files endpoint's destination-only list (`pull.changedFiles`), which is
+  // what `buildBundle` sends. Comparing the two forms against each other would
+  // reject every ungated PR with a rename.
+  const gated = gatingFor(bundle, env) !== undefined
+  const liveChangedFiles = gated
+    ? await github.getChangedFilesNoRenames(bundle.repo, bundle.prNumber)
+    : current.changedFiles
   const bundleSet = [...new Set(bundle.changedFiles)].sort().join('\n')
   const liveSet = [...new Set(liveChangedFiles)].sort().join('\n')
   if (bundleSet !== liveSet) {
     throw new Error(
       'the bundle\'s changed_files do not match the PR\'s changed files on GitHub; refusing to post a review the gate would have decided on an incomplete list',
     )
+  }
+
+  // The definition of the change is GitHub's, not the caller's. The gate reads
+  // `baseRef` and the PR body (for the `Plan:` binding), and the verdict reads
+  // the diff; a caller that sent a different body could drop a binding, and one
+  // that sent a different diff could have had the model review code that is not
+  // the PR's. Re-read each from GitHub and refuse on a mismatch.
+  if (bundle.baseRef !== current.baseRef) {
+    throw new Error(
+      `the bundle's base ref ${bundle.baseRef} is not the PR's base ref ${current.baseRef}; refusing to post`,
+    )
+  }
+  if (bundle.body.trim() !== current.body.trim()) {
+    throw new Error(
+      'the bundle\'s body does not match the PR\'s body on GitHub; refusing to post a review whose plan binding may not be the PR\'s',
+    )
+  }
+  const mergeBase = await github.getMergeBase(bundle.repo, current.baseSha, current.headSha)
+  const liveDiff = await github.getCompareDiff(bundle.repo, mergeBase, current.headSha)
+  if (liveDiff !== bundle.diff) {
+    throw new Error(
+      'the bundle\'s diff does not match the PR\'s diff on GitHub; refusing to post a review of code the PR does not contain',
+    )
+  }
+  if (bundle.plan !== undefined) {
+    const livePlan = await github.getFileAtRef(bundle.repo, bundle.plan.path, 'main')
+    if (
+      livePlan === undefined ||
+      livePlan.blobSha !== bundle.plan.blobSha ||
+      livePlan.text !== bundle.plan.text
+    ) {
+      throw new Error(
+        `the bundle's plan ${bundle.plan.path} does not match that file on main; refusing to post a review against a plan the PR did not bind`,
+      )
+    }
   }
   // The bundle carries the bot's own prior findings (path, line, category,
   // body), which is enough to match a re-emitted finding to the one it
