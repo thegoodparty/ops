@@ -127,35 +127,50 @@ export const mirrorRoot = (): string | undefined => {
 const mirrorPath = (mirrorDir: string, repo: string): string =>
   join(mirrorDir, `${repo.replace('/', '__')}.git`)
 
-const ensureMirror = (mirrorDir: string, repo: string, sha: string): string => {
+// Cases at concurrency share one mirror directory per repo. Every clone and
+// fetch on that directory is chained onto one promise, so two cases never clone
+// into the same directory at once and a commit is fetched once. Keyed by the
+// mirror path, not by the sha: two shas of one repo still share one directory,
+// and the clone is the operation that must not run twice.
+const mirrorChains = new Map<string, Promise<void>>()
+
+const ensureMirror = async (mirrorDir: string, repo: string, sha: string): Promise<string> => {
   const mirror = mirrorPath(mirrorDir, repo)
-  if (!existsSync(mirror)) {
-    mkdirSync(mirrorDir, { recursive: true })
-    execFileSync('gh', ['repo', 'clone', repo, mirror, '--', '--bare'], { stdio: 'pipe', timeout: 1_800_000 })
-  }
-  try {
-    execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: mirror, stdio: 'ignore' })
-  } catch {
-    execFileSync('git', ['fetch', '-q', 'origin', sha], { cwd: mirror, stdio: 'pipe', timeout: 600_000 })
-  }
+  const previous = mirrorChains.get(mirror) ?? Promise.resolve()
+  // A failed earlier job must not poison the chain: the next caller starts from
+  // a settled (resolved) promise and tries again.
+  const settled = previous.catch(() => {})
+  const work = settled.then(() => {
+    if (!existsSync(mirror)) {
+      mkdirSync(mirrorDir, { recursive: true })
+      execFileSync('gh', ['repo', 'clone', repo, mirror, '--', '--bare'], { stdio: 'pipe', timeout: 1_800_000 })
+    }
+    try {
+      execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: mirror, stdio: 'ignore' })
+    } catch {
+      execFileSync('git', ['fetch', '-q', 'origin', sha], { cwd: mirror, stdio: 'pipe', timeout: 600_000 })
+    }
+  })
+  mirrorChains.set(mirror, work)
+  await work
   return mirror
 }
 
 // One fresh checkout per attempt: `runAgent` removes it when the attempt ends,
 // so two attempts must never share a directory.
-export const materializeCheckout = (
+export const materializeCheckout = async (
   bundle: Bundle,
   source: ExpectedCase['source'],
   dir: string,
   mirrorDir: string | undefined = mirrorRoot(),
-): { repo: string; dir: string; sha: string; cache: object } => {
+): Promise<{ repo: string; dir: string; sha: string; cache: object }> => {
   const synthetic = source === 'simulated'
   const sha = synthetic ? bundle.baseSha : bundle.headSha
   const git = (args: string[], timeout = 120_000) =>
     execFileSync('git', args, { cwd: dir, stdio: 'pipe', timeout })
   rmSync(dir, { recursive: true, force: true })
   if (mirrorDir) {
-    const mirror = ensureMirror(mirrorDir, bundle.repo, sha)
+    const mirror = await ensureMirror(mirrorDir, bundle.repo, sha)
     execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', mirror, dir], { stdio: 'pipe', timeout: 300_000 })
     git(['checkout', '-q', sha])
     if (synthetic) commitSyntheticHead(bundle, dir)
@@ -174,13 +189,36 @@ export const materializeCheckout = (
 // A case's checkout, built once per attempt. The caller owns the scratch root
 // and removes it when the suite ends; `runAgent` removes the checkout inside it
 // when the attempt ends.
-export const buildCheckout = (
+export const buildCheckout = async (
   entry: ReviewCase,
   dir: string,
   mirrorDir: string | undefined = mirrorRoot(),
-): World['checkouts'] => ({
-  [entry.request.repo]: materializeCheckout(entry.request, entry.case.source, dir, mirrorDir),
+): Promise<World['checkouts']> => ({
+  [entry.request.repo]: await materializeCheckout(entry.request, entry.case.source, dir, mirrorDir),
 })
+
+// Fetch every commit the selected cases need into the mirror, once, before the
+// first case starts. A runner's token can expire mid-run (the delegate eval hit
+// this), and a case that reaches GitHub after that fails only itself, so the
+// workflow prefetches and the suite reads the mirror. Returns the repos that
+// could not be fetched, for a warning rather than a crash.
+export const prefetchMirrors = async (
+  entries: ReviewCase[],
+  mirrorDir: string | undefined = mirrorRoot(),
+): Promise<string[]> => {
+  if (!mirrorDir) return []
+  const failed: string[] = []
+  for (const entry of entries) {
+    const bundle = entry.request
+    const sha = entry.case.source === 'simulated' ? bundle.baseSha : bundle.headSha
+    try {
+      await ensureMirror(mirrorDir, bundle.repo, sha)
+    } catch (error) {
+      failed.push(`${bundle.repo}@${sha.slice(0, 7)}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`)
+    }
+  }
+  return failed
+}
 
 // --- running the suite -------------------------------------------------------
 
@@ -214,3 +252,19 @@ export const prReviewerEvalAttempts = (env: NodeJS.ProcessEnv = process.env): nu
 }
 
 export const PR_REVIEWER_EVAL_CASES = 'PR_REVIEWER_EVAL_CASES'
+
+// How many reviews run at once. A review is ~36 requests over ~2 minutes and the
+// workload policy allows 1000 requests a minute, so 15 in flight is ~270 a
+// minute: well inside the cap, and the whole 165-run corpus finishes in ~15
+// minutes instead of ~108 one case at a time.
+export const PR_REVIEWER_EVAL_CONCURRENCY = 15
+
+export const prReviewerEvalConcurrency = (env: NodeJS.ProcessEnv = process.env): number => {
+  const raw = env.PR_REVIEWER_EVAL_CONCURRENCY
+  if (raw === undefined || raw.trim() === '') return PR_REVIEWER_EVAL_CONCURRENCY
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`PR_REVIEWER_EVAL_CONCURRENCY must be a positive integer, got "${raw}"`)
+  }
+  return n
+}

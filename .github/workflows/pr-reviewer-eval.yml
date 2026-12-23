@@ -1,0 +1,76 @@
+name: PR reviewer eval
+
+# Runs the pr-reviewer's expected-result suite (`agents/pr-reviewer/evals.ts`)
+# against a pull request's code.
+#
+# Opt-in by label, not on every PR: the suite is 55 cases x 3 attempts of a
+# ~2-minute Opus review each, about 165 runs and $170 a pass, which is not a
+# cost to pay on every touch of `agents/`. Add the `pr-reviewer-eval` label to
+# a PR to run it; removing and re-adding the label runs it again.
+#
+# The identity is GitHub's OIDC token, whose `sub` is
+# `repo:thegoodparty/ops:pull_request` — the `github-ops-pr` role in
+# `deploy-workbench/bifrost/inference-identities.jsonc`. That subject only
+# exists on a pull_request event, which is why this is not a dispatch job.
+# The role's policy (`workload-default`) allows 1000 requests a minute, and the
+# suite runs 15 reviews at a time: ~270 requests a minute, so the whole corpus
+# is ~25 minutes rather than the ~108 one case at a time takes.
+#
+# Fork PRs are skipped: they get no OIDC token, so the first model call fails.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# One run per PR. A second label event cancels the first rather than paying for
+# two passes over the same commit.
+concurrency:
+  group: pr-reviewer-eval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    name: PR reviewer evals
+    if: |
+      github.event.label.name == 'pr-reviewer-eval' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    # 165 runs at 15 in flight is ~22 minutes of reviews plus judging and
+    # checkout setup. 45 leaves room for a slow provider day.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # A review checks out the PR's repository at its head commit through
+      # `gh repo clone`, and the corpus is 55 bundles across three public repos.
+      # The runner's token is enough for those clones; the mirror prefetch in
+      # the suite fetches every commit once before the first case starts, so a
+      # token that expires mid-run costs nothing.
+      - name: Run the pr-reviewer suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REVIEWER_EVAL: "1"
+          # One mirror per repo, fetched once before the first case starts, so a
+          # token that expires mid-run costs nothing: every clone after the hour
+          # would otherwise fail and score as a failed case.
+          AGENT_EVAL_MIRROR_DIR: ${{ runner.temp }}/mirrors
+        # Only this suite: the example suite has its own workflow and this job
+        # is sized and budgeted for the reviewer's 165 runs.
+        run: |
+          npm run agent:codegen --silent
+          npx tsx --test agents/pr-reviewer/evals.ts

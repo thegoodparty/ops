@@ -6,7 +6,9 @@ import { defineAgentEvalSuite } from '../eval'
 import reviewer from './agent'
 import {
   buildCheckout,
+  prefetchMirrors,
   prReviewerEvalAttempts,
+  prReviewerEvalConcurrency,
   prReviewerEvalEnabled,
   reviewCases,
   selectPrReviewerCases,
@@ -46,14 +48,18 @@ const checkFor =
   }
 
 // Running this suite is opt-in: `PR_REVIEWER_EVAL=1`. `npm run agent:eval` runs
-// every `agents/**/evals.ts`, and the agent-eval workflow's 15-minute job and the
-// workload-default token rate limit (200k tokens / 5m) both assume the example
-// agent's three tiny cases, not 55 PR reviews at roughly 700k billed tokens and
-// two minutes each. The suite is opt-in rather than removed, so a run that has
-// the time (a local machine, or a dedicated workflow with its own budget) runs
-// the whole corpus. It also needs the checkout mirrors and `gh` to materialize a
-// case (see cases.ts), which the hosted runner does have once checked out with a
-// token.
+// every `agents/**/evals.ts`, and the agent-eval workflow's 15-minute job
+// assumes the example agent's three tiny cases, not 55 PR reviews at two
+// minutes each. The suite is opt-in rather than removed, so a dedicated job
+// (or a local machine) runs the whole corpus.
+//
+// It runs up to 15 reviews at once: the workload policy allows 1000 requests a
+// minute, a review is ~36 requests over ~2 minutes, so 15 in flight is ~270
+// requests a minute and the whole corpus finishes in ~15 minutes rather than
+// the ~108 one case at a time takes. It also needs `gh` to materialize a case
+// (see cases.ts) and, for a long run, a mirror directory
+// (`AGENT_EVAL_MIRROR_DIR`): every commit is fetched into it once before the
+// first case starts, so no case reaches GitHub after a runner's token expires.
 //
 // `prepare` runs for real, post-mortem selection included, exactly as delegate's
 // replay does (redacted so a case cannot be shown its own answer). The selector
@@ -62,12 +68,30 @@ const checkFor =
 // AGENT_JUDGE_MODEL for a run outside Bifrost's workload identity.
 const selected = selectPrReviewerCases(cases)
 const attempts = prReviewerEvalAttempts()
+const concurrency = prReviewerEvalConcurrency()
+
+// Every commit the selected cases need is fetched into the mirror before the
+// first case starts. Not awaited here: this module is imported to register the
+// tests, and a case's own `ensureMirror` chains onto the same per-repo promise,
+// so a case waits for whatever part of the prefetch it needs instead of the
+// import blocking the whole runner.
+const prefetch =
+  prReviewerEvalEnabled() && selected.length > 0
+    ? prefetchMirrors(selected).then((failed) => {
+        if (failed.length > 0) {
+          console.error(
+            `could not prefetch ${failed.length} mirror(s); those cases will fetch their own:\n  ${failed.join('\n  ')}`,
+          )
+        }
+      })
+    : Promise.resolve()
 
 export default (prReviewerEvalEnabled()
   ? defineAgentEvalSuite(
       reviewer,
       {
         tools: prReviewerTools,
+        concurrency,
         ...(attempts !== undefined ? { attempts } : {}),
       },
       selected.map((entry, index) => {
@@ -77,12 +101,13 @@ export default (prReviewerEvalEnabled()
         return {
           id: entry.id,
           request: entry.request,
-          world: () => {
+          world: async () => {
             attempt += 1
+            await prefetch
             return {
               instant: '1970-01-01T00:00:00.000Z',
               pages: {},
-              checkouts: buildCheckout(entry, join(scratch, `${index}-${attempt}`)),
+              checkouts: await buildCheckout(entry, join(scratch, `${index}-${attempt}`)),
             }
           },
           check: checkFor(entry),

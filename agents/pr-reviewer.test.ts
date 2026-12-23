@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gradeReview } from './pr-reviewer/grade'
@@ -8,12 +9,14 @@ import { planCompletion } from './pr-reviewer/on-complete'
 import { replayGating } from './pr-reviewer/decide'
 import { prepareReview, POSTMORTEM_SELECTOR_MODEL } from './pr-reviewer/prepare'
 import {
+  PR_REVIEWER_EVAL_CONCURRENCY,
   PR_REVIEWER_EVAL_OPT_IN,
   prReviewerEvalAttempts,
+  prReviewerEvalConcurrency,
   prReviewerEvalEnabled,
   selectPrReviewerCases,
 } from './pr-reviewer/cases'
-import { reviewCases } from './pr-reviewer/cases'
+import { buildCheckout, reviewCases } from './pr-reviewer/cases'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
 import { BundleSchema, ReviewOutputSchema } from './pr-reviewer/schema'
 import reviewer from './pr-reviewer/agent'
@@ -356,6 +359,15 @@ describe('the agent definition', () => {
     assert.throws(() => prReviewerEvalAttempts({ PR_REVIEWER_EVAL_ATTEMPTS: '0' }), /positive integer/)
   })
 
+  it('runs 15 reviews at once by default, inside the 1000 req/min workload budget', () => {
+    // A review is ~36 requests over ~2 minutes; 15 in flight is ~270 requests a
+    // minute. `PR_REVIEWER_EVAL_CONCURRENCY` can lower it for a smaller budget.
+    assert.equal(PR_REVIEWER_EVAL_CONCURRENCY, 15)
+    assert.equal(prReviewerEvalConcurrency({}), 15)
+    assert.equal(prReviewerEvalConcurrency({ PR_REVIEWER_EVAL_CONCURRENCY: '4' }), 4)
+    assert.throws(() => prReviewerEvalConcurrency({ PR_REVIEWER_EVAL_CONCURRENCY: '0' }), /positive integer/)
+  })
+
   it('names a Bifrost workload model, not a direct Bedrock one', () => {
     // Every agent Lambda and the eval job authenticate to the inference proxy
     // with their workload identity and the proxy forwards a `bifrost:` id to
@@ -364,6 +376,44 @@ describe('the agent definition', () => {
     // Opus 5.6 and Sonnet 5.6.
     assert.match(reviewer.model, /^bifrost:bedrock\/global\.anthropic\.claude-opus-5-6$/)
     assert.match(POSTMORTEM_SELECTOR_MODEL, /^bifrost:bedrock\/global\.anthropic\.claude-sonnet-5-6$/)
+  })
+})
+
+describe('case checkouts', () => {
+  it('fetches one commit per repo into the mirror once, then clones each case from it', async () => {
+    // Two cases share a repo and a base commit; the mirror is cloned once and
+    // the commit fetched once, then each case gets its own directory.
+    const fixture = mkdtempSync(join(tmpdir(), 'pr-eval-mirror-'))
+    const upstream = join(fixture, 'upstream')
+    const mirrorDir = join(fixture, 'mirrors')
+    try {
+      mkdirSync(upstream, { recursive: true })
+      const git = (cwd: string, args: string[], env = process.env) =>
+        execFileSync('git', args, { cwd, env, stdio: 'pipe' }).toString().trim()
+      git(upstream, ['init', '--quiet', '--template='])
+      writeFileSync(join(upstream, 'a.txt'), 'one\n')
+      git(upstream, ['add', '.'])
+      git(upstream, ['-c', 'user.name=F', '-c', 'user.email=f@x', 'commit', '--no-gpg-sign', '-q', '-m', 'base'])
+      const sha = git(upstream, ['rev-parse', 'HEAD'])
+
+      const mirror = join(mirrorDir, 'o__r.git')
+      execFileSync('git', ['clone', '--bare', '--quiet', upstream, mirror], { stdio: 'pipe' })
+      const entry = (id: string) =>
+        ({
+          id,
+          case: { id, split: 'tune', source: 'production-caught', expect: { verdict: 'approve' }, tests: 't' },
+          request: { repo: 'o/r', baseSha: sha, headSha: sha, changedFiles: [], diff: '', body: '', title: '', baseRef: 'main', author: 'a', prNumber: 1, priorFindings: [] },
+        }) as never
+      const first = (await buildCheckout(entry('a'), join(fixture, 'a'), mirrorDir)) as Record<string, { dir: string; sha: string }>
+      const second = (await buildCheckout(entry('b'), join(fixture, 'b'), mirrorDir)) as Record<string, { dir: string; sha: string }>
+      assert.notEqual(first['o/r']!.dir, second['o/r']!.dir)
+      for (const co of [first['o/r']!, second['o/r']!]) {
+        assert.equal(readFileSync(join(co.dir, 'a.txt'), 'utf8'), 'one\n')
+        assert.equal(co.sha, sha)
+      }
+    } finally {
+      rmSync(fixture, { recursive: true, force: true })
+    }
   })
 })
 

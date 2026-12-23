@@ -76,6 +76,13 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
   resolveModel?: ResolveModel
   // Defaults to ATTEMPTS.
   attempts?: number
+  // The most agent runs in flight at once, across every case. Defaults to
+  // `attempts` (one case at a time, its attempts in parallel). A suite whose runs
+  // are slow (a whole review each) and which has a known request budget raises
+  // this to use it; a suite with no budget leaves it alone. Measured in runs, not
+  // cases, so the number is the same one that sizes the budget: a run is one
+  // model conversation.
+  concurrency?: number
 }
 
 // One model judges, for every suite. A suite that picked its own would drift from
@@ -126,6 +133,34 @@ const judgeStatement = async (params: {
   return output
 }
 
+// A counting semaphore, so `concurrency` caps the whole suite's runs rather than
+// each case's. Node's test runner can cap cases, but one case is three attempts,
+// so a case cap of N is 3N runs and the number would not match the budget.
+const semaphore = (slots: number) => {
+  let held = 0
+  const queue: (() => void)[] = []
+  const release = () => {
+    held -= 1
+    const next = queue.shift()
+    if (next) {
+      held += 1
+      next()
+    }
+  }
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (held >= slots) {
+      await new Promise<void>((resolve) => queue.push(resolve))
+    } else {
+      held += 1
+    }
+    try {
+      return await work()
+    } finally {
+      release()
+    }
+  }
+}
+
 // One attempt: run the agent once and grade that answer with the case's check.
 //
 // A check may start a judgment and return without awaiting it, so a failure can
@@ -138,22 +173,29 @@ const runAttempt = async <Input, Prompt, Output>(
   c: EvalCase<Input, Output>,
   options: AgentEvalSuiteOptions<Input, Prompt, Output>,
   attempt: number,
+  limit: <T>(work: () => Promise<T>) => Promise<T>,
 ): Promise<void> => {
   const log = runLogger(agent.id, `${c.id}#${attempt}`)
-  const caseWorld = typeof c.world === 'function' ? await c.world() : c.world
-  const result = await runAgent(agent, c.request, log, {
-    world: {
-      instant: caseWorld.instant,
-      pages: caseWorld.pages ?? {},
-      ...(caseWorld.checkouts !== undefined ? { checkouts: caseWorld.checkouts } : {}),
-    },
-    resolveModel: options.resolveModel ?? resolveModel,
-    runId: `${c.id}#${attempt}`,
-    // The suite's tools win over the agent's, which is what makes a case hermetic
-    // without pinning the path the agent took.
-    tools: options.tools,
-    onStep: (step: RunStep) => log.info(stepFields(step), 'step'),
-    skipOnComplete: true,
+  // The world is built inside the slot, not before it: a case's world can fetch
+  // a checkout (the pr-reviewer's does, ~300MB each), so building every case's
+  // up front would hold one checkout per attempt of the whole suite on disk at
+  // once. One slot is one run's checkout.
+  const result = await limit(async () => {
+    const caseWorld = typeof c.world === 'function' ? await c.world() : c.world
+    return runAgent(agent, c.request, log, {
+      world: {
+        instant: caseWorld.instant,
+        pages: caseWorld.pages ?? {},
+        ...(caseWorld.checkouts !== undefined ? { checkouts: caseWorld.checkouts } : {}),
+      },
+      resolveModel: options.resolveModel ?? resolveModel,
+      runId: `${c.id}#${attempt}`,
+      // The suite's tools win over the agent's, which is what makes a case hermetic
+      // without pinning the path the agent took.
+      tools: options.tools,
+      onStep: (step: RunStep) => log.info(stepFields(step), 'step'),
+      skipOnComplete: true,
+    })
   })
   if (result.status !== 'complete') {
     throw new Error(`run did not finish: ${result.reason} — ${result.message}`)
@@ -211,8 +253,13 @@ export const defineAgentEvalSuite = <Input, Prompt, Output>(
   }
 
   const attempts = options.attempts ?? ATTEMPTS
+  const concurrency = options.concurrency ?? attempts
+  const limit = semaphore(concurrency)
 
-  describe(agent.id, () => {
+  // Cases run concurrently as far as node:test allows, and the semaphore caps
+  // what is actually in flight: a case is `attempts` runs, so a case-level
+  // concurrency of N is 3N runs and the number would stop matching the budget.
+  describe(agent.id, { concurrency: cases.length }, () => {
     for (const c of cases) {
       it(`${c.id} (${attempts} attempts)`, async () => {
         // Every attempt must pass, and any failure fails the test. A case that
@@ -224,7 +271,7 @@ export const defineAgentEvalSuite = <Input, Prompt, Output>(
         // its own numbered run id so a record or a log line is still attributable.
         const results = await Promise.allSettled(
           Array.from({ length: attempts }, (_, index) =>
-            runAttempt(agent, c, options, index + 1),
+            runAttempt(agent, c, options, index + 1, limit),
           ),
         )
         const failures = results.flatMap((result, index) => {
