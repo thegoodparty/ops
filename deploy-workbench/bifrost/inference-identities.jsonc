@@ -105,11 +105,15 @@
           "key_ids": ["*"]
         }
       ],
+      // Requests only, 1000 a minute, and no token cap. The cap is one the
+      // pr-reviewer eval needs (15 reviews at a time, ~36 requests each, ~2
+      // minutes per review is ~270 requests a minute) and it covers every role
+      // on this policy, not just the eval. Swain's call, 2026-12-22: the token
+      // cap was dropped rather than sized, so a runaway on any of these
+      // identities is bounded by request count alone.
       "rate_limit": {
-        "request_max_limit": 600,
-        "request_reset_duration": "5m",
-        "token_max_limit": 200000,
-        "token_reset_duration": "5m"
+        "request_max_limit": 1000,
+        "request_reset_duration": "1m"
       }
     }
   },
@@ -136,6 +140,17 @@
         {
           "claim": "sub",
           "equals": "arn:aws:iam::394495727159:role/agent-example"
+        }
+      ],
+      "policy": "workload-default",
+      "ttl": "24h"
+    },
+    "agent-pr-reviewer": {
+      "issuer": "https://a1f43f8a-383f-4b73-bbab-f3d98f4d2e3e.tokens.sts.global.api.aws",
+      "conditions": [
+        {
+          "claim": "sub",
+          "equals": "arn:aws:iam::394495727159:role/agent-pr-reviewer"
         }
       ],
       "policy": "workload-default",

@@ -100,8 +100,9 @@ export const agentLambdaPolicy = (agentSecretArn: string) => ({
       // The inference proxy verifies a JWT against the issuer's JWKS.
       // `sts:GetWebIdentityToken` is how this function obtains one; the
       // token's sub is this role's ARN, which is what the proxy's
-      // `agent-example` role in `deploy-workbench/bifrost/inference-identities.jsonc`
-      // matches.
+      // `agent-<id>` role in `deploy-workbench/bifrost/inference-identities.jsonc`
+      // matches. A new agent needs its own role entry there, or every run is a
+      // 403 unknown-identity.
       Sid: "MintBifrostKey",
       Effect: "Allow",
       Action: ["sts:GetWebIdentityToken"],

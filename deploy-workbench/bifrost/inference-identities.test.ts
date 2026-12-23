@@ -499,6 +499,37 @@ describe("the committed identity roles", () => {
     assert.equal(role.issuer, INFRASTRUCTURE_STS_ISSUER);
   });
 
+  it("gives every agent Lambda its own infra role, keyed by the role ARN the token names", () => {
+    // Each agent Lambda gets an `agent-<id>` role in the infrastructure
+    // account, and `sts:GetWebIdentityToken` puts that role's ARN in the token's
+    // `sub`. A Lambda with no matching role entry is refused by the proxy as an
+    // unknown identity, so deploying an agent directory alone is not enough to
+    // run it.
+    const { INFRASTRUCTURE_ACCOUNT_ID } = require("../../utils/accounts") as {
+      INFRASTRUCTURE_ACCOUNT_ID: string;
+    };
+    const { INFRASTRUCTURE_STS_ISSUER } = require("../../deploy-infrastructure/outbound-web-identity") as {
+      INFRASTRUCTURE_STS_ISSUER: string;
+    };
+    const agentDirs = fs
+      .readdirSync(path.resolve(__dirname, "../../agents"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .filter((entry) => fs.existsSync(path.join(__dirname, "../../agents", entry.name, "agent.ts")))
+      .map((entry) => entry.name)
+      .sort();
+    assert.ok(agentDirs.length > 0, "no agent directories found");
+    for (const id of agentDirs) {
+      const role = committed.roles[`agent-${id}`];
+      assert.ok(role, `agent-${id} has no inference identity role in inference-identities.jsonc`);
+      assert.equal(role.issuer, INFRASTRUCTURE_STS_ISSUER);
+      const sub = role.conditions.find((condition) => condition.claim === "sub");
+      assert.equal(
+        sub?.equals,
+        `arn:aws:iam::${INFRASTRUCTURE_ACCOUNT_ID}:role/agent-${id}`,
+      );
+    }
+  });
+
   it("does not carry a budget on the workload policy, which is rate-limited instead", () => {
     const policy = committed.policies["workload-default"];
     assert.ok(policy, "workload-default is missing");
