@@ -18,7 +18,7 @@ SECRET_JSON="$(aws secretsmanager get-secret-value \
 REQUIRED_KEYS=(
   API_KEY
   CLICKUP_API_TOKEN
-  # The pi harness's only model is Fireworks US-only, so a secret without this
+  # The pi harness's models are Fireworks US-only, so a secret without this
   # renders a .env whose agents cannot infer at all. Required, not optional:
   # a container that starts and then fails every task is worse than one that
   # does not start.
@@ -103,11 +103,19 @@ fi
 AGENT_SWARM_VERSION=2.21.1
 NODE_ENV=production
 HARNESS_PROVIDER=pi
-# One model, Fireworks US-only. The provider id is `fireworks-us`, not the
-# built-in `fireworks`: pi adds a `models` entry to a built-in provider's
-# catalog instead of replacing it, so only a separate provider id actually
-# removes the global-id models from the picker. models.json, which defines it,
-# is written by global-setup-script.sh into PI_CODING_AGENT_DIR.
+# Two Fireworks US-only routers, Standard and Spot. The provider id is
+# `fireworks-us`, not the built-in `fireworks`: pi adds a `models` entry to a
+# built-in provider's catalog instead of replacing it, so only a separate
+# provider id actually removes the global-id models from the picker. Both
+# halves of US-only still apply: the US host and US-only router ids.
+#
+# These env values stay on the STANDARD router and are the container-level
+# floor when no profile resolution happens. The agents' default is the Spot
+# profile (`pi-deepseek-spot`) with the Standard profile
+# (`pi-deepseek-standard`) as its provider-error fallback; sync-agent-config.sh
+# writes both profiles and each agent's default profile. models.json, which
+# defines both routers, is written by global-setup-script.sh into
+# PI_CODING_AGENT_DIR.
 LEAD_MODEL_OVERRIDE=fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us
 WORKER_MODEL_OVERRIDE=fireworks-us/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us
 

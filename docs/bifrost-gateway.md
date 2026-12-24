@@ -995,6 +995,34 @@ they diverged rather than averaging them:
   $0.09375 / $0.001875 / $0.375 per 1M), corrected on 2026-12-21 from the stale
   1.5x policy figures ($0.225 / $0.0045 / $0.90 and half of those).
 
+  **Amended 2026-12-22: the swarm names both US-only routers and prefers Spot
+  through its own model-profile fallback, not through Bifrost.** The Delegate
+  swarm still reaches Fireworks directly (no gateway in its path), so the
+  per-request `governance.routing_rules` fallback above does not cover it. It
+  now lists both US-only routers in its `models.json` heredoc in
+  `agent-swarm/host/global-setup-script.sh` (Standard
+  `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us` and Spot
+  `.../deepseek-v4p1-flash-1214-us-spot`, priced at the published 2026-12-18
+  rows, $0.1875 / $0.00375 / $0.75 and half of those per 1M), and
+  `agent-swarm/host/sync-agent-config.sh` writes two agent-swarm model profiles
+  (`pi-deepseek-spot` with `pi-deepseek-standard` as its fallback, and the
+  seeded `pi-regular` tier profile pointed at Spot the same way) and PATCHes
+  each agent's runtime default profile to Spot. On a provider error the swarm
+  supersedes the task onto Standard via upstream's model-profile fallback
+  (v2.21.1, migration 284). Three caveats stay with this deployment: the
+  fallback is per task lineage, so a task that hops to Standard stays on
+  Standard and only a new task prefers Spot again; there is no time-based
+  re-preference (Bifrost's failover is also per request, but not per task); and
+  only the error classes `classifyProviderError` emits trigger a hop
+  (`rate_limit`, `credits`, `model_window`, `seat`, `overloaded`,
+  `server_error`, `auth`, `pool_empty`) — a task failure, tool error, budget
+  refusal or cancellation never does, and neither does a pure slow-response
+  timeout (pi's `HTTP idle timeout: ...` carries no 5xx, so it fails the task
+  rather than hopping). The container env floor
+  (`LEAD_MODEL_OVERRIDE` / `WORKER_MODEL_OVERRIDE` in
+  `agent-swarm/host/render-env.sh`) stays on Standard. The US-only rule is
+  unchanged: both router ids are US-only routers on the US endpoint only.
+
 - **Bedrock moved to `global.` profiles on 2026-11-04, reversing the earlier
   US-geo convention.** Every entry in the list is a `global.` cross-region
   inference profile. The outgoing `us.` geo profile of each was permitted

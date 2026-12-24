@@ -39,9 +39,9 @@ x-worker-env: &worker-env
   HARNESS_PROVIDER: ${HARNESS_PROVIDER:-pi}
   # No Anthropic key on purpose: the agents run Fireworks US-only, so a task
   # that pins an Anthropic model fails instead of billing ~9x.
-  # The pi harness's own key for the ONE model it may run. render-env.sh copies
-  # it from the secret; compose has to enumerate it or nothing passes it into
-  # the container.
+  # The pi harness's own key for the two US-only routers it may run (Standard
+  # and Spot). render-env.sh copies it from the secret; compose has to
+  # enumerate it or nothing passes it into the container.
   FIREWORKS_API_KEY: ${FIREWORKS_API_KEY}
   # The agent dir a non-root worker can write, where global-setup-script.sh
   # (root, before the privilege drop) puts models.json. A single explicit value

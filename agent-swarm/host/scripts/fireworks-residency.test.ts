@@ -12,7 +12,9 @@ import * as path from 'node:path'
  * - `global-setup-script.sh` carries the pi harness's `models.json` as a
  *   heredoc. It is the only artifact that reaches the agent container, so it
  *   is the pinned copy; there is no second file to drift from.
- * - `render-env.sh` names the model every agent runs.
+ * - `render-env.sh` names the Standard router as the container env floor.
+ * - `sync-agent-config.sh` writes the two model profiles (Spot preferred,
+ *   Standard its provider-error fallback) and each agent's default profile.
  * - `docker-compose.yml` is what actually passes `FIREWORKS_API_KEY` and
  *   `PI_CODING_AGENT_DIR` into the worker, because compose enumerates env
  *   vars and a key in `.env` that compose does not list never arrives.
@@ -22,12 +24,14 @@ import * as path from 'node:path'
  *
  * 1. the endpoint must be the US host (`https://us.api.fireworks.ai/inference`),
  *    not the global `https://api.fireworks.ai/inference`, and
- * 2. the model id must be a US-only router
- *    (`accounts/fireworks/routers/<model>-us`), not a global model id.
+ * 2. the model id must be a US-only router, not a global model id: either
+ *    `accounts/fireworks/routers/<model>-us` or the one allowed US-only Spot
+ *    router, `accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot`.
  *
  * This mirrors the intent of `deploy-workbench/bifrost/config.test.ts`
- * (`SERVED_MODEL_CLASSES` and `US_FIREWORKS_ROUTER`), which enforces the same
- * two halves for the gateway. It reads local files only and needs no network.
+ * (`SERVED_MODEL_CLASSES` and `US_FIREWORKS_ROUTER`/`US_FIREWORKS_SPOT_ROUTER`),
+ * which enforces the same two halves for the gateway. It reads local files
+ * only and needs no network.
  */
 
 const HOST_DIR = path.resolve(__dirname, '..')
@@ -39,8 +43,24 @@ const SYNC_AGENT_CONFIG = path.join(HOST_DIR, 'sync-agent-config.sh')
 /** A US-only Fireworks router id, and nothing else: not a global model id. */
 const US_FIREWORKS_ROUTER = /^accounts\/fireworks\/routers\/[a-z0-9.-]+-us$/
 
-/** The one permitted model, pinned as a literal so a silent swap fails a test. */
+/**
+ * The one US-only Spot router this host allows. A Spot id is still a US-only
+ * router (`-us-spot`) but does not match US_FIREWORKS_ROUTER; pinning the exact
+ * id, as deploy-workbench/bifrost/config.test.ts's US_FIREWORKS_SPOT_ROUTER does,
+ * stops a global `-spot` router or an unrelated Spot model slipping in.
+ */
+const US_FIREWORKS_SPOT_ROUTER = 'accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot'
+
+/** Whether an id is a US-only Fireworks router: Standard or the one allowed Spot router. */
+const isUsOnlyFireworksRouter = (id: string): boolean =>
+  US_FIREWORKS_ROUTER.test(id) || id === US_FIREWORKS_SPOT_ROUTER
+
+/** The two permitted models, pinned as literals so a silent swap fails a test. */
 const US_ROUTER_ID = 'accounts/fireworks/routers/deepseek-v4p1-flash-1214-us'
+const US_SPOT_ROUTER_ID = US_FIREWORKS_SPOT_ROUTER
+
+/** The model ids models.json must serve, exactly. */
+const SERVED_ROUTER_IDS = [US_ROUTER_ID, US_SPOT_ROUTER_ID]
 
 /** The US-only host, and the global host that must not appear. */
 const US_BASE_URL = 'https://us.api.fireworks.ai/inference'
@@ -145,44 +165,80 @@ describe('agent-swarm inference residency', () => {
     )
   })
 
-  it('serves exactly one model, and it is the US-only 1214 router', () => {
+  it('serves exactly the two US-only 1214 routers: Standard and Spot', () => {
     const config = loadModels()
     const configured = provider(config, PROVIDER_ID)
     const models = configured.models ?? []
     assert.equal(
       models.length,
-      1,
-      'the swarm runs exactly one model; adding one is a residency and cost decision, not a convenience',
+      2,
+      'the swarm serves exactly the Standard and Spot US-only routers; adding another is a residency and cost decision, not a convenience',
     )
+    assert.deepEqual(
+      models.map((model) => model.id),
+      SERVED_ROUTER_IDS,
+      'models.json must serve the Standard router first and the Spot router second',
+    )
+    assert.equal(new URL(configured.baseUrl ?? '').host, 'us.api.fireworks.ai')
+    for (const model of models) {
+      assert.ok(
+        isUsOnlyFireworksRouter(model.id),
+        `the served id ${model.id} must be a US-only router (accounts/fireworks/routers/<model>-us) or the allowed -us-spot router`,
+      )
+      // The wire shape pi needs to drive it through the Anthropic Messages API.
+      assert.equal(model.api, 'anthropic-messages')
+      assert.equal(model.reasoning, true)
+      assert.deepEqual(model.input, ['text', 'image'])
+      assert.equal(model.contextWindow, 1000000)
+      assert.equal(model.maxTokens, 384000)
+    }
     assert.equal(models[0].id, US_ROUTER_ID)
-    assert.match(
-      models[0].id,
-      US_FIREWORKS_ROUTER,
-      `the served id must be a US-only router (accounts/fireworks/routers/<model>-us)`,
-    )
-    // The wire shape pi needs to drive it through the Anthropic Messages API.
-    assert.equal(models[0].api, 'anthropic-messages')
-    assert.equal(models[0].reasoning, true)
-    assert.deepEqual(models[0].input, ['text', 'image'])
-    assert.equal(models[0].contextWindow, 1000000)
-    assert.equal(models[0].maxTokens, 384000)
+    assert.equal(models[1].id, US_SPOT_ROUTER_ID)
   })
 
-  it('prices the model at the published US row, not the global one', () => {
+  it('serves the Spot model with the same thinking and compat block as Standard', () => {
+    const models = provider(loadModels(), PROVIDER_ID).models ?? []
+    const standard = models.find((model) => model.id === US_ROUTER_ID)!
+    const spot = models.find((model) => model.id === US_SPOT_ROUTER_ID)!
+    const fields = ['thinkingLevelMap', 'inputLimits', 'compat'] as const
+    for (const field of fields) {
+      assert.deepEqual(
+        (spot as Record<string, unknown>)[field],
+        (standard as Record<string, unknown>)[field],
+        `the Spot entry must carry the same ${field} as Standard`,
+      )
+    }
+  })
+
+  it('prices Standard at the published US row and Spot at exactly half', () => {
     // The published 2026-12-18 US row for 1214 is $0.1875 in / $0.00375 cached
     // / $0.75 out per 1M tokens (1.25x the 1214 release's published $0.15 /
     // $0.003 / $0.60, not the older 1.5x policy figures of $0.225 / $0.0045 /
-    // $0.90), see docs/bifrost-fireworks-model-metadata.md. pi's catalogue
-    // carries no 1214 row at all, and the figures it does carry for the family
-    // (.3 / .006 / 1.2 on the -1017 entries) are the global rate of the
-    // previous release, so copying them would misprice by a third either way.
-    const model = provider(loadModels(), PROVIDER_ID).models![0]
-    assert.deepEqual(model.cost, {
+    // $0.90), see docs/bifrost-fireworks-model-metadata.md. Fireworks Spot is
+    // 50% of Standard: $0.09375 / $0.001875 / $0.375 per 1M (9.375e-8 per input
+    // token, as deploy-workbench/bifrost/model-metadata-overrides.json asserts).
+    // pi's catalogue carries no 1214 row at all, and the figures it does carry
+    // for the family (.3 / .006 / 1.2 on the -1017 entries) are the global rate
+    // of the previous release, so copying them would misprice by a third either
+    // way.
+    const models = provider(loadModels(), PROVIDER_ID).models ?? []
+    const standard = models.find((model) => model.id === US_ROUTER_ID)!
+    const spot = models.find((model) => model.id === US_SPOT_ROUTER_ID)!
+    assert.deepEqual(standard.cost, {
       input: 0.1875,
       output: 0.75,
       cacheRead: 0.00375,
       cacheWrite: 0,
     })
+    assert.deepEqual(spot.cost, {
+      input: 0.09375,
+      output: 0.375,
+      cacheRead: 0.001875,
+      cacheWrite: 0,
+    })
+    assert.equal(spot.cost?.input, standard.cost!.input / 2)
+    assert.equal(spot.cost?.output, standard.cost!.output / 2)
+    assert.equal(spot.cost?.cacheRead, standard.cost!.cacheRead / 2)
   })
 
   it('leaves the built-in fireworks provider with no usable credential', () => {
@@ -255,7 +311,10 @@ describe('agent-swarm inference residency', () => {
     )
   })
 
-  it('runs every agent on that one model', () => {
+  it('keeps the container env floor on the Standard US-only router', () => {
+    // The env override is the floor when no profile resolution happens. Each
+    // agent's default is the Spot profile (the test below), so this stays
+    // Standard rather than Spot.
     const source = read(RENDER_ENV)
     for (const key of ['LEAD_MODEL_OVERRIDE', 'WORKER_MODEL_OVERRIDE']) {
       const match = source.match(new RegExp(`^${key}=(.+)$`, 'm'))
@@ -264,6 +323,101 @@ describe('agent-swarm inference residency', () => {
     }
     // The harness is what reads models.json at all.
     assert.match(source, /^HARNESS_PROVIDER=pi$/m)
+  })
+
+  it('creates both profiles (Standard first) with the right models and spot->standard fallback', () => {
+    // agent-swarm v2.21.1 model profiles (runbooks/model-tiers.md, "Model
+    // profiles" and "Fallbacks on provider errors"): the Spot profile lists the
+    // Standard profile as its fallback and its model must exist first, or POST
+    // /api/model-profiles answers 400 "Unknown fallback profile".
+    const source = read(SYNC_AGENT_CONFIG)
+    const standard = source.match(/^PROFILE_STANDARD=(\S+)$/m)
+    const spot = source.match(/^PROFILE_SPOT=(\S+)$/m)
+    assert.equal(standard?.[1], 'pi-deepseek-standard')
+    assert.equal(spot?.[1], 'pi-deepseek-spot')
+    assert.equal(
+      source.match(/^STANDARD_MODEL="?([^"\n]+)"?$/m)?.[1],
+      `${PROVIDER_ID}/${US_ROUTER_ID}`,
+    )
+    assert.equal(
+      source.match(/^SPOT_MODEL="?([^"\n]+)"?$/m)?.[1],
+      `${PROVIDER_ID}/${US_SPOT_ROUTER_ID}`,
+    )
+    assert.match(
+      source,
+      /upsert_model_profile "\$PROFILE_STANDARD"/,
+      'sync-agent-config.sh must create/update the Standard profile',
+    )
+    assert.match(
+      source,
+      /upsert_model_profile "\$PROFILE_SPOT"/,
+      'sync-agent-config.sh must create/update the Spot profile',
+    )
+    assert.ok(
+      source.indexOf('upsert_model_profile "$PROFILE_STANDARD"') <
+        source.indexOf('upsert_model_profile "$PROFILE_SPOT"'),
+      'Standard must be written before Spot, or creating Spot with an unknown fallback 400s',
+    )
+    // The fallbacks list on Spot names Standard, in JSON, through jq.
+    assert.match(source, /fallbacks="\$\(jq -cn --arg p "\$PROFILE_STANDARD" '\[\$p\]'\)"/)
+    // Create is POST /api/model-profiles; update is PATCH /api/model-profiles/{name}.
+    assert.match(source, /api POST \/api\/model-profiles/)
+    assert.match(source, /api PATCH "\/api\/model-profiles\/\$name"/)
+    assert.match(source, /api_status "\/api\/model-profiles\/\$name"/)
+    // The profile body uses the v2.21.1 field name allowCustomModel, not the
+    // PATCH /runtime snake_case allow_custom_model.
+    assert.match(source, /allowCustomModel: true/)
+  })
+
+  it('points the seeded pi-regular tier profile at Spot with Standard fallback', () => {
+    // panel-waves-tick.ts sends modelTier: 'regular'; on pi that resolves
+    // through the seeded 'regular' group to pi-regular, whose seed model is
+    // openrouter/... which this swarm cannot run.
+    const source = read(SYNC_AGENT_CONFIG)
+    assert.match(source, /^PROFILE_TIER_REGULAR=pi-regular$/m)
+    assert.match(
+      source,
+      /api PATCH "\/api\/model-profiles\/\$PROFILE_TIER_REGULAR"/,
+      'sync-agent-config.sh must PATCH the seeded pi-regular profile (PATCH only: it is a seed)',
+    )
+  })
+
+  it('PATCHes each agent runtime with the spot profile, not a raw model', () => {
+    // A raw-model task has no resolvedProfile so it never hops; PATCH `model`
+    // sets MODEL_OVERRIDE and clears MODEL_PROFILE. The runtime body must send
+    // `profile` and harness_provider only, and the profile check on the PATCH
+    // fails the deploy (set -euo pipefail) rather than leaving the old model.
+    const source = read(SYNC_AGENT_CONFIG)
+    assert.match(
+      source,
+      /PATCH "\/api\/agents\/\$agent\/runtime"/,
+      'sync-agent-config.sh no longer PATCHes the agent runtime; re-check how the default profile is set',
+    )
+    assert.match(
+      source,
+      /'\{harness_provider: \$h, profile: \$p\}'/,
+      'the runtime PATCH must send harness_provider and profile',
+    )
+    assert.doesNotMatch(
+      source,
+      /\{harness_provider: \$h, model: \$m/,
+      'the runtime PATCH must not send a raw model (it clears the default profile)',
+    )
+    assert.match(
+      source,
+      /for pair in "lead:\$LEAD" "coder:\$CODER" "reviewer:\$REVIEWER";/,
+      'all three agents must get the Spot profile as their default',
+    )
+  })
+
+  it('keeps the tier and overlay scripts off global model ids', () => {
+    // Both routers the profiles name are US-only: the Spot router id does not
+    // match the `-us` regex, so this pins the allowlist for the whole directory.
+    const source = read(SYNC_AGENT_CONFIG)
+    for (const id of fireworksIds(source)) {
+      assert.ok(isUsOnlyFireworksRouter(id), `${id} is not a US-only router id`)
+    }
+    assert.ok(source.includes(US_SPOT_ROUTER_ID))
   })
 
   it('passes the key and the agent dir into the worker', () => {
@@ -300,23 +454,22 @@ describe('agent-swarm inference residency', () => {
     )
   })
 
-  it('marks the model as custom when sync-agent-config.sh writes it through the API', () => {
+  it('marks both US routers as custom models in the profiles', () => {
     // agent-swarm's model catalog (models.dev's `fireworks-ai` section) lists no
-    // US-only router, and its runtime PATCH answers 400 "Unknown model" for an
-    // id the catalog does not know unless the caller vouches for it with
-    // `allow_custom_model`. Without this flag sync-agent-config.sh fails on the last
-    // step and the agents keep whatever MODEL_OVERRIDE they had before, which
-    // is the silent half-failure this test is here to prevent.
+    // US-only router, so a profile created without allowCustomModel: true 400s
+    // on "Unknown model". The overlay rows sync-agent-config.sh writes list
+    // both, and allowCustomModel stays as the belt to that brace: without it
+    // the profile write fails and the agents keep their old profile.
     const source = read(SYNC_AGENT_CONFIG)
     assert.match(
       source,
-      /PATCH "\/api\/agents\/\$agent\/runtime"/,
-      'sync-agent-config.sh no longer PATCHes the agent runtime; re-check how the model is set',
+      /model_profile_body\(\) \{[\s\S]*?allowCustomModel: true/,
+      'sync-agent-config.sh must send allowCustomModel: true in the profile body',
     )
     assert.match(
       source,
-      /allow_custom_model: true/,
-      'sync-agent-config.sh must send allow_custom_model: true, or the runtime PATCH 400s on the US router id',
+      /'\{model: \$m, allowCustomModel: true, fallbacks: \$f\}'/,
+      'the pi-regular PATCH must send allowCustomModel: true too',
     )
   })
 
@@ -360,10 +513,9 @@ describe('agent-swarm inference residency', () => {
     for (const file of hostFiles()) {
       const name = path.relative(HOST_DIR, file)
       for (const id of fireworksIds(fs.readFileSync(file, 'utf8'))) {
-        assert.match(
-          id,
-          US_FIREWORKS_ROUTER,
-          `${name} mentions "${id}", which is not a US-only router id; use accounts/fireworks/routers/<model>-us`,
+        assert.ok(
+          isUsOnlyFireworksRouter(id),
+          `${name} mentions "${id}", which is not a US-only router id; use accounts/fireworks/routers/<model>-us or ${US_FIREWORKS_SPOT_ROUTER}`,
         )
       }
     }
