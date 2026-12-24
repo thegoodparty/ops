@@ -36,6 +36,7 @@ describe("worker task role policy", () => {
     assert.deepEqual(
       actions.filter((a) => !a.startsWith("sts:")).sort(),
       [
+        "s3:DeleteObject",
         "s3:GetObject",
         "s3:GetObjectVersion",
         "s3:ListBucket",
