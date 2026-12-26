@@ -254,6 +254,44 @@ describe('a Bedrock run', () => {
   })
 })
 
+describe('a caller-supplied checkout that the run never uses', () => {
+  const noModel = () => {
+    throw new Error('the model should not be reached')
+  }
+
+  it('is removed when the request fails validation', async () => {
+    // An eval supplies a checkout per attempt and every comment says runAgent
+    // removes it. The two early returns (invalid input, a throwing prepare) used
+    // to skip that, leaving ~300MB per attempt on the runner's disk.
+    const dir = mkdtempSync(join(tmpdir(), 'world-invalid-input-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    const agent = fakeAgent('invalid-input-checkout')
+    const result = await runAgent(agent, { ticketId: 42 as never }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(existsSync(dir), false, 'the caller-supplied checkout is removed')
+  })
+
+  it('is removed when prepare throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'world-prepare-throws-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    const agent = fakeAgent('prepare-throws-checkout', {
+      prepare: () => {
+        throw new Error('the selector call failed')
+      },
+    })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(result.status === 'failed' && result.reason, 'error_prepare')
+    assert.equal(existsSync(dir), false, 'the caller-supplied checkout is removed')
+  })
+})
+
 describe('onComplete', () => {
   it('sees the run\'s checkouts before they are removed', async () => {
     // `onComplete` acts on the same world as the loop and may read the checkout
@@ -347,12 +385,13 @@ describe('onComplete', () => {
       },
       output: z.object({ resolved: z.boolean() }),
       tools: () => ({}) as never,
-      onComplete: ({ output }, ctx) => {
+      onComplete: (run, ctx) => {
         seen.push({
           phase: 'onComplete',
           request: ctx.input,
           instant: ctx.instant,
         })
+        void run
       },
     })
 
@@ -382,17 +421,121 @@ describe('onComplete', () => {
     ])
   })
 
-  it('does not run when the model cannot answer', async () => {
-    let completed = false
-    const agent = fakeAgent('no-complete', {
-      onComplete: () => {
-        completed = true
+  it('runs with the failed result when prepare throws', async () => {
+    // A prepare failure (a failed checkout fetch, a missing post-mortems folder)
+    // is reported the same way a loop failure is, and before the caller's
+    // checkouts are removed.
+    const dir = mkdtempSync(join(tmpdir(), 'world-prepare-report-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    let seen: { status?: string; reason?: string } | undefined
+    const agent = fakeAgent('prepare-failure-reports', {
+      prepare: () => {
+        throw new Error('the checkout fetch failed')
+      },
+      onComplete: (result: { status?: string; reason?: string } | { output: unknown }) => {
+        seen = 'status' in result ? { status: result.status, reason: result.reason } : undefined
       },
     })
     await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: noModel,
+    })
+    assert.deepEqual(seen, { status: 'failed', reason: 'error_prepare' })
+  })
+
+  it('keeps the original failure in the message when onComplete throws', async () => {
+    // A run that fails in prepare and then fails to report must still say why it
+    // failed first: nothing else carries that cause.
+    const agent = fakeAgent('prepare-fails-report-fails', {
+      prepare: () => {
+        throw new Error('the checkout fetch failed')
+      },
+      onComplete: () => {
+        throw new Error('github is down')
+      },
+    })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
       world: { instant: new Date().toISOString(), pages: {} },
       resolveModel: noModel,
     })
-    assert.equal(completed, false)
+    assert.equal(result.status, 'failed')
+    if (result.status !== 'failed') return
+    assert.equal(result.reason, 'error_on_complete')
+    assert.match(result.message, /error_prepare: prepare failed: the checkout fetch failed/)
+    assert.match(result.message, /onComplete failed: github is down/)
+  })
+
+  it('runs with the failed result when the model cannot answer', async () => {
+    // A run that failed before answering (a cap, a refusal, a schema failure)
+    // still reports: the check would otherwise sit pending and no human would
+    // be told. `onComplete` gets the closed failure reason instead of an output.
+    let seen: { status?: string; reason?: string } = {}
+    const agent = fakeAgent('failed-run-reports', {
+      onComplete: (result: { status?: string; reason?: string } | { output: unknown }) => {
+        seen = { status: 'status' in result ? result.status : 'complete', reason: 'reason' in result ? result.reason : undefined }
+      },
+    })
+    const result = await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: noModel,
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(seen.status, 'failed')
+    assert.equal(seen.reason, 'error')
+  })
+})
+
+describe('a prepared string prompt, and a caller world the prepare sees', () => {
+  const answeringModel = (seen: { prompt?: unknown }) => () =>
+    ({
+      specificationVersion: 'v2',
+      provider: 'test',
+      modelId: 'test',
+      doGenerate: async (options: { prompt?: unknown }) => {
+        seen.prompt = options.prompt
+        return {
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+          content: [{ type: 'text', text: '{"resolved":true}' }],
+          warnings: [],
+        }
+      },
+      doStream: async () => {
+        throw new Error('not streamed')
+      },
+    }) as never
+
+  it('sends a string prompt verbatim, not JSON-quoted', async () => {
+    // An agent whose prepare assembles an XML bundle (the PR reviewer) hands the
+    // model prose, not a quoted string wrapper.
+    const seen: { prompt?: unknown } = {}
+    const agent = fakeAgent('verbatim', {
+      prepare: () => ({ input: '<bundle>hello</bundle>' }),
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {} },
+      resolveModel: answeringModel(seen),
+    })
+    const last = (seen.prompt as { content?: unknown }[]).at(-1)
+    assert.deepEqual(last?.content, [{ type: 'text', text: '<bundle>hello</bundle>' }])
+  })
+
+  it('lets prepare read a checkout the caller supplied', async () => {
+    // An eval binds a checkout to the case's world; prepare must read that tree
+    // rather than fetch a second one over it.
+    const dir = mkdtempSync(join(tmpdir(), 'prep-checkout-'))
+    const checkout = { repo: 'x/y', dir, sha: 'abc' }
+    let seen = false
+    const agent = fakeAgent('caller-checkout', {
+      prepare: (_input, ctx) => {
+        seen = ctx.world.checkouts?.['x/y']?.dir === dir
+        return { input: { body: 'x' }, world: { checkouts: ctx.world.checkouts } }
+      },
+    })
+    await runAgent(agent, { ticketId: 'x' }, log, {
+      world: { instant: new Date().toISOString(), pages: {}, checkouts: { 'x/y': checkout } },
+      resolveModel: answeringModel({}),
+    })
+    assert.equal(seen, true)
   })
 })

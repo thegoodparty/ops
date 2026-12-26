@@ -12,4 +12,11 @@ for (const entry of readdirSync(agents, { withFileTypes: true })) {
   const prompt = join(agents, entry.name, 'prompt.md')
   if (!existsSync(prompt)) continue
   cpSync(prompt, join(out, entry.name, 'prompt.md'), { recursive: true })
+  // A folder an agent reads at run time (the pr-reviewer's post-mortems) sits
+  // beside its code, the same way the prompt does, and has to reach the bundle
+  // under the agent's own name. `loadDataDir` reads both layouts.
+  const data = join(agents, entry.name, 'postmortems')
+  if (existsSync(data)) {
+    cpSync(data, join(out, entry.name, 'postmortems'), { recursive: true })
+  }
 }

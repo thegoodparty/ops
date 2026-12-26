@@ -1,9 +1,9 @@
-import { generateText, NoObjectGeneratedError, Output, stepCountIs } from 'ai'
+import { generateText, NoObjectGeneratedError, NoOutputGeneratedError, Output, stepCountIs } from 'ai'
 import type { ToolSet } from 'ai'
 import type { ResolveModel } from './providers'
 import { isBedrockModel, maxOutputTokensFor, PROVIDER_OPTIONS, withBedrockCachePoint } from './providers'
 import { removeCheckouts, withCheckoutCleanup } from './tools/repo'
-import type { Agent, Prepared, RunContext, RunResult, RunUsage, World } from './types'
+import type { Agent, CompletedRun, FailedRun, Prepared, RunContext, RunResult, RunUsage, World } from './types'
 
 // A run has three phases, and only the middle one is open-ended:
 //
@@ -68,9 +68,30 @@ export const runAgent = async <Input, Prompt, Output>(
     instant: options.world?.instant ?? new Date().toISOString(),
     pages: options.world?.pages ?? {},
   }
+  // `prepare` sees the caller's world too: a case that supplies a checkout is
+  // saying "read this tree", and prepare must not fetch a second one over it.
+  const startingWorld: World = {
+    ...requestedWorld,
+    ...options.world,
+    instant: requestedWorld.instant,
+    pages: { ...requestedWorld.pages, ...options.world?.pages },
+    ...(options.world?.checkouts !== undefined
+      ? { checkouts: { ...options.world.checkouts } }
+      : {}),
+  }
+
+  // The caller's own checkouts are removed the same way the run's are, so every
+  // failure path after this point — invalid input, a throwing prepare, the loop,
+  // onComplete — leaves nothing behind. `withCheckoutCleanup` only covers the
+  // checkouts `prepare` itself creates; a caller (an eval case) hands in a
+  // directory it made, and that one is the run's to remove once handed over.
+  const removeCallerCheckouts = async () => {
+    await removeCheckouts(startingWorld.checkouts)
+  }
 
   const parsedInput = agent.input.safeParse(request)
   if (!parsedInput.success) {
+    await removeCallerCheckouts()
     return {
       status: 'failed',
       reason: 'error_invalid_input',
@@ -83,19 +104,63 @@ export const runAgent = async <Input, Prompt, Output>(
   // validation and `onComplete` after the answer, and they must see the same
   // value: a phase reading the unparsed request would act on a shape the schema
   // rejected, or on defaults it never applied.
-  const ctx = contextFor(runId, parsedInput.data, requestedWorld, log)
+  const ctx = contextFor(runId, parsedInput.data, startingWorld, log)
 
   // Prepare is where a partial context would become a confident wrong answer, so
   // a throw here fails the run rather than degrading to whatever came back. Any
   // checkout it made before throwing is removed by `withCheckoutCleanup`.
+  const failedRun = (reason: FailedRun['reason'], message: string, usage: RunUsage, steps: number): FailedRun => ({
+    status: 'failed',
+    reason,
+    message,
+    usage,
+    steps,
+  })
+
+  // A failed run is handed to onComplete so the agent can report it, whether it
+  // failed in prepare or in the loop. The answer is already earned, so a
+  // handler that throws does not make the verdict wrong; it does make the run
+  // failed, because nothing was reported. Returns an optional override: an
+  // `error_on_complete` failure replaces whatever `result` was.
+  //
+  // When `result` was already a failure, its cause is kept in the override's
+  // message: nothing else records it (`logRunEnd` and the Lambda return only
+  // the reason), and a failed report must not hide why the run failed first.
+  const report = async (
+    result: CompletedRun<Output> | FailedRun,
+    worldForReport: World,
+  ): Promise<RunResult<Output> | undefined> => {
+    if (!agent.onComplete || options.skipOnComplete) return undefined
+    try {
+      await agent.onComplete(result, contextFor(runId, parsedInput.data, worldForReport, log))
+      return undefined
+    } catch (error) {
+      const original =
+        'status' in result && result.status === 'failed'
+          ? `${result.reason}: ${result.message}; `
+          : ''
+      return {
+        status: 'failed',
+        reason: 'error_on_complete',
+        message: `${original}onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
+        usage: result.usage,
+        steps: result.steps,
+      }
+    }
+  }
+
   let prepared: Prepared<Prompt>
   try {
     prepared = await withCheckoutCleanup(() => agent.prepare(parsedInput.data, ctx))
   } catch (error) {
+    const message = `prepare failed: ${error instanceof Error ? error.message : String(error)}`
+    const override = await report(failedRun('error_prepare', message, emptyUsage(), 0), startingWorld)
+    await removeCallerCheckouts()
+    if (override !== undefined) return override
     return {
       status: 'failed',
       reason: 'error_prepare',
-      message: `prepare failed: ${error instanceof Error ? error.message : String(error)}`,
+      message,
       usage: emptyUsage(),
       steps: 0,
     }
@@ -128,27 +193,13 @@ export const runAgent = async <Input, Prompt, Output>(
   let answer: RunResult<Output>
   try {
     answer = await runLoop(agent as Agent<unknown, Prompt, Output>, prepared.input, world, options)
-    if (answer.status === 'failed') return answer
 
-    if (agent.onComplete && !options.skipOnComplete) {
-      // The answer is already earned, so a handler that throws does not make the
-      // verdict wrong. It does make the run failed, because nothing was reported.
-      try {
-        await agent.onComplete(
-          { output: answer.output, usage: answer.usage, steps: answer.steps },
-          contextFor(runId, parsedInput.data, world, log),
-        )
-      } catch (error) {
-        return {
-          ...answer,
-          status: 'failed',
-          reason: 'error_on_complete',
-          message: `onComplete failed: ${error instanceof Error ? error.message : String(error)}`,
-        }
-      }
-    }
-
-    return answer
+    const completed: CompletedRun<Output> | FailedRun =
+      answer.status === 'complete'
+        ? { output: answer.output, usage: answer.usage, steps: answer.steps }
+        : failedRun(answer.reason as FailedRun['reason'], answer.message, answer.usage, answer.steps)
+    const override = await report(completed, world)
+    return override ?? answer
   } finally {
     await removeCheckouts(world.checkouts)
   }
@@ -164,6 +215,10 @@ const runLoop = async <Prompt, Output>(
   let usage = emptyUsage()
   let steps = 0
   let hitStepCap = false
+  // The last step's finish reason, from onStepFinish: a refusal arrives as the
+  // SDK's NoOutputGeneratedError with no finishReason on the error, so the only
+  // way to tell it from any other empty answer is the step that produced it.
+  let lastFinishReason: string | undefined
 
   try {
     const result = await generateText({
@@ -171,7 +226,9 @@ const runLoop = async <Prompt, Output>(
       providerOptions: PROVIDER_OPTIONS,
       maxOutputTokens: maxOutputTokensFor(agent.model),
       system: agent.instructions,
-      prompt: JSON.stringify(input, null, 2),
+      // A prompt that is already prose goes verbatim; an object is serialised so
+      // the model reads the prepared value with its field names.
+      prompt: typeof input === 'string' ? input : JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
       // need, and the framework names none.
       tools: await (options.tools ?? agent.tools)(world, input),
@@ -198,6 +255,7 @@ const runLoop = async <Prompt, Output>(
           outputTokens: step.usage.outputTokens ?? 0,
         }
         usage = addUsage(usage, stepUsage)
+        lastFinishReason = step.finishReason
         steps += 1
         // The cap is reached only when the answering step has also finished. Before
         // that, `stopWhen` stopped us while a run still wanted to work.
@@ -229,6 +287,23 @@ const runLoop = async <Prompt, Output>(
     // An answer the schema rejected surfaces as this, not as `result.output`: the
     // SDK validates and throws, so without this branch a schema failure would be
     // reported as a budget problem.
+    // The model declined to answer (a content-filter stop arrives as an object
+    // call that produced no object). Distinct from a schema failure so a caller
+    // can treat a refusal as a deliberate outcome. Only an empty answer whose
+    // step finished on content-filter qualifies: the same error after a `stop`
+    // is a schema problem.
+    if (
+      (NoObjectGeneratedError.isInstance(error) || NoOutputGeneratedError.isInstance(error)) &&
+      lastFinishReason === 'content-filter'
+    ) {
+      return {
+        status: 'failed',
+        reason: 'error_refused',
+        message: 'the model declined to answer',
+        usage,
+        steps,
+      }
+    }
     if (NoObjectGeneratedError.isInstance(error)) {
       return {
         status: 'failed',

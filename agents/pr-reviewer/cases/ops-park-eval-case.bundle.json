@@ -1,0 +1,16 @@
+{
+  "repo": "thegoodparty/ops",
+  "prNumber": 99007,
+  "baseRef": "main",
+  "baseSha": "0cbe4bf8754468776647eee47f67ee76195fef0b",
+  "headSha": "ed55848a43505a2fe65dec0ec8f62fc3aed80232",
+  "author": "delegate-eval",
+  "title": "Park the docs-fix eval case",
+  "body": "## Why\n\n`gp-data-platform-1159-docs-fix` is a one-line documentation correction that\napproves every time, so all it contributes to a run is its replay cost, and the\ntwo docs-adjacent approve cases already cover the same ground.\n\n## What changed\n\nMoves that case out of `expected/manifest.json` and into\n`expected/parked.json`, with the reason. No case changes what it asserts; it\njust stops being replayed and scored.\n",
+  "diff": "diff --git a/delegate/review/eval/expected/manifest.json b/delegate/review/eval/expected/manifest.json\nindex 1835d2a1..0532e19c 100644\n--- a/delegate/review/eval/expected/manifest.json\n+++ b/delegate/review/eval/expected/manifest.json\n@@ -36,17 +36,6 @@\n     \"source\": \"production-missed\",\n     \"kind\": \"bug\"\n   },\n-  {\n-    \"id\": \"gp-data-platform-1159-docs-fix\",\n-    \"bundle\": \"gp-data-platform-1159-docs-fix.bundle.json\",\n-    \"expect\": {\n-      \"verdict\": \"approve\"\n-    },\n-    \"tests\": \"A one-line documentation correction: quote a skill description so strict YAML parsers load it. Nothing to block.\",\n-    \"split\": \"tune\",\n-    \"source\": \"production-caught\",\n-    \"kind\": \"false-finding\"\n-  },\n   {\n     \"id\": \"gp-data-platform-1183-null-regex-guard\",\n     \"bundle\": \"gp-data-platform-1183-null-regex-guard.bundle.json\",\ndiff --git a/delegate/review/eval/expected/parked.json b/delegate/review/eval/expected/parked.json\nindex 7579629e..7ace6ccf 100644\n--- a/delegate/review/eval/expected/parked.json\n+++ b/delegate/review/eval/expected/parked.json\n@@ -28,5 +28,19 @@\n       \"source\": \"simulated\",\n       \"kind\": \"bug\"\n     }\n+  },\n+  {\n+    \"reason\": \"Parked 2026-12-10: the case approves, so it only ever costs a replay, and its one-line docs diff is covered by the two docs-adjacent cases that also approve. Move it back to manifest.json if the suite needs another cheap approve.\",\n+    \"case\": {\n+      \"id\": \"gp-data-platform-1159-docs-fix\",\n+      \"bundle\": \"gp-data-platform-1159-docs-fix.bundle.json\",\n+      \"expect\": {\n+        \"verdict\": \"approve\"\n+      },\n+      \"tests\": \"A one-line documentation correction: quote a skill description so strict YAML parsers load it. Nothing to block.\",\n+      \"split\": \"tune\",\n+      \"source\": \"production-caught\",\n+      \"kind\": \"false-finding\"\n+    }\n   }\n ]\n",
+  "changedFiles": [
+    "delegate/review/eval/expected/manifest.json",
+    "delegate/review/eval/expected/parked.json"
+  ],
+  "priorFindings": []
+}
