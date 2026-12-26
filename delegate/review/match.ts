@@ -6,14 +6,13 @@ import type { Finding, PostedFinding } from "./schema";
 // carried one.
 export const PRIOR_MATCH_WINDOW = 10;
 
+// Dice over unique body tokens normalizes for body length. In omni#4501,
+// the unrelated pair scored 0.330 and later Peerly rewordings scored 0.691
+// or higher. A 0.50 minimum leaves room for drift without matching that pair.
+const MIN_BODY_SIMILARITY = 0.5;
+
 const tokens = (body: string): Set<string> =>
   new Set(body.toLowerCase().match(/[a-z0-9]+/g) ?? []);
-
-const tokenOverlap = (a: Set<string>, b: Set<string>): number => {
-  let n = 0;
-  for (const t of a) if (b.has(t)) n++;
-  return n;
-};
 
 // 0 when the two spans overlap, otherwise the number of lines between them.
 const lineDistance = (finding: Finding, prior: PostedFinding): number => {
@@ -29,29 +28,40 @@ export interface PriorMatch {
   overlap: number;
 }
 
+// Both matchers require the same path and category, nearby or overlapping
+// lines, and enough body similarity. Tokenless bodies cannot match.
+const candidateMatch = (
+  finding: Finding,
+  prior: PostedFinding,
+): PriorMatch | undefined => {
+  if (prior.path !== finding.path || prior.category !== finding.category) return undefined;
+  const distance = lineDistance(finding, prior);
+  if (distance > PRIOR_MATCH_WINDOW) return undefined;
+  const findingTokens = tokens(finding.body);
+  const priorTokens = tokens(prior.body);
+  let overlap = 0;
+  for (const t of findingTokens) if (priorTokens.has(t)) overlap++;
+  const total = findingTokens.size + priorTokens.size;
+  if (total === 0 || (2 * overlap) / total < MIN_BODY_SIMILARITY) return undefined;
+  return { prior, distance, overlap };
+};
+
 const compareMatches = (a: PriorMatch, b: PriorMatch): number =>
   a.distance - b.distance ||
   b.overlap - a.overlap ||
   a.prior.id.localeCompare(b.prior.id);
 
-// The best prior finding a re-emitted finding continues, or undefined for a
-// fresh one. Deterministic: same path and category, a line within the window
-// or an overlapping span, ties broken by closest line, then body fingerprint,
-// then id so the result never depends on iteration order.
+// The best eligible prior, or undefined for a fresh finding. Rank by
+// closest line, then most shared body tokens, then prior id so the result
+// never depends on prior iteration order.
 export const matchPriorFinding = (
   finding: Finding,
   priorFindings: readonly PostedFinding[],
 ): PostedFinding | undefined => {
   let best: PriorMatch | undefined;
   for (const prior of priorFindings) {
-    if (prior.path !== finding.path || prior.category !== finding.category) continue;
-    const distance = lineDistance(finding, prior);
-    if (distance > PRIOR_MATCH_WINDOW) continue;
-    const candidate: PriorMatch = {
-      prior,
-      distance,
-      overlap: tokenOverlap(tokens(finding.body), tokens(prior.body)),
-    };
+    const candidate = candidateMatch(finding, prior);
+    if (candidate === undefined) continue;
     if (best === undefined || compareMatches(candidate, best) < 0) best = candidate;
   }
   return best?.prior;
@@ -116,11 +126,10 @@ export const planCarriedFindings = (
   };
 };
 
-// Assign each re-emitted finding to at most one prior finding, and each prior
-// to at most one finding. Candidates are matched globally: the closest pair
-// claims first, so two new findings can never thread onto the same comment —
-// the nearer one carries it, the other is fresh. Returns an array parallel to
-// `findings`, with undefined for a finding that is new.
+// Assign eligible pairs globally, at most once per finding and prior, so two
+// findings cannot inherit the same comment. Rank by distance, shared token
+// count, and prior id as above, then by finding input order for exact ties.
+// Returns an array parallel to `findings`, with undefined for fresh findings.
 export const matchPriorFindings = (
   findings: readonly Finding[],
   priorFindings: readonly PostedFinding[],
@@ -128,17 +137,8 @@ export const matchPriorFindings = (
   const edges: { index: number; match: PriorMatch }[] = [];
   findings.forEach((finding, index) => {
     for (const prior of priorFindings) {
-      if (prior.path !== finding.path || prior.category !== finding.category) continue;
-      const distance = lineDistance(finding, prior);
-      if (distance > PRIOR_MATCH_WINDOW) continue;
-      edges.push({
-        index,
-        match: {
-          prior,
-          distance,
-          overlap: tokenOverlap(tokens(finding.body), tokens(prior.body)),
-        },
-      });
+      const match = candidateMatch(finding, prior);
+      if (match !== undefined) edges.push({ index, match });
     }
   });
   edges.sort((a, b) => compareMatches(a.match, b.match) || a.index - b.index);

@@ -167,7 +167,7 @@ export type StoredReviewOutput = z.infer<typeof StoredReviewOutputSchema>;
 // A prior finding as the agent sees it on re-review: where it was posted and
 // what it said. Deliberately carries no id — the agent re-emits every finding
 // it still sees, and the harness reconciles them to prior findings by
-// path/category/line. Identity is not the model's job.
+// path/category/line and body. Identity is not the model's job.
 export const PriorFindingSchema = z.object({
   path: z.string(),
   line: z.number().int(),
