@@ -95,8 +95,11 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 
 // One model judges, for every suite. A suite that picked its own would drift from
 // the others, and the judge is a measuring instrument: it should be the same one
-// across the measurements. Haiku, not the example agent's Sonnet, so a judge is
-// not grading a sibling, and a cheap model for a yes/no with a short reason.
+// across the measurements. Sonnet, as delegate's eval judges with
+// (`claude-sonnet-5-5` there), so the two suites grade block findings with the
+// same kind of model. It is also the example agent's model, which is a cost of
+// sharing one ruler: that suite's blocks are judged by the model that wrote
+// them. Neither suite's reviewer is Sonnet 5.6.
 //
 // Overridable by environment because the one thing that can force a different
 // judge is which provider the caller can reach: a run with no inference
@@ -104,7 +107,7 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 // not move it: that names the agent's model, and a judge that followed the agent
 // would let a suite grade its own output with the same lens.
 const JUDGE_MODEL =
-  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-haiku-5-5'
+  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-sonnet-5-6'
 
 // Fixed for every suite. A suite cannot change it: the judge is a general
 // instrument, and a per-agent prompt would be a way to make a failing answer
