@@ -1993,14 +1993,17 @@ export const githubActionsPreviewWebAnswer: PolicyDocument = {
       },
     },
     {
-      // AgentCore creates this identity for the Gateway. The exact identity
-      // name and tags come from AgentCore, so the preview name prefix is the
-      // ceiling.
+      // AgentCore creates this identity for the Gateway and tags it while it
+      // creates the Gateway's dependencies. The exact identity name and tags
+      // come from AgentCore, so the preview name prefix is the ceiling.
+      // UntagResource is paired with TagResource, as on the Gateway.
       Sid: "PreviewWebAnswerWorkloadIdentity",
       Effect: "Allow",
       Action: [
         "bedrock-agentcore:CreateWorkloadIdentity",
         "bedrock-agentcore:DeleteWorkloadIdentity",
+        "bedrock-agentcore:TagResource",
+        "bedrock-agentcore:UntagResource",
       ],
       Resource: PREVIEW_WORKLOAD_IDENTITIES,
     },

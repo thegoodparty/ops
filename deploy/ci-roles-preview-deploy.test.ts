@@ -489,6 +489,8 @@ describe("githubActionsPreviewDeploy", () => {
     assert.deepEqual(asList(identity.Action), [
       "bedrock-agentcore:CreateWorkloadIdentity",
       "bedrock-agentcore:DeleteWorkloadIdentity",
+      "bedrock-agentcore:TagResource",
+      "bedrock-agentcore:UntagResource",
     ]);
     assert.deepEqual(asList(identity.Resource), [
       "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default",
