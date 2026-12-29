@@ -20,6 +20,7 @@ import { loadPostmortems, selectPostmortems } from './pr-reviewer/postmortems'
 import { buildReviewPrompt } from './pr-reviewer/prompt-builder'
 import { BundleSchema, ReviewModelOutputSchema, ReviewOutputSchema } from './pr-reviewer/schema'
 import reviewer from './pr-reviewer/agent'
+import { prReviewerSubagents, SUBAGENT_MODEL, taskTool } from './pr-reviewer/subagents'
 import { evaluateGating } from './pr-reviewer/gating'
 import {
   checkoutAt,
@@ -324,17 +325,71 @@ describe('the agent definition', () => {
     assert.equal(typeof reviewer.onComplete, 'function')
   })
 
-  it('names only the four shared repo tools, and no delegate-only ones', () => {
+  it('names the four shared repo tools plus the task tool, and no delegate-only ones', () => {
     const tools = reviewer.tools(
       { instant: '2026-01-01T00:00:00Z', pages: {}, checkouts: {} },
       buildReviewPrompt(bundle('secret-exposure'), { boundary: 't' }),
     )
-    assert.deepEqual(Object.keys(tools).sort(), ['glob', 'grep', 'log', 'readFile'])
+    assert.deepEqual(Object.keys(tools).sort(), ['glob', 'grep', 'log', 'readFile', 'task'])
   })
 
   it('keeps the prompt free of tools this runtime does not have', () => {
     assert.doesNotMatch(reviewer.instructions, /mcp__git__/)
-    assert.match(reviewer.instructions, /no `Task` tool/)
+    assert.match(reviewer.instructions, /`task`, which runs one of this review's specialist subagents/)
+  })
+
+  it('runs a named subagent through the task tool and reports its spend', async () => {
+    const seen = { calls: 0 }
+    const fake = {
+      specificationVersion: 'v2',
+      provider: 'test',
+      modelId: 'test',
+      getMaxOutputTokensForModel: () => 32_000,
+      doGenerate: async () => {
+        seen.calls += 1
+        return {
+          content: [{ type: 'text', text: '{"leads":[],"summary":"none"}' }],
+          finishReason: 'stop',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          warnings: [],
+        }
+      },
+      doStream: async () => {
+        throw new Error('streaming is not used')
+      },
+    }
+    const spend: { inputTokens: number; outputTokens: number }[] = []
+    const tools = taskTool({
+      checkouts: {},
+      resolveModel: () => fake as never,
+      maxSteps: 2,
+      reportUsage: (usage: { inputTokens: number; outputTokens: number }) => spend.push(usage),
+    })
+    const out = await (tools.execute as (input: unknown, options: unknown) => Promise<string>)(
+      { subagent_type: 'scout', prompt: 'look at the diff' },
+      {},
+    )
+    assert.equal(seen.calls, 1)
+    assert.match(out, /leads/)
+    assert.deepEqual(spend, [{ inputTokens: 10, outputTokens: 5 }])
+  })
+
+  it('answers an unknown subagent name with the list rather than throwing', async () => {
+    const tools = taskTool({ checkouts: {}, resolveModel: () => ({}) as never })
+    const out = await (tools.execute as (input: unknown, options: unknown) => Promise<string>)(
+      { subagent_type: 'nope', prompt: 'x' },
+      {},
+    )
+    assert.match(out, /Unknown subagent "nope".*scout/s)
+  })
+
+  it('declares the three subagents the orchestrator spawns, on Sonnet', () => {
+    assert.deepEqual(Object.keys(prReviewerSubagents).sort(), ['architect', 'deep-reviewer', 'scout'])
+    assert.match(SUBAGENT_MODEL, /^bifrost:bedrock\/global\.anthropic\.claude-sonnet-5-6$/)
+    for (const definition of Object.values(prReviewerSubagents)) {
+      assert.match(definition.model, /^bifrost:bedrock\/global\.anthropic\.claude-sonnet-5-6$/)
+      assert.ok(definition.instructions.length > 500, `${definition.name} has its own prompt`)
+    }
   })
 
   it('validates answers with the flat model schema without loosening the union', () => {

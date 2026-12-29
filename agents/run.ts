@@ -215,6 +215,12 @@ const runLoop = async <Prompt, Output>(
   let usage = emptyUsage()
   let steps = 0
   let hitStepCap = false
+  // A tool that runs a nested model conversation (the pr-reviewer's `task` tool)
+  // reports its own spend here, so the run's usage is the whole tree's rather
+  // than the orchestrator's alone.
+  const reportUsage = (nested: RunUsage): void => {
+    usage = addUsage(usage, nested)
+  }
   // The last step's finish reason, from onStepFinish: a refusal arrives as the
   // SDK's NoOutputGeneratedError with no finishReason on the error, so the only
   // way to tell it from any other empty answer is the step that produced it.
@@ -231,7 +237,7 @@ const runLoop = async <Prompt, Output>(
       prompt: typeof input === 'string' ? input : JSON.stringify(input, null, 2),
       // Awaited: the factory is where an agent fetches any credential its tools
       // need, and the framework names none.
-      tools: await (options.tools ?? agent.tools)(world, input),
+      tools: await (options.tools ?? agent.tools)(world, input, { reportUsage }),
       // One extra step beyond the cap: the answering call is a model call too,
       // and `stepCountIs` would otherwise stop before it, leaving a run that did
       // all the work with no answer.

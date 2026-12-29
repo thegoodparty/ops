@@ -37,9 +37,13 @@ export type World = {
 // alone need, and the framework specifies nothing about how: no secret loader, no
 // env convention. The one credential the framework owns is the model key, which
 // it reads before any agent code runs.
+// `reportUsage` lets a tool that calls a model of its own (the PR reviewer's
+// subagent tool runs a whole nested conversation) add what it spent to the
+// run's totals. Optional: a tool that calls no model never touches it.
 export type ToolFactory<Prompt> = (
   world: World,
   prompt: Prompt,
+  options?: { reportUsage?: (usage: RunUsage) => void },
 ) => ToolSet | Promise<ToolSet>
 
 // What `prepare` and `onComplete` are given besides their own arguments.

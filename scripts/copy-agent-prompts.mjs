@@ -19,4 +19,10 @@ for (const entry of readdirSync(agents, { withFileTypes: true })) {
   if (existsSync(data)) {
     cpSync(data, join(out, entry.name, 'postmortems'), { recursive: true })
   }
+  // The pr-reviewer's subagent prompts sit beside its code the same way: one
+  // markdown file per subagent, read at run time by `subagents.ts`.
+  const subagents = join(agents, entry.name, 'subagents')
+  if (existsSync(subagents)) {
+    cpSync(subagents, join(out, entry.name, 'subagents'), { recursive: true })
+  }
 }
