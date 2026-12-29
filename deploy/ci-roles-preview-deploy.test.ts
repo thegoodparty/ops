@@ -469,6 +469,7 @@ describe("githubActionsPreviewDeploy", () => {
         s.Sid === "ListPreviewGateways" ||
         s.Sid === "PassPreviewWebAnswerRole" ||
         s.Sid === "PreviewWebAnswerWorkloadIdentity" ||
+        s.Sid === "TagPreviewWebAnswerWorkloadIdentity" ||
         s.Sid === "ReadPreviewWebAnswerWorkloadIdentity"
       ) continue;
       if (s.Sid === "CreatePreviewWebAnswerGateway") {
@@ -495,6 +496,15 @@ describe("githubActionsPreviewDeploy", () => {
       "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default/workload-identity/gp-api-web-answer-pr-*",
     ]);
     assert.equal(identity.Condition, undefined);
+    const tagIdentity = webAnswerStatement("TagPreviewWebAnswerWorkloadIdentity");
+    assert.deepEqual(asList(tagIdentity.Action), [
+      "bedrock-agentcore:TagResource",
+      "bedrock-agentcore:UntagResource",
+    ]);
+    assert.deepEqual(asList(tagIdentity.Resource), [
+      "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default/workload-identity/gp-api-web-answer-pr-*",
+    ]);
+    assert.equal(tagIdentity.Condition, undefined);
     const readIdentity = webAnswerStatement("ReadPreviewWebAnswerWorkloadIdentity");
     assert.deepEqual(asList(readIdentity.Action), ["bedrock-agentcore:GetWorkloadIdentity"]);
     assert.deepEqual(asList(readIdentity.Resource), asList(identity.Resource));
