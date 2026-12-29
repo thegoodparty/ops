@@ -28,29 +28,29 @@ export const BIFROST_REPOSITORY_NAME = "bifrost";
 
 /** The upstream repository and release tag the digest below was resolved from. */
 export const BIFROST_UPSTREAM_REPOSITORY = "maximhq/bifrost";
-export const BIFROST_UPSTREAM_TAG = "v2.9.2";
+export const BIFROST_UPSTREAM_TAG = "v2.10.0";
 
 /**
- * The OCI image index digest that `maximhq/bifrost:v2.9.2` resolved to on
- * 2026-12-19. This is the multi-arch index, so it pins both the arm64 and the
+ * The OCI image index digest that `maximhq/bifrost:v2.10.0` resolved to on
+ * 2026-12-29. This is the multi-arch index, so it pins both the arm64 and the
  * amd64 manifests; the mirror pulls `--platform linux/amd64` for Fargate. The
  * amd64 manifest digest at that time was
- * `sha256:16b9fde0365c502d1b5a385d3c1b35b4e62b26e6eaa68161748d94ceaaf39778`
- * (the arm64 manifest is `sha256:172a28a83f1e9d3abfc85484a7a64f1532ee4cd8f9f5e660cc299068aec19a62`).
+ * `sha256:d13bcc4398bb0796c3c9a26f7b4a0516dd9ed61f7e975c189f9b5cfb4b325e96`
+ * (the arm64 manifest is `sha256:584b00b0d18fe76e1c062a3174d2c985bbe6c3216923f5fb335384ea1d9c0b5b`).
  *
  * Resolved from the Docker Hub registry API (there is no docker, crane or
  * skopeo here): a pull token from `auth.docker.io`, then a manifest GET on
- * `registry-1.docker.io/v2/maximhq/bifrost/manifests/v2.9.2` with both the OCI
+ * `registry-1.docker.io/v2/maximhq/bifrost/manifests/v2.10.0` with both the OCI
  * index and manifest-list `Accept` headers, reading `Docker-Content-Digest` and
  * re-hashing the body to confirm it. Re-resolving a tag later is the only way to
  * prove the digest a re-push would produce, so a future bump repeats that rather
- * than guessing. The per-platform `v2.9.2-amd64` and `v2.9.2-arm64` tags were
+ * than guessing. The per-platform `v2.10.0-amd64` and `v2.10.0-arm64` tags were
  * cross-checked against the index entries and agree (each per-platform index
  * carries the same platform manifest digest plus an attestation manifest; their
- * own index digests are `sha256:a94c8fa6a3ecd86f918547c890a42183f8f6f963ef71addcd3453e6bd610e60b`
- * and `sha256:a8f08369f8f3dfaaa2eb36c0cfa10c7106e06f5566f4436da314c653c9460bc9`).
- * As a control on the method, re-resolving `v2.9.1` returned the digest this
- * file previously held, `sha256:f258ac001ad64e708be5b477f1648683cc1edc6dbe693aa48195a0526caa7fac`.
+ * own index digests are `sha256:6974de93bc1e30fa3fd0f2871183e59f773bd30dd828c4c4c1610254d4009d41`
+ * and `sha256:d50c985d117b210fb02721a5dd20b1cd30d2f518ea575d49711b37813ee6fcc7`).
+ * As a control on the method, re-resolving `v2.9.2` returned the digest this
+ * file previously held, `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`.
  *
  * v2.3.1 rather than v2.3.0 is the floor for Bedrock prompt caching: at v2.3.0
  * the Bedrock converter dropped a top-level `cache_control` and instead nested
@@ -418,14 +418,101 @@ export const BIFROST_UPSTREAM_TAG = "v2.9.2";
  * pricing columns (regional uplift/deferred rates) are data this v2.9.1 did not
  * read. The RDS snapshot remains the rollback of last resort for a schema move,
  * per the plan's upgrade procedure.
+ *
+ * ## Why v2.10.0, and what was compared
+ *
+ * v2.9.2 -> v2.10.0 is one tag, with no intermediate `transports/v*` tag:
+ * `git ls-remote --tags https://github.com/maximhq/bifrost.git
+ * 'refs/tags/transports/v*'` sorted numerically puts v2.9.2 immediately before
+ * v2.10.0, and v2.10.0 is the newest on 2026-12-29. The bump is for the
+ * v2.10.0 fixes and hardening this deployment wants: Go 1.27.5 and upgraded
+ * pgx, x/net, go-jose, pion, grpc-gateway and OpenTelemetry exporters; Claude
+ * redacted thinking surviving replay through Bedrock Converse, Chat and the
+ * Bedrock invoke routes; the Bedrock GPT custom-tool conversion fixes; the
+ * config.json virtual-key rotation fix so a removed env or vault reference no
+ * longer stops boot; and config/datasheet reloads from the config store so a
+ * change saved by another process applies without a restart. The behavior
+ * changes in the release line are either inactive here or client-shaped:
+ * safeguard thresholds are inactive because `config.json` configures no
+ * safeguards; Agent Gateway SigV4, Vertex decisions, Azure Claude file store,
+ * ChatGPT passthrough exclusion, OTel metrics batch size and the Typesafe
+ * listing have no configured provider or caller in this repo; the Typesafe
+ * change only drops the built-in Jev catalog for the Typesafe provider, while
+ * `/handlers/inference.go` is byte-identical between the tags; and Azure
+ * Claude file storage is header-gated. Failed or cancelled requests served
+ * through a deployment alias now price partial usage with the resolved model
+ * instead of $0, which can raise the logged cost of a cancelled call.
+ *
+ * **Migrations, reviewed migration by migration.** 1 new config-store
+ * migration and 0 new log-store migrations, read from
+ * `framework/configstore/migrations.go` and
+ * `framework/logstore/migrations.go` at both tags. No existing migration was
+ * removed or renumbered (the v2.9.2 config-store step list is preserved in the
+ * same order with the new step appended, and `framework/logstore/migrations.go`,
+ * `framework/queue/sqlmigrations.go` and `framework/migrator/migrator.go` are
+ * byte-identical between the tags).
+ *
+ * The config-store addition is `add_safeguard_threshold_columns`: it adds
+ * nullable `config_client.safeguards_classifier_threshold` and
+ * `safeguards_reviewer_threshold`. Existing rows take NULL, which reviews at
+ * the default of 50; the columns are additive, not a rewrite, and its rollback
+ * drops only those two columns. It bounds its ACCESS EXCLUSIVE lock wait with
+ * the standard migration lock timeout and touches no lock table. This
+ * deployment's `config_client` row exists because it stores the client
+ * configuration, so the two columns are added to a populated table, but both
+ * stay NULL and are ignored unless safeguards are configured (they are not in
+ * `config.json`); no row is rewritten or removed.
+ *
+ * **Config schema.** The injected `config.json` is still valid at v2.10.0.
+ * Validating with ajv draft 2019-09 (formats off) gives the identical single
+ * result at v2.9.2 and v2.10.0: the pre-existing upstream gap that
+ * `$defs/provider_with_bedrock_config` does not `$ref` `prompt_cache`, while
+ * the loader parses the field into `ProviderConfig.PromptCache`; it is not a
+ * v2.10.0 regression. No key this config sets was removed or renamed. The
+ * schema diff adds `client.safeguards_classifier_threshold`,
+ * `client.safeguards_reviewer_threshold`, `metrics_max_export_batch_size`,
+ * `providers.openai.openai_config.exclude_chatgpt_passthrough_from_limits`,
+ * Datadog audit connectors and a shared `$defs/aws_sigv4_config` (plus an
+ * Agent Gateway allOf rearrangement); the removed property paths are only that
+ * AWS SigV4 `$ref` move and the Agent Gateway allOf rearrangement, none of
+ * which this config uses. `$defs/prompt_cache`,
+ * `$defs/cache_control_injection_point` and `$defs/network_config` are
+ * byte-identical. No `config.json` change is required.
+ *
+ * **Breaking-change audit.** The v2.10.0 breaking-change notes do not block
+ * this deployment: PostgreSQL `verify-ca` hostname checking does not apply
+ * because both stores use `ssl_mode: "require"`; native Go plugins are not
+ * used; the Go SDK signature and interface changes do not apply to this
+ * TypeScript repo's HTTP callers; the Typesafe model-listing change does not
+ * apply because no Typesafe provider or `/typesafe` caller is configured; Agent
+ * Card URL query forwarding has no Agent Gateway registration here; and the
+ * safeguard threshold defaults do not apply because no safeguards classifier or
+ * reviewer is configured. Two client-facing response-shape changes are worth
+ * naming for harnesses that use them through the gateway: on `/v1/responses`
+ * every Claude host now returns each thinking block as its own reasoning item
+ * with the text in `summary` and the signature in `encrypted_content`, and
+ * streaming custom tool input can arrive in several delta events that a client
+ * must concatenate. Neither changes this repo's management API callers or
+ * config, and both are upstream wire compatibility changes for the harnesses
+ * that use those routes; the Bedrock, Kimi, Ergo, Claude and pricing fixes
+ * reach the models in `config.json`.
+ *
+ * **Rollback.** Dropping back to the v2.9.2 digest still works:
+ * `ValidateUnknownMigrations` remains `false` by default at v2.10.0
+ * (`framework/migrator/migrator.go`, unchanged between tags), so a v2.9.2
+ * binary does not refuse a ledger ahead of its list and ignores columns it does
+ * not know. The only new columns are the two nullable `config_client`
+ * thresholds; v2.9.2 ignores them, and nothing writes them unless someone tunes
+ * safeguards. The RDS snapshot remains the rollback of last resort for a
+ * schema move, per the plan's upgrade procedure.
  */
 export const BIFROST_UPSTREAM_DIGEST =
-  "sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e";
+  "sha256:b10c0e416b5f893f12e9349bd6468cb9e98fd9c2ca24fdeaa1799c6c117b47fc";
 
 /**
  * The repository, with tag immutability on.
  *
- * Immutable tags are the point of mirroring: once `bifrost:v2.9.2` is here it
+ * Immutable tags are the point of mirroring: once `bifrost:v2.10.0` is here it
  * cannot be repointed at different content. The mirror workflow skips a push
  * when the tag already exists, because an immutable repository rejects a
  * re-push and the workflow runs on every workbench change rather than only on
