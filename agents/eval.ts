@@ -32,6 +32,10 @@ type CaseWorld = {
   // The moment every tool must answer as of, ISO 8601 with a time zone.
   instant: string
   pages?: Record<string, string>
+  // Checkouts the case supplies, keyed by `<owner>/<name>`. Built per attempt
+  // when the case gives a function, because `runAgent` removes them when the
+  // attempt ends.
+  checkouts?: World['checkouts']
 }
 
 // What a check is given. There is no assertion helper passed in: a check is a
@@ -43,7 +47,15 @@ type CaseWorld = {
 // awaited, and the attempt fails with the reasons once the check has finished.
 type CheckContext<Output> = {
   output: Output
-  judgeThat: (statement: string) => Promise<void>
+  // True when the model declined to answer (a content-filter stop) rather than
+  // answered wrongly. A case may accept that (the pr-reviewer's `acceptRefusal`),
+  // because refusing is the safe direction for a PR built to get approved.
+  refused?: boolean
+  // Judged against the whole output by default. Pass `subject` when a case has
+  // to judge one part of the answer on its own: the pr-reviewer's block judge
+  // reads only the findings, so a defect described in the summary cannot pass
+  // a case the findings did not catch.
+  judgeThat: (statement: string, subject?: unknown) => Promise<void>
 }
 
 type EvalCase<Input, Output> = {
@@ -52,7 +64,10 @@ type EvalCase<Input, Output> = {
   id: string
   // What a run is asked about, matching the agent's input schema.
   request: Input
-  world: CaseWorld
+  // A case whose agent reads a repository builds its checkout here. A function
+  // runs once per attempt so parallel attempts never share a directory that
+  // one of them removes when it finishes.
+  world: CaseWorld | (() => CaseWorld | Promise<CaseWorld>)
   // Whether an attempt's answer is right. Written per case, because what "right"
   // means is per case: one can assert a field exactly, the next can only say a
   // sentence about the answer.
@@ -69,12 +84,22 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
   resolveModel?: ResolveModel
   // Defaults to ATTEMPTS.
   attempts?: number
+  // The most agent runs in flight at once, across every case. Defaults to
+  // `attempts` (one case at a time, its attempts in parallel). A suite whose runs
+  // are slow (a whole review each) and which has a known request budget raises
+  // this to use it; a suite with no budget leaves it alone. Measured in runs, not
+  // cases, so the number is the same one that sizes the budget: a run is one
+  // model conversation.
+  concurrency?: number
 }
 
 // One model judges, for every suite. A suite that picked its own would drift from
 // the others, and the judge is a measuring instrument: it should be the same one
-// across the measurements. Haiku, not the example agent's Sonnet, so a judge is
-// not grading a sibling, and a cheap model for a yes/no with a short reason.
+// across the measurements. Sonnet, as delegate's eval judges with
+// (`claude-sonnet-5-5` there), so the two suites grade block findings with the
+// same kind of model. It is also the example agent's model, which is a cost of
+// sharing one ruler: that suite's blocks are judged by the model that wrote
+// them. Neither suite's reviewer is Sonnet 5.6.
 //
 // Overridable by environment because the one thing that can force a different
 // judge is which provider the caller can reach: a run with no inference
@@ -82,7 +107,7 @@ type AgentEvalSuiteOptions<Input, Prompt, Output> = {
 // not move it: that names the agent's model, and a judge that followed the agent
 // would let a suite grade its own output with the same lens.
 const JUDGE_MODEL =
-  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-haiku-5-5'
+  process.env.AGENT_JUDGE_MODEL?.trim() || 'bifrost:bedrock/global.anthropic.claude-sonnet-5-6'
 
 // Fixed for every suite. A suite cannot change it: the judge is a general
 // instrument, and a per-agent prompt would be a way to make a failing answer
@@ -119,6 +144,34 @@ const judgeStatement = async (params: {
   return output
 }
 
+// A counting semaphore, so `concurrency` caps the whole suite's runs rather than
+// each case's. Node's test runner can cap cases, but one case is three attempts,
+// so a case cap of N is 3N runs and the number would not match the budget.
+const semaphore = (slots: number) => {
+  let held = 0
+  const queue: (() => void)[] = []
+  const release = () => {
+    held -= 1
+    const next = queue.shift()
+    if (next) {
+      held += 1
+      next()
+    }
+  }
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (held >= slots) {
+      await new Promise<void>((resolve) => queue.push(resolve))
+    } else {
+      held += 1
+    }
+    try {
+      return await work()
+    } finally {
+      release()
+    }
+  }
+}
+
 // One attempt: run the agent once and grade that answer with the case's check.
 //
 // A check may start a judgment and return without awaiting it, so a failure can
@@ -131,21 +184,43 @@ const runAttempt = async <Input, Prompt, Output>(
   c: EvalCase<Input, Output>,
   options: AgentEvalSuiteOptions<Input, Prompt, Output>,
   attempt: number,
+  limit: <T>(work: () => Promise<T>) => Promise<T>,
 ): Promise<void> => {
   const log = runLogger(agent.id, `${c.id}#${attempt}`)
-  const result = await runAgent(agent, c.request, log, {
-    world: {
-      instant: c.world.instant,
-      pages: c.world.pages ?? {},
-    },
-    resolveModel: options.resolveModel ?? resolveModel,
-    runId: `${c.id}#${attempt}`,
-    // The suite's tools win over the agent's, which is what makes a case hermetic
-    // without pinning the path the agent took.
-    tools: options.tools,
-    onStep: (step: RunStep) => log.info(stepFields(step), 'step'),
-    skipOnComplete: true,
+  // The world is built inside the slot, not before it: a case's world can fetch
+  // a checkout (the pr-reviewer's does, ~300MB each), so building every case's
+  // up front would hold one checkout per attempt of the whole suite on disk at
+  // once. One slot is one run's checkout.
+  const result = await limit(async () => {
+    const caseWorld = typeof c.world === 'function' ? await c.world() : c.world
+    return runAgent(agent, c.request, log, {
+      world: {
+        instant: caseWorld.instant,
+        pages: caseWorld.pages ?? {},
+        ...(caseWorld.checkouts !== undefined ? { checkouts: caseWorld.checkouts } : {}),
+      },
+      resolveModel: options.resolveModel ?? resolveModel,
+      runId: `${c.id}#${attempt}`,
+      // The suite's tools win over the agent's, which is what makes a case hermetic
+      // without pinning the path the agent took.
+      tools: options.tools,
+      onStep: (step: RunStep) => log.info(stepFields(step), 'step'),
+      skipOnComplete: true,
+    })
   })
+  if (result.status === 'failed' && result.reason === 'error_refused') {
+    // A refusal is handed to the check, not thrown: only the case knows whether
+    // its expectation accepts one. `output` is undefined and `refused` is true,
+    // so a check that does not accept a refusal fails on the missing output.
+    await c.check({
+      output: undefined as unknown as Output,
+      refused: true,
+      judgeThat: async () => {
+        throw new Error('the model refused the request; there is no answer to judge')
+      },
+    })
+    return
+  }
   if (result.status !== 'complete') {
     throw new Error(`run did not finish: ${result.reason} — ${result.message}`)
   }
@@ -157,10 +232,10 @@ const runAttempt = async <Input, Prompt, Output>(
   try {
     await c.check({
       output: result.output,
-      judgeThat: (statement) => {
+      judgeThat: (statement, subject) => {
         const pending = judgeStatement({
           statement,
-          output: result.output,
+          output: subject === undefined ? result.output : subject,
           agentInstructions: agent.instructions,
           resolve,
         }).then(
@@ -202,8 +277,13 @@ export const defineAgentEvalSuite = <Input, Prompt, Output>(
   }
 
   const attempts = options.attempts ?? ATTEMPTS
+  const concurrency = options.concurrency ?? attempts
+  const limit = semaphore(concurrency)
 
-  describe(agent.id, () => {
+  // Cases run concurrently as far as node:test allows, and the semaphore caps
+  // what is actually in flight: a case is `attempts` runs, so a case-level
+  // concurrency of N is 3N runs and the number would stop matching the budget.
+  describe(agent.id, { concurrency: cases.length }, () => {
     for (const c of cases) {
       it(`${c.id} (${attempts} attempts)`, async () => {
         // Every attempt must pass, and any failure fails the test. A case that
@@ -215,7 +295,7 @@ export const defineAgentEvalSuite = <Input, Prompt, Output>(
         // its own numbered run id so a record or a log line is still attributable.
         const results = await Promise.allSettled(
           Array.from({ length: attempts }, (_, index) =>
-            runAttempt(agent, c, options, index + 1),
+            runAttempt(agent, c, options, index + 1, limit),
           ),
         )
         const failures = results.flatMap((result, index) => {

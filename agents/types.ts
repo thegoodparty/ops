@@ -37,9 +37,13 @@ export type World = {
 // alone need, and the framework specifies nothing about how: no secret loader, no
 // env convention. The one credential the framework owns is the model key, which
 // it reads before any agent code runs.
+// `reportUsage` lets a tool that calls a model of its own (the PR reviewer's
+// subagent tool runs a whole nested conversation) add what it spent to the
+// run's totals. Optional: a tool that calls no model never touches it.
 export type ToolFactory<Prompt> = (
   world: World,
   prompt: Prompt,
+  options?: { reportUsage?: (usage: RunUsage) => void },
 ) => ToolSet | Promise<ToolSet>
 
 // What `prepare` and `onComplete` are given besides their own arguments.
@@ -105,13 +109,26 @@ export type AgentDefinition<Input, Prompt, Output> = {
   // agent invoked asynchronously with no reporter has to set one, and that is a
   // decision its own file should show.
   onComplete?: (
-    result: CompletedRun<Output>,
+    result: CompletedRun<Output> | FailedRun,
     ctx: RunContext<Input>,
   ) => Promise<void> | void
 }
 
 export type CompletedRun<Output> = {
   output: Output
+  usage: RunUsage
+  steps: number
+}
+
+// A run that failed before the model answered, handed to `onComplete` so the
+// agent can report it. Without this a run that died in prepare, hit its step
+// cap, refused, or produced an unparseable answer posts nothing: the loop
+// returns a failure and `onComplete` never ran, so a check set to pending stays
+// pending and no human is told. The reason is the closed set from RunResult.
+export type FailedRun = {
+  status: 'failed'
+  reason: Exclude<RunResult<unknown> extends infer R ? (R extends { reason: infer X } ? X : never) : never, 'error_on_complete'>
+  message: string
   usage: RunUsage
   steps: number
 }
@@ -146,6 +163,7 @@ export type RunResult<Output> =
         | 'error_max_steps'
         | 'error_invalid_output'
         | 'error_invalid_input'
+        | 'error_refused'
         | 'error_on_complete'
         | 'error'
       message: string
