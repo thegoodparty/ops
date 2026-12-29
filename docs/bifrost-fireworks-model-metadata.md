@@ -4,12 +4,12 @@
 > of [`bifrost-gateway.md`](./bifrost-gateway.md) and changes only
 > `deploy-workbench/bifrost/config.json`, the virtual-key template and their tests.
 >
-> Verified against: transports/v2.9.2
+> Verified against: transports/v2.10.0
 
 > The source excerpts and line references below were read at `v2.3.0`, the tag
 > they were checked against when this was written, and re-checked at `v2.4.0`,
-> `v2.7.0`, `v2.9.1` and again at `v2.9.2`, the tag now pinned. Every hop of the analysis is unchanged
-> across all five: the Fireworks adapter's `/v1/models` construction still comes
+> `v2.7.0`, `v2.9.1`, `v2.9.2` and again at `v2.10.0`, the tag now pinned. Every hop of the analysis is unchanged
+> across all six: the Fireworks adapter's `/v1/models` construction still comes
 > from the key's `models` and `aliases` rather than a live call
 > (`listModelsByKey` keeps its comment and its `ToBifrostListModelsResponse`
 > call), the enrichment is still `ModelCatalog.EnrichListModelsResponse` →
@@ -20,14 +20,15 @@
 > **One claim below changed at `v2.7.0`, and it is the one that matters.** The
 > document used to say there is no way to set a context window or an output cap
 > from outside the datasheet. `v2.6.0` introduced datasheet entry overrides and
-> `v2.7.0` (pinned at the time; now `v2.9.2`) completes them, so `context_length`, `max_input_tokens`,
+> `v2.7.0` (pinned at the time; now `v2.10.0`) completes them, so `context_length`, `max_input_tokens`,
 > `max_output_tokens` and the cost fields are all patchable, and a row for a model
 > the datasheet does not carry can be synthesized (`is_custom`). That mechanism
 > is what `deploy-workbench/bifrost/model-metadata-overrides.json` and the
-> reconciler's model-metadata half use; it is unchanged at `v2.9.2` (the
+> reconciler's model-metadata half use; it is unchanged at `v2.10.0` (the
 > `framework/modelcatalog/datasheet` diff since `v2.7.0` only adds pricing-rate
-> fields: realtime avatar rates in `v2.9.1`, and deferred-tier and regional-uplift
-> rates in `v2.9.2`). See
+> fields: realtime avatar rates in `v2.9.1`, deferred-tier and regional-uplift
+> rates in `v2.9.2`, and the RoutingInfo cost signature and parameter-row index
+> in `v2.10.0`). See
 > [`bifrost-reconciler.md`](./bifrost-reconciler.md), "Committed model metadata".
 > It does not make the Fireworks gap self-closing, because an alias's window is
 > still inherited from the row it names, but it does mean a row that upstream
@@ -301,14 +302,14 @@ file move together.
   fixed.** It read `patchPricing` (`datasheet/overrides.go`) and concluded there
   was no way to set a context window or an output cap from outside the datasheet.
   `v2.6.0` added `datasheet/entryoverrides.go` and `v2.7.0` (the pin at the
-  time; now `v2.9.2`) exposes the routes that apply one (`PUT`/`DELETE
+  time; now `v2.10.0`) exposes the routes that apply one (`PUT`/`DELETE
   /api/models/datasheet/overrides`), so a window, a cap and a price are all
   assertable from `bifrost/model-metadata-overrides.json`, and a row upstream has
   never carried can be synthesized with `is_custom: true`.
 - **A tag bump did not fix the Fireworks gap, and was not taken for that.**
   `transports/v2.4.0` changed the Fireworks provider only by a `disable_store`
   flag, and enrichment still uses `GetPricingEntryForModel` — that is still true
-  at `v2.7.0`, `v2.9.1` and `v2.9.2`. The bump to `v2.7.0` was for the entry-override mechanism above,
+  at `v2.7.0`, `v2.9.1`, `v2.9.2` and `v2.10.0`. The bump to `v2.7.0` was for the entry-override mechanism above,
   not for enrichment. Upstream #8914 and #9201 (open, unmerged) are about the
   live-response path of OpenAI-compatible providers, which Fireworks does not
   use.
@@ -342,6 +343,22 @@ the alias; `Store.CalculateCost` for a response routed through the alias (with
 and without `ResolvedKeyAlias`); and the real `ConfigData` parser plus
 `KeyAliases.Validate` over the new `config.json`.
 
+
+The re-check for `v2.10.0` on 2026-12-29 repeated the same parts at the new tag:
+`core/providers/fireworks/fireworks.go`, `framework/modelcatalog/modelinfo.go`,
+`framework/modelcatalog/datasheet/entryoverrides.go`, `overrides.go` and
+`types.go` are byte-identical to `v2.9.2`, so `listModelsByKey`,
+`ToBifrostListModelsResponse`, `ModelCatalog.EnrichListModelsResponse`,
+`GetPricingEntryForModel`, `ApplyModelInfo` and the alias fallback
+(`entry == nil && model.Alias != nil`) are unchanged. The datasheet diff since
+`v2.9.2` changes `CalculateCostForUsage`/`CalculateCostBreakdownForUsage` to
+take `schemas.RoutingInfo` (so partial usage on failed or cancelled requests
+served through an alias prices with the resolved model) and re-indexes
+parameter rows in `store.go`; neither changes the listing or alias resolution.
+`transports/config.schema.json`'s alias shape
+(`$defs/base_key.properties.aliases`) is identical, and the injected
+`config.json` validates with the same single pre-existing result as at
+`v2.9.2`.
 
 The re-check for `v2.9.2` on 2026-12-19 repeated the same parts at the new tag:
 `core/providers/fireworks/fireworks.go`, `framework/modelcatalog/modelinfo.go`,
@@ -520,7 +537,7 @@ two role aliases `fireworks/worker-default` and
 
 (and the same pricing for `fireworks/coordinator-default`; `fireworks/router-default`
 lists the standard wire-id row at 1.875e-7 / 3.75e-9 / 7.5e-7). At the pinned
-Bifrost tag (`transports/v2.9.2`, `framework/modelcatalog/modelinfo.go`),
+Bifrost tag (`transports/v2.10.0`, `framework/modelcatalog/modelinfo.go`),
 `enrichModel` resolves a listed id by its own name and then by `model.Alias`,
 which is the wire id from the key alias's `model_id`. It never reads the alias
 `model_name`. So the role aliases cannot see an override keyed on the served
