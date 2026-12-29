@@ -47,9 +47,12 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
-    # The pr-reviewer suite is 165 Opus reviews, ~22 minutes at 15 in flight.
-    # The example suite is under a minute; this ceiling covers both.
-    timeout-minutes: 45
+    # The pr-reviewer suite is 165 Opus reviews at 15 in flight; each review is
+    # an orchestrator conversation plus a scout, an architect and one
+    # deep-reviewer per lead, all on Sonnet. That is ~4x the single-agent work
+    # (12 of 55 cases in 45 minutes on 2026-12-29), so the ceiling is 120
+    # minutes. The example suite is under a minute; this covers both.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
 
