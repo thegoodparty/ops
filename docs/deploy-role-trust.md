@@ -723,10 +723,11 @@ It also allows `InvokeWebAnswer` on the AWS-owned Web Answer tool in us-east-1
 so the preview Gateway's own service role can reach the connector. AgentCore
 creates a workload identity for each Gateway and tags it while creating the
 Gateway's dependencies, so the role may also tag and untag that identity. Its
-exact name and tags come from AgentCore, so the preview role's boundary for
-create, read, tag, untag and delete is the identity's `gp-api-web-answer-pr-*`
-name prefix in the default directory. No tag condition applies to these
-actions. A preview
+exact name and tags come from AgentCore, so the preview role's boundary is the
+identity's `gp-api-web-answer-pr-*` name prefix in the default directory.
+Create, read and delete also name the default directory itself; tag and untag
+are scoped to the identity prefix alone. No tag condition applies to these
+actions because AgentCore owns the tags. A preview
 stack deleting its stack removes the Gateway, target and service role with it;
 a missing teardown never touches dev or prod.
 

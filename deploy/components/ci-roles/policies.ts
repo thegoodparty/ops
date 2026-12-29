@@ -1515,9 +1515,12 @@ export const githubActionsPulumiPlan: PolicyDocument = {
 const PREVIEW_ROLES = "arn:aws:iam::333022194791:role/gp-pr-*";
 const PREVIEW_GATEWAYS = "arn:aws:bedrock-agentcore:us-east-1:333022194791:gateway/*";
 // AgentCore creates the Gateway's workload identity when it builds the Gateway.
+const PREVIEW_WORKLOAD_IDENTITY_DIRECTORY =
+  "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default";
+const PREVIEW_WORKLOAD_IDENTITY_PREFIX = `${PREVIEW_WORKLOAD_IDENTITY_DIRECTORY}/workload-identity/gp-api-web-answer-pr-*`;
 const PREVIEW_WORKLOAD_IDENTITIES = [
-  "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default",
-  "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default/workload-identity/gp-api-web-answer-pr-*",
+  PREVIEW_WORKLOAD_IDENTITY_DIRECTORY,
+  PREVIEW_WORKLOAD_IDENTITY_PREFIX,
 ];
 
 // Every resource a preview stack creates carries these, from the stack's
@@ -1993,19 +1996,29 @@ export const githubActionsPreviewWebAnswer: PolicyDocument = {
       },
     },
     {
-      // AgentCore creates this identity for the Gateway and tags it while it
-      // creates the Gateway's dependencies. The exact identity name and tags
-      // come from AgentCore, so the preview name prefix is the ceiling.
-      // UntagResource is paired with TagResource, as on the Gateway.
+      // AgentCore creates this identity for the Gateway. The exact identity
+      // name and tags come from AgentCore, so the preview name prefix is the
+      // ceiling.
       Sid: "PreviewWebAnswerWorkloadIdentity",
       Effect: "Allow",
       Action: [
         "bedrock-agentcore:CreateWorkloadIdentity",
         "bedrock-agentcore:DeleteWorkloadIdentity",
+      ],
+      Resource: PREVIEW_WORKLOAD_IDENTITIES,
+    },
+    {
+      // AgentCore tags this identity while it creates the Gateway's
+      // dependencies. Only the per-preview identity prefix is in scope, not
+      // the shared default directory. UntagResource is paired with
+      // TagResource, as on the Gateway.
+      Sid: "TagPreviewWebAnswerWorkloadIdentity",
+      Effect: "Allow",
+      Action: [
         "bedrock-agentcore:TagResource",
         "bedrock-agentcore:UntagResource",
       ],
-      Resource: PREVIEW_WORKLOAD_IDENTITIES,
+      Resource: PREVIEW_WORKLOAD_IDENTITY_PREFIX,
     },
     {
       Sid: "ReadPreviewWebAnswerWorkloadIdentity",
