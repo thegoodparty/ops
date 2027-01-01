@@ -258,9 +258,13 @@ const ENV_REFERENCE = /^env\.([A-Z][A-Z0-9_]*)$/;
  * proposed for Grok 4.7's slot and held back: the review that opened the set to
  * it asked for the Fable/Astra class to sit behind a tier of its own rather
  * than in the default eight, so Grok 4.7 also stays. Amazon Ergo 1.0 replaced
- * GLM 5.3 on 2026-12-01 in the same slot, the mid-tier open weight, at
- * $1.00 / $3.00 against GLM 5.3's $1.68 / $5.28, with Kimi K3.1 still holding
- * the frontier open-weight slot. The class set stays at eight either way, which
+ * GLM 5.3 on 2026-12-01 in the same slot, and Kimi K3.2 Flash replaced Ergo
+ * 1.0 on 2027-01-01: Ergo's chat path fails a multi-turn request once a
+ * reasoning block is replayed (`docs/bifrost-gateway.md`, Risks), while K3.2
+ * Flash scores higher on the Artificial Analysis Intelligence Index (44
+ * against 35) at $0.36 / $1.44 against Ergo's $1.00 / $3.00, with Kimi K3.1
+ * still holding the frontier open-weight slot. The class set stays at eight
+ * either way, which
  * is the size the weekly review aims for. Opus 5.6 was removed on 2026-12-23:
  * it requires the account's data retention mode to be `aws_review`, and the
  * workbench account is at `inherit` -> `default`, so Opus 5.5 (which needs no
@@ -293,7 +297,7 @@ const SERVED_MODEL_CLASSES: Record<string, string[]> = {
     "global.openai.gpt-6.1-terra",
     "global.anthropic.claude-haiku-5-5",
     "global.xai.grok-4.7",
-    "global.amazon.ergo-1.0",
+    "global.moonshotai.kimi-k3.2-flash",
   ],
   fireworks: [
     // Fireworks' documented US-only ids are

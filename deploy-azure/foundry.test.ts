@@ -161,12 +161,13 @@ describe("the three Foundry lists partition the served classes", () => {
   // §9: step 7 does not close until this is empty or every remaining entry has
   // moved to the gap list with an accepted reason. `openai.gpt-6.2-sol` joined
   // on 2026-12-15 when its deployment was deprovisioned for Decision 1.1.
-  it("declares the five classes still waiting for a deployment", () => {
+  it("declares the six classes still waiting for a deployment", () => {
     assert.deepEqual(
       FOUNDRY_PENDING.map(({ covers }) => covers).sort(),
       [
         "accounts/fireworks/models/deepseek-v4p1-flash-1214-us",
         "moonshotai.kimi-k3.1",
+        "moonshotai.kimi-k3.2-flash",
         "openai.gpt-6.1-terra",
         "openai.gpt-6.2-sol",
         "xai.grok-4.7",
@@ -174,13 +175,12 @@ describe("the three Foundry lists partition the served classes", () => {
     );
   });
 
-  // All three Anthropic classes, and GLM. This is the list the fallback
+  // All three Anthropic classes. This is the list the fallback
   // runbook reads at 3am, so it names why rather than only what.
-  it("records the four gaps with a reason each", () => {
+  it("records the three gaps with a reason each", () => {
     assert.deepEqual(
       FOUNDRY_GAPS.map(({ covers }) => covers).sort(),
       [
-        "amazon.ergo-1.0",
         "anthropic.claude-haiku-5-5",
         "anthropic.claude-opus-5-5",
         "anthropic.claude-sonnet-5-6",
