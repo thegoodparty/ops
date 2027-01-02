@@ -1514,7 +1514,8 @@ export const githubActionsPulumiPlan: PolicyDocument = {
 
 const PREVIEW_ROLES = "arn:aws:iam::333022194791:role/gp-pr-*";
 const PREVIEW_GATEWAYS = "arn:aws:bedrock-agentcore:us-east-1:333022194791:gateway/*";
-// AgentCore creates the Gateway's workload identity when it builds the Gateway.
+// AgentCore creates the Gateway's workload identity and uses the default
+// workload identity directory when it builds the Gateway.
 const PREVIEW_WORKLOAD_IDENTITY_DIRECTORY =
   "arn:aws:bedrock-agentcore:us-east-1:333022194791:workload-identity-directory/default";
 const PREVIEW_WORKLOAD_IDENTITY_PREFIX = `${PREVIEW_WORKLOAD_IDENTITY_DIRECTORY}/workload-identity/gp-api-web-answer-pr-*`;
@@ -2008,17 +2009,18 @@ export const githubActionsPreviewWebAnswer: PolicyDocument = {
       Resource: PREVIEW_WORKLOAD_IDENTITIES,
     },
     {
-      // AgentCore tags this identity while it creates the Gateway's
-      // dependencies. Only the per-preview identity prefix is in scope, not
-      // the shared default directory. UntagResource is paired with
-      // TagResource, as on the Gateway.
+      // AgentCore tags the workload identity and the default directory while
+      // it creates the Gateway's dependencies. Only the per-preview identity
+      // prefix and the default directory are in scope, not other directories.
+      // UntagResource is paired with TagResource, as on the Gateway. No tag
+      // condition applies because AgentCore owns the tags.
       Sid: "TagPreviewWebAnswerWorkloadIdentity",
       Effect: "Allow",
       Action: [
         "bedrock-agentcore:TagResource",
         "bedrock-agentcore:UntagResource",
       ],
-      Resource: PREVIEW_WORKLOAD_IDENTITY_PREFIX,
+      Resource: PREVIEW_WORKLOAD_IDENTITIES,
     },
     {
       Sid: "ReadPreviewWebAnswerWorkloadIdentity",
