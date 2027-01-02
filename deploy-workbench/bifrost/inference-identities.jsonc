@@ -115,6 +115,31 @@
         "request_max_limit": 1000,
         "request_reset_duration": "1m"
       }
+    },
+    "agent-swarm": {
+      // Agent Swarm may reach only its two role aliases and the upstream model
+      // they resolve to (the served Spot catalog name). router-default and the
+      // standard catalog name are deliberately absent: the standard name is
+      // another served model/alias (and the Spot rule's fallback target), and
+      // allowing the standard wire id would also admit router-default through
+      // Bifrost's key-alias check. With the standard fallback target excluded,
+      // the global Spot-to-Standard routing rule's fallback is refused by this
+      // policy when Spot is unavailable.
+      "provider_configs": [
+        {
+          "provider": "fireworks",
+          "allowed_models": [
+            "worker-default",
+            "coordinator-default",
+            "accounts/fireworks/models/deepseek-v4p1-flash-1214-us-spot"
+          ],
+          "key_ids": ["*"]
+        }
+      ],
+      "rate_limit": {
+        "request_max_limit": 1000,
+        "request_reset_duration": "1m"
+      }
     }
   },
   "roles": {
@@ -154,6 +179,17 @@
         }
       ],
       "policy": "workload-default",
+      "ttl": "24h"
+    },
+    "agent-swarm": {
+      "issuer": "https://a1f43f8a-383f-4b73-bbab-f3d98f4d2e3e.tokens.sts.global.api.aws",
+      "conditions": [
+        {
+          "claim": "sub",
+          "equals": "arn:aws:iam::394495727159:role/delegate-swarm-host"
+        }
+      ],
+      "policy": "agent-swarm",
       "ttl": "24h"
     }
   }
