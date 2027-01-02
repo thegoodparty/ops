@@ -29,7 +29,7 @@
                         "global.openai.gpt-6.1-terra",
                         "global.anthropic.claude-haiku-5-5",
                         "global.xai.grok-4.7",
-                        "global.amazon.ergo-1.0"
+                        "global.moonshotai.kimi-k3.2-flash"
                   ],
                   "key_ids": [
                         "*"
@@ -84,7 +84,7 @@
             "global.openai.gpt-6.1-terra",
             "global.anthropic.claude-haiku-5-5",
             "global.xai.grok-4.7",
-            "global.amazon.ergo-1.0"
+            "global.moonshotai.kimi-k3.2-flash"
           ],
           "key_ids": ["*"]
         },

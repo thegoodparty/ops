@@ -145,19 +145,23 @@ export const WORKBENCH_MODELS: BedrockModel[] = [
     note: "not sold through Marketplace, IAM only; replaced grok-4.6; the us. profile existed and was never used",
   },
   {
-    // Amazon's own open-weight coding model, launched 2026-12-01 and swapped
-    // in for GLM 5.3 on the same day. Its model card gives 1M context, 128K of
-    // output, $1.00 / $3.00 per 1M tokens on the global profile and over 400
-    // output tokens per second, and the Bedrock price list charges the same
-    // three numbers for the global profile, so the two agree. The card and the
-    // news item both document Global cross-region inference, which is the
-    // profile the account selects; there is no Marketplace product because it
-    // is a first-party Amazon model, so `enable-bedrock-models` reports no
-    // offer to create for it, the same shape Grok 4.7 has.
-    id: "amazon.ergo-1.0",
-    invokeId: "global.amazon.ergo-1.0",
+    // Moonshot's cheap, fast open-weight model, launched 2026-12-22 and
+    // available on Bedrock 2026-12-30; swapped in for Amazon Ergo 1.0 on
+    // 2027-01-01. The model card names `global.moonshotai.kimi-k3.2-flash` as
+    // the Global inference ID and `us.moonshotai.kimi-k3.2-flash` as the US
+    // geo profile. It gives 1M context, $0.36 / $1.44 per 1M on the global
+    // profile ($0.0072 cache read, $0.54 cache write), and lists no
+    // Marketplace product id, so `enable-bedrock-models` reports no agreement
+    // to create for it. Bifrost's datasheet carries the row (max input
+    // 868,928, max output 131,072 tokens). Ergo's entry is gone: its chat path
+    // fails a multi-turn request once a reasoning block is replayed
+    // (`docs/bifrost-gateway.md`, Risks), and K3.2 Flash scores higher on the
+    // Artificial Analysis Intelligence Index (44 against 35) at a third of
+    // the price.
+    id: "moonshotai.kimi-k3.2-flash",
+    invokeId: "global.moonshotai.kimi-k3.2-flash",
     crossRegion: true,
-    note: "replaced glm-5.3 on 2026-12-01; open weight; $1.00 / $3.00 per 1M against glm-5.3's $1.68 / $5.28, and the model card guarantees only a 45-day EOL notice, so it is worth watching",
+    note: "replaced amazon.ergo-1.0 on 2027-01-01; open weight; $0.36 / $1.44 per 1M on the global profile; no Marketplace product id listed on the model card",
   },
 ];
 

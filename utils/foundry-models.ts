@@ -173,14 +173,6 @@ export const FOUNDRY_GAPS: FoundryGap[] = [
     covers: "anthropic.claude-haiku-5-5",
     why: "Anthropic is a partner in Foundry, billed through Azure Marketplace, not sold by Azure (§6)",
   },
-  {
-    // Ergo replaced GLM 5.3 on the Bedrock side on 2026-12-01
-    // (`utils/bedrock-models.ts`), and it is Amazon's own model, so there is no
-    // Azure-sold destination for it. The class is a gap for the same reason the
-    // old entry was: nothing to deploy.
-    covers: "amazon.ergo-1.0",
-    why: "a first-party Amazon model; the Foundry catalogue sells no Amazon models",
-  },
 ];
 
 /**
@@ -218,6 +210,12 @@ export const FOUNDRY_PENDING: FoundryPending[] = [
     deployment: "Kimi-K3.1-Pro",
     because:
       "§5.2 narrowed; the Azure catalogue's named Pro SKU is a different release from the base k3.1 the Bedrock profile names",
+  },
+  {
+    covers: "moonshotai.kimi-k3.2-flash",
+    deployment: "Kimi-K3.2-Flash",
+    because:
+      "not in the 2026-11-30 Azure-sold catalogue read for §5.2; the model launched on Bedrock 2026-12-30, so the Azure SKU, deployment type, regions and quota are unverified until a catalogue check",
   },
   {
     // The model id, which is what `config.json` lists in the key's `models` —

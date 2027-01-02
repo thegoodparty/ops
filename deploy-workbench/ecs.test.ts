@@ -2047,7 +2047,8 @@ describe("bifrost ecs", () => {
     // Spot fallback on 2026-12-18 (Spot catalog alias, role rule, router
     // fallback): 7,241 bytes, 951 of headroom; the 2026-12-23 removal of
     // Opus 5.6 (it requires the account's data retention mode to be `aws_review`)
-    // leaves 7,241 bytes, 951 of headroom. The
+    // leaves 7,241 bytes, 951 of headroom; the 2027-01-01 Ergo 1.0 to Kimi K3.2
+    // Flash swap leaves 7,252 bytes, 940 of headroom. The
     // number is asserted rather than left to a comment, because the failure
     // mode of getting it wrong is a rejected `PutParameter` in an apply that
     // has already merged. The step-5 block is the cheapest form it can take —
@@ -2071,8 +2072,8 @@ describe("bifrost ecs", () => {
     // does. If this fails the comment is the stale part.
     assert.equal(
       BIFROST_CONFIG_PARAMETER_ADVANCED_TIER_BYTES - bytes,
-      951,
-      "the 951-byte headroom in the ecs.ts comment block must be the measured one",
+      940,
+      "the 940-byte headroom in the ecs.ts comment block must be the measured one",
     );
   });
 
